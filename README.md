@@ -17,15 +17,58 @@ and why, and it overrides anything else in the repo.
 |---|---|
 | `buildroot/` | Buildroot, a git submodule pinned to `2026.11` |
 | `external.desc`, `Config.in`, `external.mk` | The files Buildroot requires for an external tree |
+| `configs/sunday_framework13_defconfig` | The build configuration for the Framework 13 (12th-gen Intel) |
+| `board/framework13/` | Kernel fragment, disk layout, boot entries, root filesystem overlay, post-build and post-image scripts |
 | `docs/decisions.md` | Decisions and research findings |
 | `dl/` | Source downloads for this project only (gitignored) |
 | `output/` | Build output (gitignored) |
 
-## Getting the source
+## Building
 
 ```bash
 git submodule update --init --depth 1
+make -C buildroot O=$PWD/output BR2_EXTERNAL=$PWD sunday_framework13_defconfig
+make -C output
 ```
 
-There is no defconfig yet: the build configuration comes next, once the Framework 13's
-hardware inventory is captured (see D2 in the decisions log).
+The disk image is `output/images/sunday.img`.
+
+## Flashing and booting (Framework 13)
+
+1. Write the image to a USB stick of 8 GB or more. This erases the stick.
+   - **On a Mac:** copy `output/images/sunday.img.gz` (about 100 MB) over. Flash it
+     with balenaEtcher, which reads `.img.gz` directly, or from the terminal:
+     ```bash
+     diskutil list                      # find the stick, e.g. /dev/disk4
+     diskutil unmountDisk /dev/disk4
+     gunzip -c sunday.img.gz | sudo dd of=/dev/rdisk4 bs=4m
+     ```
+   - **On Linux:** replace `/dev/sdX` with the stick:
+     ```bash
+     sudo dd if=output/images/sunday.img of=/dev/sdX bs=4M conv=fsync status=progress
+     ```
+2. Turn off Secure Boot in the Framework's firmware setup. The systemd-boot binary is
+   not signed.
+3. Boot from the USB stick. On the first boot, Sunday creates its data partition in the
+   rest of the stick's free space.
+
+The Phase 0 image is a development image. Log in on tty1 as `root` with no password
+(see decisions D16).
+
+**Powerwash** erases the data partition and re-creates it empty. Request it by picking
+"Sunday: Powerwash" in the boot menu, or by running `systemctl start factory-reset.target`
+(which reboots). Early in the next boot, Sunday asks on the screen: type `powerwash` and
+press Enter within 60 seconds to erase. Anything else cancels the request. A powerwash
+cannot run without someone at the keyboard (decisions D15).
+
+**Wi-Fi:** `iwctl station wlan0 connect <SSID>`. networkd then picks up an address over
+DHCP.
+
+**Getting diagnostics off the device:** run `sunday-report` as root. It writes
+`sunday-report-<date>-<time>.txt` to the stick's EFI partition (see decisions D19).
+Read it from the stick's first partition on another computer. It is FAT with no
+volume label, so it appears as `NO NAME`.
+- **macOS:** it may report the stick's other partitions as unreadable. Choose Ignore,
+  never Initialize. Then mount the EFI partition: `diskutil list external`, then
+  `sudo diskutil mount diskNs1`.
+- **Linux:** `sudo mount /dev/sdX1 /mnt`.

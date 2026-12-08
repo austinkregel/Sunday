@@ -1,0 +1,12 @@
+[Match]
+Type=ether
+
+[Network]
+DHCP=yes
+
+# Keep the hostname "sunday"; do not take one from the DHCP server.
+[DHCPv4]
+UseHostname=no
+
+[DHCPv6]
+UseHostname=no

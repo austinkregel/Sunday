@@ -108,6 +108,482 @@ Findings behind this:
 Every decision and hardware finding goes here with its evidence, the same convention
 as fyde-fork.
 
+## D11: Disk layout: ESP, root A, root B (empty), data created at first boot (2026-12-08)
+
+The GPT layout comes from `board/framework13/genimage.cfg`:
+
+| Partition | Size | Contents |
+|---|---|---|
+| `esp` | 256M | systemd-boot, loader entries, `bzImage`; also where `sunday-report` writes (D19) |
+| `sunday_root_a` | 512M | erofs root (lz4hc), read-only |
+| `_empty` | 512M | reserved root slot for later A/B updates (`systemd-sysupdate`) |
+| `sunday-data` | rest of the disk | ext4, created by `systemd-repart` on first boot, `FactoryReset=yes` |
+
+The root slots use the Discoverable Partitions root-x86-64 type UUID
+(`4f68bce3-…`). The data partition uses `Type=linux-generic` on purpose: a `var`-typed
+partition would bring in systemd-gpt-auto's machine-ID-bound auto-mount rules.
+
+**Root slot size, 512 MiB (user decision, 2026-12-08; was 2 GiB):**
+- **PROVEN:** the Phase 0 `rootfs.erofs` is 101 MiB, about 116 MiB of its 203 MiB
+  uncompressed contents is firmware, and most of that is the Wi-Fi superset (D14).
+- **PROVEN, 2026-12-08:** after the Wi-Fi firmware trim and with wireless-regdb added,
+  `rootfs.erofs` is 79,388,672 bytes (76 MiB), sha256 `f2d39a2e60ce…`. To check a
+  flashed stick: `head -c 79388672 /dev/sda2 | sha256sum`.
+- **Further trim available, not done:** `LINUX_FIRMWARE_I915` installs blobs for every
+  i915 generation (SKL through Xe3). The device loaded only `adlp_dmc.bin`,
+  `adlp_guc_70.bin` and `tgl_huc.bin`.
+- That leaves about 5× headroom for Phase 1 (Mesa, Cage, the Rust UI, RustDesk, maybe
+  Moonlight). **SPECULATIVE:** how much those add has not been measured. Check the erofs
+  size against 512 MiB as each one lands.
+- **Trade-off:** on the USB stick, a resize is just a re-flash. Once Sunday is installed
+  on the NVMe, resizing a slot means repartitioning, which erases the data partition.
+
+## D12: Boot chain: systemd-boot → EFI-stub kernel, no initramfs (2026-12-08; initramfs plan reversed, see below)
+
+- **PROVEN:** Buildroot's systemd package installs `systemd-bootx64.efi` plus a generic
+  `loader.conf` and a "Buildroot" entry with `root=/dev/sda2`
+  (`buildroot/package/systemd/systemd.mk:645-652`). `post-image.sh` removes that entry
+  and installs Sunday's own (`board/framework13/efi-part/loader/`).
+- **PROVEN:** no Buildroot defconfig uses systemd-boot (searched `buildroot/configs/`),
+  so there was no in-tree example to copy.
+- **The initramfs** is built by dracut-ng 113 with Sunday's own
+  `board/framework13/dracut.conf`. Buildroot's default config is for busybox init and
+  does not switch into a full root (`buildroot/fs/cpio/Config.in` help).
+  - It carries **no kernel modules**. Everything on the path to the root filesystem
+    (NVMe, xHCI, usb-storage/UAS, erofs, ext4, vfat) is built in
+    (`board/framework13/linux.fragment`).
+  - i915 and iwlwifi are modules, loaded after switch-root, so their firmware comes from
+    the root filesystem.
+- **Root is found by partition label:** `root=PARTLABEL=sunday_root_a`. This entry has
+  to change when A/B updates arrive.
+
+**Reversed 2026-12-08: there is no initramfs.** The dracut plan above failed on the
+first build: `dracut[E]: Module 'dracut-systemd' cannot be found`.
+- **PROVEN root cause:** Buildroot installs host dracut with `systemdsystemunitdir=""`
+  (`buildroot/package/dracut/dracut.mk`). dracut-ng 113's Makefile (lines 279-281)
+  responds with `rm -rf modules.d/*systemd*`, deleting every systemd module, including
+  `systemd-repart`. So Buildroot 2026.11's dracut integration cannot build a systemd
+  initramfs.
+- **Rejected alternative:** overriding Buildroot's dracut install options from this
+  tree. That patches Buildroot internals, and the systemd dracut modules have never been
+  exercised under Buildroot.
+- **What replaced it:** the kernel mounts the erofs root itself.
+  - **PROVEN:** Linux 7.3.7 resolves `root=PARTLABEL=` without an initramfs
+    (`block/early-lookup.c:248`). The boot entries add `rootwait`, because the USB disk
+    enumerates after the kernel starts looking for root.
+  - `systemd-repart` runs in the main system. **PROVEN:** Buildroot's systemd enables it
+    there (`sysinit.target.wants/systemd-repart.service` in the target).
+  - `BR2_PACKAGE_SYSTEMD_INITRD`, the cpio/dracut image and `board/framework13/dracut.conf`
+    are removed. The config change required a clean rebuild.
+- **PROVEN (first build failed on this):** `x86_64_defconfig` sets `CONFIG_UNWINDER_ORC`
+  and `CONFIG_OBJTOOL`, so objtool fails with `gelf.h: No such file or directory`. It
+  also sets `CONFIG_SYSTEM_TRUSTED_KEYRING`, whose `extract-cert` needs OpenSSL. The
+  defconfig therefore sets `BR2_LINUX_KERNEL_NEEDS_HOST_LIBELF` and
+  `BR2_LINUX_KERNEL_NEEDS_HOST_OPENSSL`, as `buildroot/linux/Config.in`'s help for both
+  options describes.
+- **PROVEN:** systemd's kernel-config fixups already enable EFIVAR_FS, cgroups, autofs
+  and the rest (`systemd.mk:847-896`). iwd's fixups enable its crypto options
+  (`package/iwd/iwd.mk`).
+
+## D13: /var is the data partition, filled from Buildroot's factory copy (2026-12-08)
+
+- **PROVEN:** with a read-only root, `BR2_INIT_SYSTEMD_VAR_FACTORY` moves the build-time
+  `/var` to `/usr/share/factory/var`. It also writes tmpfiles `C!` rules that copy it back
+  at boot, but only where files are missing
+  (`buildroot/package/skeleton-init-systemd/skeleton-init-systemd.mk`). It normally
+  mounts a tmpfs on `/var`.
+- Sunday overrides that mount with `/etc/systemd/system/var.mount`, which mounts the
+  data partition. Units in `/etc` take precedence over `/usr/lib`. After a powerwash,
+  the factory rules re-populate the empty partition.
+- **PROVEN:** on the running system, `systemd-repart` operates on the disk backing `/`
+  and reads `repart.d` from it (systemd v262 `man/systemd-repart.xml:48-51`). So
+  `repart.d` lives in the root filesystem. `mkfs.ext4` (e2fsprogs) is in the root
+  filesystem for it.
+- **Ordering:** `systemd-repart.service` uses `DefaultDependencies=no` and has no
+  ordering against `/var` on the running system. Sunday's `var.mount` therefore has
+  `Wants=`/`After=systemd-repart.service`. Without that, a powerwash boot could mount the
+  old data partition before repart erases it.
+- (Superseded: the original plan ran repart in an initramfs, operating on `/sysroot`'s
+  disk; see D12's reversal.)
+
+## D14: Wi-Fi firmware is a deliberate superset until `lspci` names the card (2026-12-08)
+
+The user confirmed Intel graphics and Intel Bluetooth, but not the Wi-Fi part. Phase 0
+ships both Intel Wi-Fi 6 sets: `IWLWIFI_22000` (AX200/AX201) and `IWLWIFI_6E`
+(AX210/AX211). `pciutils` and `usbutils` are in the image so `lspci -nnk` / `lsusb` on
+Sunday itself identifies the card. Then trim to the one set needed.
+
+**Applied 2026-12-08:** `IWLWIFI_22000` was removed, which needed a clean rebuild.
+`BR2_PACKAGE_WIRELESS_REGDB` was added. It installs `regulatory.db` and `.p7s` into
+`/lib/firmware`. The kernel checks the signature with its built-in keys
+(`CONFIG_CFG80211_USE_KERNEL_REGDB_KEYS=y`; `net/wireless/certs/` has `sforshee` and
+`wens`). Without the database, cfg80211 logged `failed to load regulatory.db` and used
+the world domain.
+
+**Settled 2026-12-08 by the first hardware report (PROVEN):** the card is an Intel
+**AX210** (`8086:2725`, subsystem `8086:0024`). iwlwifi loaded
+`ty-a0-gf-a0-89.ucode` from the `IWLWIFI_6E` set. `IWLWIFI_22000` is not needed. The
+AX210's Bluetooth half is USB `8087:0032`; its firmware comes with the Bluetooth phase.
+
+Bluetooth and audio are not in Phase 0. They are added in the phase that needs them,
+for example Bluetooth gamepads for Moonlight.
+
+## D15: Powerwash uses systemd's built-in factory reset; no TPM, no encryption yet (2026-12-08)
+
+- **PROVEN** (systemd v262 `docs/FACTORY_RESET.md`, `man/systemd-factory-reset.xml`):
+  - `factory-reset.target` sets the `FactoryResetRequest` EFI variable and reboots.
+  - The next boot's `systemd-repart` erases and re-creates every partition marked
+    `FactoryReset=yes`.
+  - The kernel command line `systemd.factory_reset=1` does the same without the extra
+    reboot.
+  - By default `factory-reset.target` also runs `systemd-tpm2-clear.service`, which makes
+    the firmware ask for confirmation.
+- **Phase 0 triggers:** the "Sunday: Powerwash" boot-menu entry, or
+  `systemctl start factory-reset.target`. A UI button comes in Phase 1.
+- **Defaults chosen in Phase 0, which the user may override** (the questions were asked
+  but not answered):
+  - **No encryption of `/var`, and no TPM clear on powerwash.** systemd is built without
+    tpm2-tss. **PROVEN:** `systemd-tpm2-clear.service` is absent from the built target,
+    and `factory-reset.target.wants/` contains only
+    `systemd-factory-reset-request.service`. TPM-bound encryption is a separate later
+    step.
+- **BROKEN, found on hardware 2026-12-08:** the powerwash boot entry did not erase
+  `/var`. A marker file survived, and a later boot's repart logged "No changes".
+  - **PROVEN root cause:** systemd-repart ignores a factory-reset request, from the kernel
+    command line or the EFI variable, unless it is running in an initrd:
+    `if (!in_initrd()) return 0;`, "Never honour kernel command line factory reset
+    request outside of the initrd" (`src/repart/repart.c:10958-10975`). Sunday has no
+    initrd (D12's reversal), so it never resets. D15 cited the docs; this check was
+    missed.
+  - **PROVEN, rest of the flow:** the generator does not check for an initrd. It pulls
+    `factory-reset-now.target` into `basic.target` when the mode is `on`
+    (`src/factory-reset/factory-reset-generator.c`). That brings in
+    `systemd-factory-reset-complete.service`, which deletes the EFI variable and marks
+    the reset complete (`factory-reset-tool.c`, `verb_complete`). So the request is
+    consumed even though nothing was erased.
+    **INFERRED:** that is what happened on the powerwash boot. It can be confirmed from
+    that boot's journal.
+  - An explicit `--factory-reset=yes` on repart's own command line bypasses the check
+    (`repart.c:10959`; the option is parsed at `repart.c:10444-10450`). After deleting,
+    repart reloads the table and re-creates the partitions in the same run
+    (`repart.c:11881-11888`).
+- **Adversarial audit of the trigger (2026-12-08).**
+  - **The claim tested:** "only the human user can trigger a powerwash; no other program
+    can create, spoof or replay the trigger". Planned fix at the time: a
+    `systemd-repart.service` wrapper that passes `--factory-reset=yes` when
+    `systemd-factory-reset status` returns 10.
+  - **Verdict: FALSIFIED.** The trigger is unauthenticated. Every path ends at the kernel
+    command line, the `FactoryResetRequest` EFI variable, or the wrapper's environment.
+    uid 0 or physical access controls all three.
+  - **PROVEN:**
+    - `FactoryResetRequest` is plain JSON. It is checked only for `osReleaseId` (and
+      `IMAGE_ID`) matching os-release and for `bootId` differing from the current boot
+      (`src/shared/factory-reset.c:57-95`). A forged or replayed value reported `on` with
+      exit 10, in a namespace with a shadowed efivarfs.
+    - Sunday's os-release is `ID=buildroot` with no `IMAGE_ID`, so any Buildroot OS on the
+      machine matches.
+    - `SYSTEMD_PROC_CMDLINE` in a process's environment replaces `/proc/cmdline`
+      (`src/basic/proc-cmdline.c:146`). The shipped binary then reported `on` with exit
+      10. The planned wrapper would therefore add a new input.
+    - systemd-boot selects entries from the `LoaderEntryOneShot`, `LoaderEntryPreferred`
+      and `LoaderEntryDefault` EFI variables (`src/boot/boot.c:1655-1662, 1885-1935`).
+      Root could make *every* boot select the powerwash entry.
+    - The boot-menu editor defaults to on (`boot.c:1602`), and Secure Boot is off.
+    - `iwd` (network-facing) runs as root with `ProtectSystem=strict`, which leaves
+      `/sys` writable, and has no `ProtectKernelTunables=`.
+    - `CONFIG_KEXEC=y`.
+    - Paths that held: non-root callers. systemd is built without polkit and logind,
+      so PID1 D-Bus calls, reboots and block-device acquisition are root-only. The
+      factory-reset Varlink socket is 0666 but read-only. The `disk` group has no members.
+  - **The strongest true statement:** no program without root (or equivalent
+    device/ESP/efivarfs access) can trigger it. Root can always destroy `/var`
+    directly, so the defensible goal is that **no program can make the reset execute
+    without a human confirming it physically**.
+  - **Reviewer's hardening options** (none applied yet):
+    - H1: a console confirmation at boot before repart wipes.
+    - H2: `editor no`.
+    - H3: block efivarfs for root services.
+    - H4: harden the wrapper (clean environment, absolute paths, `RefuseManualStart`,
+      exit codes 76 and 77 do not consume the request).
+    - H5: `IMAGE_ID=sunday`.
+    - H6: drop kexec / lockdown.
+    - H7: Secure Boot with UKIs.
+    - H8: remove the empty root password.
+- **Decision (user, 2026-12-08): a powerwash executes only after a person confirms it
+  at the console. Remote or unattended powerwash is not possible, by design.** Applied:
+  - **Confirmation (H1).** `/usr/lib/sunday/sunday-repart` replaces
+    `systemd-repart.service`'s `ExecStart`, through the drop-in
+    `systemd-repart.service.d/50-sunday-powerwash.conf`.
+    - It runs `systemd-factory-reset status --quiet`:
+      - exit 0 or 11: plain `systemd-repart --dry-run=no`
+      - exit 10 (`on`): ask on `/dev/tty1`
+      - anything else: the unit fails
+    - The person must type `powerwash` within 60 seconds, and only then does it run
+      `systemd-repart --dry-run=no --factory-reset=yes`.
+    - Input typed before the question appears is discarded. INT, QUIT and TSTP are
+      ignored while it asks.
+    - Any other answer, a timeout or closed input cancels: plain repart runs, then
+      `systemd-factory-reset-complete.service` clears the request.
+    - Repart runs before `basic.target`, so no user program or network service is
+      running yet.
+  - **Console: a virtual console of its own, tty63.**
+    - **First hardware test (2026-12-08):** typing `powerwash` worked, but the question
+      was never readable on tty1.
+    - **PROVEN cause:** the kernel is built with `CONFIG_CONSOLE_LOGLEVEL_DEFAULT=7`, so
+      every info message goes to tty1. Those are i915, iwlwifi, ACPI video, and the
+      fbcon switch to `i915drmfb` (282x94). systemd's non-ephemeral status lines go
+      there too, and they land in the same seconds as the question.
+    - (Holding tty1 suppresses only the *ephemeral* status line,
+      `src/core/manager.c:4954`.)
+    - **Now:** the unit holds `/dev/tty63` (`StandardInput=tty`, `TTYReset=yes`,
+      `TTYVTDisallocate=yes`). tty63 is the kernel's last VT
+      (`MAX_NR_CONSOLES 63`), outside Ctrl+Alt+F1–F12.
+    - Only when a reset is requested, the script runs `chvt 63`, clears the screen,
+      shows the explanation, and switches back with `chvt 1` afterwards.
+    - It reads in one-second steps. When `stty size` changes (the console moving to
+      the i915 framebuffer), it redraws the question, discards anything half-typed,
+      and says so.
+    - Repart's own output still goes to the journal.
+  - **Hardening (H4).**
+    - `RefuseManualStart=yes`.
+    - `UnsetEnvironment=` covers `SYSTEMD_PROC_CMDLINE`,
+      `SYSTEMD_FACTORY_RESET_SUPPORTED`, `SYSTEMD_IN_INITRD`, `BASH_ENV`, `ENV`,
+      `SHELLOPTS` and `BASHOPTS`.
+    - `PATH=/usr/bin`, absolute paths, and `#!/bin/bash -p`.
+    - A confirmed reset whose repart exits non-zero, including 76 and 77, fails the
+      unit.
+  - **Consume only on success.** `systemd-factory-reset-complete.service.d/50-sunday-after-repart.conf`
+    sets `Requires=` and `After=systemd-repart.service`. A failed powerwash leaves
+    the request pending, asks again next boot, and shows in `systemctl --failed`.
+  - **Editor off (H2).** `editor no` in `loader.conf`. systemd-boot ignores an
+    unparseable value and leaves the editor on, so the value was checked against
+    `parse_boolean` (`src/boot/efi-string.c:425-444`). `#` comments are skipped
+    (`efi-string.c:488`).
+  - **`IMAGE_ID=sunday` (H5).** `board/framework13/post-build.sh` appends it to the
+    os-release Buildroot generates, and fails if `IMAGE_ID` is already present.
+  - **H3.** `iwd.service.d/50-sunday-no-efivars.conf`:
+    `InaccessiblePaths=/sys/firmware/efi/efivars`. iwd already cannot open block
+    devices (`DevicePolicy=closed`, only `/dev/rfkill` allowed), and `ProtectSystem=strict`
+    makes the ESP mount read-only for it.
+  - **Verified on the build host (PROVEN):**
+    - **Wrapper logic,** with fake binaries: no request, pending, status error,
+      confirmed, wrong word, bare Enter, closed input, timeout (silent console),
+      `powerwash` typed before the prompt (discarded, then timeout), and confirmed
+      with repart exit 77 or 1 (unit fails). Each took the intended branch.
+    - **The tty63 version, through a real pseudo-terminal:**
+      - confirmed, wrong word, bare Enter
+      - silent timeout
+      - typed ahead before the prompt (discarded)
+      - `power`, then a resize, then `wash`: the redraw discarded `power`, so it
+        cancelled
+      - a resize, then the full answer: confirmed
+      - Ctrl+C, then the answer: INT ignored, confirmed
+      - confirmed with repart exit 77: the unit fails
+      - no request: no VT switch at all
+
+      `chvt 63` and `chvt 1` happened in the right order in each case.
+    - **Image contents:** all files are in the image, identical to the sources, with
+      the intended modes. `editor no` is on the ESP inside `sunday.img`. `IMAGE_ID=sunday`
+      is in `/usr/lib/os-release`.
+    - **The reviewer's forged-request test against the new image:** a request without
+      `osReleaseImageId` now reports `unspecified`. One that copies `sunday` still
+      reports `on`; the console confirmation is what stops that one.
+  - **Not verifiable here:** the console question on the device, and the unit
+    semantics under PID1 (environment scrubbing, `RefuseManualStart`, the `Requires=`
+    chain, `InaccessiblePaths`).
+  - **Still open:**
+    - H6: kexec and lockdown.
+    - H7: Secure Boot with UKIs.
+    - H8: the empty root password, removed when Phase 1 replaces the console.
+    - A root-set `LoaderEntryDefault` pointing at the powerwash entry would ask on
+      every boot until cleared (`bootctl set-default ''`). It is a nuisance, not an
+      erase.
+    - Phase 1 rule: apps never run as root, and a UI "Powerwash" button only
+      *requests* a reset.
+  Phase 0 has no user data worth protecting; revisit before daily use.
+
+## D16: Phase 0 image is a development image (2026-12-08)
+
+- **root has no password** (`BR2_TARGET_GENERIC_ROOT_PASSWD=""`), so the image can be
+  inspected on the tty1 console. This must be removed before daily use; Phase 1's
+  launcher replaces console login.
+- **Known limit:** `/etc/machine-id` is an empty file on a read-only root. systemd
+  therefore bind-mounts a **new random ID on every boot** and does not treat boots as
+  first boots (systemd v262 `man/machine-id.xml:83-88, 142-148`). The ID is not stable
+  until a persistent machine-ID scheme is chosen.
+
+## D17: Verification is build + image inspection here, then boot on the hardware (2026-12-08)
+
+There is no QEMU testing (user decision) and no sudo on the build host. The build host
+can verify the build and the image's structure: partition table, ESP contents, erofs
+contents, and the resolved config. Booting, display, Wi-Fi and powerwash are verified
+by flashing to USB and booting the Framework. Phase 0 never writes to the internal NVMe.
+
+**INFERRED, to confirm on the device:** Secure Boot must be off in the Framework's
+firmware setup, because the systemd-boot binary is unsigned.
+
+### Build-host verification of the Phase 0 image (2026-12-08), all PROVEN
+
+- **Build:** clean build `BUILD EXIT=0`. Outputs: `sunday.img` (4.25 GiB),
+  `rootfs.erofs` (93 MiB), `esp.vfat` (256 MiB).
+  - **Updated after the root slots were resized to 512 MiB:** `sunday.img` is
+    1,343,246,336 bytes (1.25 GiB). `rootfs.erofs` is 101 MiB, after BusyBox was
+    replaced and `sunday-report` was added. The first 105,926,656 bytes of partition 2
+    match `rootfs.erofs` byte for byte.
+- **Config:** every line of the defconfig is present verbatim in the resolved `.config`,
+  and every line of `linux.fragment` is present verbatim in the final kernel `.config`.
+  Both were checked line by line with a script that reports misses.
+- **GPT** (`sfdisk --dump`):
+  - `esp`: ESP type, 1 MiB offset
+  - `sunday_root_a` and `_empty`: root-x86-64 type, 512 MiB each (1,048,576 sectors)
+- **ESP** (mtools):
+  - `EFI/BOOT/bootx64.efi`, `bzImage`, `loader/loader.conf` (default `sunday.conf`), and
+    the `sunday.conf` and `sunday-powerwash.conf` entries
+  - Buildroot's `buildroot.conf` is absent.
+  - The `bzImage` inside `sunday.img` has the same SHA-256 as the freshly built one.
+- **erofs root:** the extracted image contains:
+  - the repart definition, `var.mount`, networkd files, an empty `machine-id`, the
+    factory `/var` and its tmpfiles rules
+  - `mke2fs`, `iwctl`, `iwd`, `lspci`, `lsusb`
+  - `systemd-factory-reset` and its generator, and `systemd-repart.service` enabled in
+    `sysinit.target.wants`
+  - the modules `i915`, `iwlwifi`, `iwlmvm`, `mac80211`, `cfg80211`
+  - the Alder Lake-P i915 firmware (`adlp_dmc*`, `adlp_guc*`)
+- **`factory-reset.target`** has `Wants=systemd-factory-reset-reboot.service`, so
+  `systemctl start factory-reset.target` reboots into the reset.
+
+Fixes made while verifying:
+- **`iwctl` was missing.** Buildroot builds iwd's client only with readline
+  (`package/iwd/iwd.mk:23-28`), so `BR2_PACKAGE_READLINE=y` was added.
+- **`CONFIG_EFIVAR_FS` resolved to `=m`** despite systemd's fixup. The fragment now sets
+  it `=y`, so the factory-reset EFI variable is readable without a module load.
+- **The image has no free space after `_empty`.** The data partition relies on
+  `systemd-repart` moving the backup GPT to the end of the larger USB stick.
+  **INFERRED from source, not yet observed:** repart takes the usable end from libfdisk
+  (`systemd-262.2/src/repart/repart.c:4185`). libfdisk relocates a backup GPT that is
+  not at the device end whenever it opens the disk read-write
+  (`util-linux-libs-2.41.5/libfdisk/src/gpt.c:1693-1706`). Confirm on hardware:
+  `sunday-data` exists after the first boot.
+
+### Still to verify on the Framework (user)
+
+Run `sunday-report` (D19) after steps 2–4 and bring the file back; it captures the
+output these checks need.
+
+1. It boots from USB with Secure Boot off; the console shows on the panel.
+2. `lsblk` shows `sunday-data` created; `findmnt /var` shows it mounted.
+3. `lspci -nnk` and `lsusb` identify the Wi-Fi card, which settles D14.
+4. `iwctl station wlan0 connect <SSID>`, then `networkctl` shows an address.
+5. Powerwash:
+   - create a marker file in `/var`
+   - boot the Powerwash entry and type `powerwash` at the console question
+   - confirm the marker is gone and `/var` is re-populated
+   - also check that a wrong answer or a timeout cancels it
+
+### First hardware boot (2026-12-08), from `sunday-report-20261208-172754.txt`
+
+The image tested was the 512 MiB-slot build (rootfs.erofs sha256 `0ae8079e…`). The
+hardware is a Framework "Laptop (12th Gen Intel Core)", product version A6, BIOS 03.19.
+
+**PROVEN on the device:**
+1. **Boot:** it boots from USB, and the kernel logs `Secure boot disabled`. The console
+   moves from simpledrm to `i915drmfb`, at 282x94 characters.
+2. **Data partition:** `systemd-repart` grew the stick's GPT and created `sda4`
+   `sunday-data` (13.1G ext4) in one pass ("Applying changes to /dev/sda"). That settles
+   the backup-GPT relocation question (D17 above). `/var` is `/dev/sda4`. No units
+   failed.
+3. **Graphics:** i915 loaded `adlp_dmc.bin`, `adlp_guc_70.bin` (70.49.4) and
+   `tgl_huc.bin`, with GuC submission enabled and HuC authenticated.
+4. **Wi-Fi:** see D14 for the card. iwd associated after one SAE retry (status 77,
+   a group negotiation). networkd shows `wlan0` routable with a DHCP address.
+5. **Internal disk untouched:** repart acted only on `/dev/sda`. `nvme0n1` holds the
+   earlier ChromeOS-style layout (STATE, KERN-A/B, ROOT-A/B, …), and Sunday does not
+   mount or write it.
+6. **`sunday-report`** picked `/dev/sda1`, not `nvme0n1p12` (`EFI-SYSTEM`). The ESP was
+   also auto-mounted at `/boot`.
+
+**Not yet tested:** powerwash (item 5 of the list above).
+
+**Warnings in the log, explained:**
+- **`erofs (device sda2): failed to read inode meta block (nid: 3259520): -4`**
+  - **PROVEN:** -4 is `-EINTR`. The metadata read waits on the page with
+    `folio_wait_locked_killable` (`mm/filemap.c:2537`), which returns `-EINTR` only when
+    the waiting task has a fatal signal. A failed device read returns `-EIO` instead
+    (same function).
+  - **PROVEN:** nid 3259520 is `/usr/share/keymaps/i386/qwerty/ruwin_ctrl-UTF-8.map.gz`
+    (`dump.erofs --nid`), and `fsck.erofs` extracts the whole image cleanly.
+  - **INFERRED:** the error is in the same second as the switch to `i915drmfb`.
+    `90-vconsole.rules` restarts `systemd-vconsole-setup.service` on every new
+    `vtcon`, which kills an instance that is mid-scan of the keymaps.
+  - **Unchecked:** whether the stick's copy is byte-identical. Check with
+    `head -c 105926656 /dev/sda2 | sha256sum`, which should print `0ae8079e…`.
+- **`cfg80211: failed to load regulatory.db`:** wireless-regdb is not in the image.
+  cfg80211 therefore uses the restrictive world regulatory domain.
+- **`networkd: Could not set hostname: Access denied`:** networkd tries to apply the
+  hostname from DHCP and is refused. **Applied:** both `.network` files set
+  `UseHostname=no` under `[DHCPv4]` and `[DHCPv6]`, so the hostname stays `sunday`.
+  `DHCP=yes` enables both, and the option exists in both sections
+  (systemd v262 `man/systemd.network.xml`).
+- **`snd_hda_intel: Cannot probe codecs, giving up`:** audio is not in Phase 0. The
+  cause has not been investigated.
+- **`x86/CPU: Running old microcode`** (revision 0x437): there is no microcode package.
+  Early loading without an initramfs needs a decision.
+- **Noise:** i8042 keylock and AUX, HPET disabled in PC10, BPF firewalling unsupported,
+  `nf_conntrack_irc` deprecation, and dbus "failed to drop supplementary groups".
+
+## D18: No BusyBox; `/bin/sh` is bash (2026-12-08)
+
+**Decision (user):** BusyBox is not used. `/bin/sh` is bash, for compatibility. The user
+prefers zsh interactively, but zsh is not in the image unless asked for later as a
+login shell.
+
+- **PROVEN, why this needed doing:** Buildroot defaults `BR2_PACKAGE_BUSYBOX=y`, and the
+  first Phase 0 image had it as `/bin/sh` plus 263 applet symlinks, with
+  `/usr/bin/busybox` installed **setuid root**. Init was always systemd.
+- **Replacements, all in the defconfig:**
+  - shell: bash
+  - basic commands: coreutils, findutils, grep, sed, gawk, less
+  - system tools: procps-ng, kmod tools, iproute2, iputils
+  - util-linux binaries: `agetty`, `login`, `sulogin` (systemd's emergency shell),
+    `mount`, `nologin`, `kill`
+- `BR2_SYSTEM_BIN_SH_BASH` depends on `BR2_PACKAGE_BUSYBOX_SHOW_OTHERS`
+  (`buildroot/system/Config.in:407-410`), so that is set explicitly.
+- Removing a package requires a clean rebuild, so `output/` was cleaned.
+
+## D19: Diagnostics leave the device on the USB stick's ESP (2026-12-08)
+
+Sunday has no SSH and nothing that uploads, so command output cannot be sent from the
+device. The ESP is FAT, which every OS reads, so it is the channel.
+- **PROVEN:** `esp.vfat` is FAT16 with no volume label, so it appears as `NO NAME`.
+- **INFERRED, unchecked:** macOS does not auto-mount partitions typed as EFI System. The
+  README therefore mounts it explicitly with `diskutil mount`, which works whether or not
+  macOS mounted it already.
+- **The script states only what it did** (file name and partition). It says nothing
+  about any particular host computer or workflow (user rule, 2026-12-08). How to read
+  the file from other systems is in the README. `/usr/bin/sunday-report` (from the root filesystem overlay):
+
+- **Finds the ESP on the disk holding `/`**, not by the `esp` label alone, because
+  another disk in the machine (the internal NVMe) could carry the same label. It goes
+  from `/`'s `MAJ:MIN` (`findmnt -r`) through `/sys/dev/block/` to the parent disk, then
+  takes the partition there labelled `esp`. It stops with an error if there is none or
+  more than one.
+- Mounts it at `/run/sunday-report-esp` (the root is read-only), writes
+  `sunday-report-<date>-<time>.txt`, syncs and unmounts.
+- Records each command under a `===== command` header. A command that fails gets
+  `(exit N)` and the report continues, because the failure is the diagnostic. Failing to
+  find or mount the ESP aborts the script.
+- Covers: kernel and command line, DMI model and BIOS version, `lsblk`, `findmnt /var`,
+  failed units, `lspci -nnk`, `lsusb`, addresses, `networkctl`, `iwctl` device and
+  station lists (under `timeout 10`, because `iwctl` waits forever when iwd is not
+  running), the repart journal, warnings, and the kernel log.
+- **PROVEN on the build host:** `bash -n` passes. The ESP-detection part, run here,
+  traced `/` (`259:3`) to `nvme0n1` and stopped with "no partition labelled esp", as
+  expected on a disk without one. The `awk` match picks `/dev/sdb1` from the image's
+  partition labels. Two bugs were found this way and fixed: `findmnt` pads `MAJ:MIN`
+  with spaces unless `-r` is given, and a `while`/`&&` loop returns non-zero under
+  `pipefail` when the last partition is not the ESP.
+- **Not verifiable here:** the mount and write. That needs root and the device.
+
 ---
 
 ## Open questions
@@ -126,4 +602,8 @@ as fyde-fork.
 
   compute-agent-server checks bearer tokens against its own client ID as audience
   (`internal/ws/dashboard.go:258-266`), so it will likely need a change too.
-- **Hardware inventory:** see D2.
+- **Hardware inventory:** see D2 and D14.
+- **Installing to the internal NVMe:** will Sunday replace the Framework's internal
+  disk, which would make an installer step necessary? Phase 0 is USB-only.
+- **Persistent machine ID** (D16), **TPM-bound `/var` encryption** (D15), and **a
+  confirmation step for powerwash** (D15).

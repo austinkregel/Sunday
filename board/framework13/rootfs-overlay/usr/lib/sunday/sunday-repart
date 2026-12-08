@@ -1,0 +1,126 @@
+#!/bin/bash -p
+# sunday-repart: ExecStart of systemd-repart.service (see the drop-in in
+# /etc/systemd/system/systemd-repart.service.d/). It runs systemd-repart as
+# upstream does, except when a factory reset (powerwash) is requested: then the
+# data partition is erased only after a person at the keyboard confirms it on
+# the console. A request on its own, from any program, erases nothing.
+# See docs/decisions.md D15.
+set -euo pipefail
+
+readonly REPART=/usr/bin/systemd-repart
+readonly FACTORY_RESET=/usr/lib/systemd/systemd-factory-reset
+readonly CHVT=/usr/bin/chvt
+# A virtual console of its own, beyond the Ctrl+Alt+F1-F12 range.
+readonly VT=63
+readonly TTY=/dev/tty63
+readonly CONFIRM_WORD=powerwash
+readonly TIMEOUT_SECONDS=60
+
+log() { echo "sunday-repart: $*" >&2; }
+
+mode=0
+"$FACTORY_RESET" status --quiet || mode=$?
+case "$mode" in
+0 | 11)
+	# 0: no reset requested. 11: requested for the next boot, not this one.
+	exec "$REPART" --dry-run=no
+	;;
+10)
+	# Requested for this boot: ask below.
+	;;
+*)
+	log "systemd-factory-reset status failed (exit $mode); not running systemd-repart"
+	exit 1
+	;;
+esac
+
+log "factory reset requested; asking for confirmation on $TTY"
+
+# A keypress must not kill the question: an interrupted run would leave the
+# request pending and ask again on every boot.
+trap '' INT QUIT TSTP
+
+# The question gets a virtual console of its own: tty1 carries kernel and
+# systemd boot messages, which would scroll it away or draw over it.
+exec 3>"$TTY"
+"$CHVT" "$VT"
+
+# Discard anything typed so far (partial lines too: -n reads past the line
+# discipline's buffering).
+flush_input() { while read -r -s -t 0.2 -n 1 _; do :; done; }
+
+draw() {
+	printf '\033[H\033[2J' >&3
+	printf '\n  Sunday: a powerwash has been requested.\n\n' >&3
+	printf '  A powerwash erases all local data on this device.\n\n' >&3
+	printf '  To erase, type %s and press Enter.\n' "$CONFIRM_WORD" >&3
+	printf '  If you did not ask for this, press Enter: the request is cancelled.\n' >&3
+	printf '  With no answer, it is cancelled after %d seconds.\n' "$TIMEOUT_SECONDS" >&3
+	if [ -n "${1:-}" ]; then
+		printf '\n  %s\n' "$1" >&3
+	fi
+	printf '\n  > ' >&3
+}
+
+flush_input
+size=$(/usr/bin/stty size)
+draw ""
+
+# Read in one-second steps so a change of screen geometry (the graphics driver
+# taking over the console during boot) is noticed and the question redrawn.
+deadline=$((SECONDS + TIMEOUT_SECONDS))
+answer=
+while :; do
+	if [ "$SECONDS" -ge "$deadline" ]; then
+		rc=142
+		break
+	fi
+	rc=0
+	read -r -t 1 answer || rc=$?
+	if [ "$rc" -le 128 ]; then
+		break
+	fi
+	now=$(/usr/bin/stty size)
+	if [ "$now" != "$size" ]; then
+		size=$now
+		flush_input
+		draw "The screen changed; anything typed so far was discarded. Type the answer again."
+	fi
+done
+
+if [ "$rc" -eq 0 ] && [ "$answer" = "$CONFIRM_WORD" ]; then
+	log "powerwash confirmed at the console"
+	printf '\n  Erasing local data...\n' >&3
+	rc=0
+	"$REPART" --dry-run=no --factory-reset=yes || rc=$?
+	# Any non-zero exit fails the unit, including 76 and 77, which the
+	# upstream unit counts as success; systemd-factory-reset-complete.service
+	# then does not run, so the request is not marked complete.
+	if [ "$rc" -ne 0 ]; then
+		log "systemd-repart --factory-reset=yes failed (exit $rc); the request was not marked complete"
+		printf '  Powerwash FAILED (systemd-repart exit %d).\n\n' "$rc" >&3
+		/usr/bin/sleep 5
+		"$CHVT" 1
+		exit 1
+	fi
+	printf '  Done.\n\n' >&3
+	/usr/bin/sleep 2
+	"$CHVT" 1
+	exit 0
+fi
+
+if [ "$rc" -gt 128 ]; then
+	reason="no answer within $TIMEOUT_SECONDS seconds"
+elif [ "$rc" -ne 0 ]; then
+	reason="console input closed"
+else
+	reason="the answer was not '$CONFIRM_WORD'"
+fi
+log "powerwash cancelled: $reason"
+printf '\n  Powerwash cancelled: %s. Booting normally.\n\n' "$reason" >&3
+/usr/bin/sleep 3
+"$CHVT" 1
+
+# The request is cleared by systemd-factory-reset-complete.service once this
+# unit succeeds.
+exec "$REPART" --dry-run=no

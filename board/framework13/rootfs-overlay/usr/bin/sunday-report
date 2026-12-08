@@ -1,0 +1,63 @@
+#!/bin/bash
+# sunday-report: write a diagnostics file onto the EFI partition (FAT) of the
+# disk Sunday booted from. See docs/decisions.md D19.
+set -euo pipefail
+
+die() { echo "sunday-report: $*" >&2; exit 1; }
+
+[ "$(id -u)" -eq 0 ] || die "must run as root (it mounts the EFI partition)"
+
+# Find the ESP on the disk holding the running root, not by label alone:
+# another disk in the machine may also have a partition labelled "esp".
+root_majmin=$(findmnt -n -r -o MAJ:MIN /)
+[ -n "$root_majmin" ] || die "cannot find the device of /"
+root_sys=$(readlink -f "/sys/dev/block/$root_majmin")
+disk=$(basename "$(dirname "$root_sys")")
+[ -b "/dev/$disk" ] || die "root $root_majmin is not a partition of a disk ($root_sys)"
+
+esp=$(lsblk -n -r -o PATH,PARTLABEL "/dev/$disk" | awk '$2 == "esp" { print $1 }')
+[ -n "$esp" ] || die "no partition labelled esp on /dev/$disk"
+[ "$(echo "$esp" | wc -l)" -eq 1 ] || die "more than one partition labelled esp on /dev/$disk: $esp"
+
+mnt=/run/sunday-report-esp
+mkdir -p "$mnt"
+mount -t vfat "$esp" "$mnt" || die "cannot mount $esp"
+trap 'umount "$mnt" 2>/dev/null || true' EXIT
+
+name="sunday-report-$(date +%Y%m%d-%H%M%S).txt"
+out="$mnt/$name"
+
+# Each command's output goes under a header; a failing command is recorded
+# with its exit status, because a failure is itself a diagnostic.
+run() {
+	printf '\n===== %s\n' "$*"
+	local rc=0
+	"$@" 2>&1 || rc=$?
+	[ "$rc" -eq 0 ] || printf '(exit %d)\n' "$rc"
+}
+
+export SYSTEMD_PAGER=cat
+{
+	echo "sunday-report $(date -Is), from $esp"
+	run uname -a
+	run cat /proc/cmdline
+	run cat /sys/class/dmi/id/sys_vendor /sys/class/dmi/id/product_name /sys/class/dmi/id/product_version /sys/class/dmi/id/bios_version
+	run lsblk -o NAME,SIZE,TYPE,FSTYPE,PARTLABEL,MOUNTPOINTS
+	run findmnt /var
+	run systemctl --failed --no-pager
+	run lspci -nnk
+	run lsusb
+	run ip -br addr
+	run networkctl --no-pager
+	# iwctl waits forever for iwd if iwd is not running.
+	run timeout 10 iwctl device list
+	run timeout 10 iwctl station list
+	run journalctl -b -u systemd-repart --no-pager
+	run journalctl -b -p warning --no-pager
+	run journalctl -b -k --no-pager
+} > "$out"
+
+sync
+umount "$mnt"
+trap - EXIT
+echo "Wrote $name to the EFI partition ($esp)."

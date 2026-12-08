@@ -1,0 +1,20 @@
+# Overrides Buildroot's /usr/lib/systemd/system/var.mount (a tmpfs) so /var
+# lives on the persistent data partition. Buildroot's factory tmpfiles rules
+# (usr/lib/tmpfiles.d/00-buildroot-var.conf) still populate it when empty.
+#
+# systemd-repart creates this partition on first boot and erases it on a
+# factory reset, so /var must not be mounted until repart has finished:
+# otherwise a powerwash could mount the old data before it is erased.
+[Unit]
+Description=Sunday data partition
+DefaultDependencies=no
+Wants=systemd-repart.service
+After=systemd-repart.service
+Conflicts=umount.target
+Before=local-fs.target umount.target
+
+[Mount]
+What=/dev/disk/by-partlabel/sunday-data
+Where=/var
+Type=ext4
+Options=nosuid,nodev

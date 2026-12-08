@@ -400,6 +400,14 @@ for example Bluetooth gamepads for Moonlight.
       erase.
     - Phase 1 rule: apps never run as root, and a UI "Powerwash" button only
       *requests* a reset.
+  - **H6 applied 2026-12-08: kexec is off** (`# CONFIG_KEXEC is not set`;
+    `CONFIG_KEXEC_FILE` was already off). Both verified in the final kernel config.
+  - **Decision (user, 2026-12-08): kernel lockdown WILL be enabled.** It is deferred
+    only until Secure Boot (H7) is in place and confirmed working on the device.
+    - Without Secure Boot, root can replace the kernel on the ESP, so lockdown alone
+      buys little. Lockdown also requires signed kernel modules
+      (`CONFIG_MODULE_SIG_FORCE` with a build-time key).
+    - This is a commitment, not an option.
   Phase 0 has no user data worth protecting; revisit before daily use.
 
 ## D16: Phase 0 image is a development image (2026-12-08)
@@ -470,7 +478,9 @@ Fixes made while verifying:
 Run `sunday-report` (D19) after steps 2–4 and bring the file back; it captures the
 output these checks need.
 
-1. It boots from USB with Secure Boot off; the console shows on the panel.
+1. It boots from USB with Secure Boot off; the console shows on the panel. With D20:
+   the kernel log shows microcode revision `0x43b`, `/proc/asound/cards` lists a
+   card, and there is no "Cannot probe codecs".
 2. `lsblk` shows `sunday-data` created; `findmnt /var` shows it mounted.
 3. `lspci -nnk` and `lsusb` identify the Wi-Fi card, which settles D14.
 4. `iwctl station wlan0 connect <SSID>`, then `networkctl` shows an address.
@@ -530,6 +540,97 @@ hardware is a Framework "Laptop (12th Gen Intel Core)", product version A6, BIOS
   Early loading without an initramfs needs a decision.
 - **Noise:** i8042 keylock and AUX, HPET disabled in PC10, BPF firewalling unsupported,
   `nf_conntrack_irc` deprecation, and dbus "failed to drop supplementary groups".
+
+## D20: Phase 0 leftovers: microcode, i915 trim, audio codecs (2026-12-08)
+
+**CPU microcode, built into the kernel.**
+- **PROVEN, the device:** i7-1260P, CPU signature family 0x6 / model 0x9a /
+  stepping 0x3, running revision `0x437` (kernel log, first and second reports).
+- **PROVEN, the update:** Buildroot's `intel-microcode` 20260925 carries
+  `06-9a-03` at revision `0x43b` (platform 0x80, dated 2025-10-12), read from the
+  file header. Its release notes give 0x437 → 0x43a → 0x43b.
+- **Why built in:** there is no initramfs. The early loader looks up a built-in
+  firmware named `intel-ucode/%02x-%02x-%02x` before it looks at an initrd
+  (`arch/x86/kernel/cpu/microcode/intel.c:708-740`).
+- **The fragment** sets `CONFIG_EXTRA_FIRMWARE="intel-ucode/06-9a-03"` and
+  `CONFIG_EXTRA_FIRMWARE_DIR="${BR_BINARIES_DIR}"`.
+  - Buildroot passes `BR_BINARIES_DIR` to the kernel build (`linux/linux.mk:69`),
+    uses the same `${BR_BINARIES_DIR}` form itself (`linux.mk:420`), and builds
+    `intel-microcode` before the kernel (`linux.mk:77-80`).
+  - A missing file fails the kernel build
+    (`drivers/base/firmware_loader/builtin/Makefile`, "empty firmware").
+- **The defconfig** enables `BR2_PACKAGE_INTEL_MICROCODE` without installing to the
+  target, since late loading is not used.
+- **PROVEN in the build:** the generated `.gen.S` includes
+  `.../output/images/intel-ucode/06-9a-03`. The `.rodata` of `06-9a-03.gen.o` is
+  byte-identical to Intel's file (225,280 bytes). The name is present in
+  `vmlinux`.
+- **Limit:** the kernel carries this one CPU signature. Another CPU boots normally
+  but gets no update.
+- **To confirm on the device:** the kernel log shows revision `0x43b` and no
+  "Running old microcode".
+- The package licence is proprietary (`INTEL_MICROCODE_REDISTRIBUTE = NO`).
+
+**i915 firmware trimmed to Alder Lake-P.**
+- `LINUX_FIRMWARE_I915` installs every generation: 130 entries, 28.3 MB.
+- `post-build.sh` keeps the 7 files the driver requests on ADL-P, primary and
+  fallback, and fails the build if one is missing:
+  - `adlp_dmc.bin` and `adlp_dmc_ver2_16.bin` (`display/intel_dmc.c:149-152`)
+  - `adlp_guc_70.bin`, `adlp_guc_70.1.1.bin` and `adlp_guc_69.0.3.bin`
+  - `tgl_huc.bin` and `tgl_huc_7.9.3.bin` (`gt/uc/intel_uc_fw.c:93-117`)
+- The device loaded the first of each pair (first report).
+- All 7 are regular files; the directory's only symlinks belong to other
+  generations. The image now holds exactly those 7 files, 2.3 MB.
+- **Not done:** a similar Wi-Fi trim. The AX211 (`so-a0`) files and older ucode API
+  versions are still in the image.
+
+**Audio: codec drivers added.**
+- **PROVEN root cause of `Cannot probe codecs, giving up`:** the controller found
+  codecs (the message only prints when `bus->codec_mask` is non-zero,
+  `sound/hda/controllers/intel.c:2420-2431`). But no codec driver existed:
+  `SND_HDA_GENERIC`, `SND_HDA_CODEC_REALTEK` and `SND_HDA_CODEC_HDMI` were all unset.
+  So `snd_hda_codec_configure` failed for every codec (`hda/common/bind.c:343-350`),
+  and `azx_codec_configure` returned `-ENODEV` (`hda/common/controller.c:1245-1265`).
+- **The fragment** now sets all three `=y`. Kconfig requires built-in codec drivers
+  when `snd-hda-intel` is built in, which it is (`sound/hda/codecs/Kconfig`). The
+  resolved config also has `CONFIG_SND_HDA_CODEC_ALC269=y` and
+  `CONFIG_SND_HDA_CODEC_HDMI_INTEL=y`.
+- This only gets the kernel to see the card. There is no sound userspace yet;
+  that comes with Phase 1 (e.g. RustDesk audio).
+- **To confirm on the device:** the error is gone, and `/proc/asound/cards` lists
+  the card. `sunday-report` now prints it, along with `journalctl --list-boots` and
+  the previous boot's repart and factory-reset-complete logs.
+
+**Result:** `rootfs.erofs` is 64,827,392 bytes (62 MiB), down from 76 MiB.
+
+## D21: The UI design system (2026-12-08)
+
+- **Where:** Sunday's design system is a Design System artifact,
+  https://claude.ai/artifact/McQZtt46NJ92QmvnCCJYiV (private to the user). It is
+  the reference Phase 1 builds from. The runtime UI is native Rust (D7), so its
+  HTML previews are reference only, and its tokens are plain hex and px values that
+  any toolkit can use.
+- **Its main choices** (by a designer agent; the user has not ruled on them yet):
+  - 1.5× scale, a logical screen of 1504×1003 px
+  - **Dark** as the system default
+  - Atkinson Hyperlegible Next and its Mono (SIL OFL 1.1; the image must ship the
+    font files and licence)
+  - status shown by shape and word as well as colour
+  - all 147 contrast pairs pass in both themes
+- **Decision (user, 2026-12-08): dark mode is a user-selectable option.** It is a
+  Light/Dark setting covering every Sunday screen, including those before sign-in.
+  It does not theme remote content.
+- **Decisions (user, 2026-12-08), answering the designer's questions:**
+  1. **Dark is the default, and it is configurable.** The user can change it.
+  2. **Appearance is an explicit setting in Settings, "like every major OS".**
+     - The user did not choose between per-device and per-account storage.
+     - Sunday is single-user and settings sync is deferred, so it is stored per device
+       for now. That storage choice is ours, not the user's.
+  3. **No "Remove this device" action.** A powerwash does not revoke the device on
+     the server, and no UI is added for that.
+- **Proposed, not applied:**
+  - new powerwash console wording
+  - a larger console font (Terminus 16×32; 8×16 at 282×94 cells is about 2 mm tall)
 
 ## D18: No BusyBox; `/bin/sh` is bash (2026-12-08)
 

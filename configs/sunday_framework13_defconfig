@@ -38,6 +38,9 @@ BR2_PACKAGE_LINUX_FIRMWARE_I915=y
 BR2_PACKAGE_LINUX_FIRMWARE_IWLWIFI_6E=y
 # Wi-Fi regulatory database; without it cfg80211 uses the world domain (D14)
 BR2_PACKAGE_WIRELESS_REGDB=y
+# CPU microcode, built into the kernel (see linux.fragment); not needed in the root filesystem
+BR2_PACKAGE_INTEL_MICROCODE=y
+# BR2_PACKAGE_INTEL_MICROCODE_INSTALL_TARGET is not set
 
 # systemd: boot loader, repart (powerwash), networking
 BR2_PACKAGE_SYSTEMD_BOOT=y

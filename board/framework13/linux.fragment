@@ -36,3 +36,21 @@ CONFIG_CFG80211=m
 CONFIG_MAC80211=m
 CONFIG_IWLWIFI=m
 CONFIG_IWLMVM=m
+
+# CPU microcode, applied at early boot. With no initramfs it is built into the
+# kernel: the early loader looks up intel-ucode/<family>-<model>-<stepping>
+# (arch/x86/kernel/cpu/microcode/intel.c). 06-9a-03 is this device's i7-1260P
+# (Alder Lake-P). Buildroot builds intel-microcode before the kernel and passes
+# BR_BINARIES_DIR to the kernel build; a missing file fails the build.
+CONFIG_EXTRA_FIRMWARE="intel-ucode/06-9a-03"
+CONFIG_EXTRA_FIRMWARE_DIR="${BR_BINARIES_DIR}"
+
+# No booting another kernel from the running system (docs/decisions.md D15, H6)
+# CONFIG_KEXEC is not set
+
+# HD-audio codec drivers. snd-hda-intel is built in, so the codec drivers must
+# be too (sound/hda/codecs/Kconfig); without any, every codec fails to bind and
+# the controller gives up ("Cannot probe codecs").
+CONFIG_SND_HDA_GENERIC=y
+CONFIG_SND_HDA_CODEC_REALTEK=y
+CONFIG_SND_HDA_CODEC_HDMI=y

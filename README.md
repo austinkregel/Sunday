@@ -16,7 +16,7 @@ and why, and it overrides anything else in the repo.
 | Path | What |
 |---|---|
 | `buildroot/` | Buildroot, a git submodule pinned to `2026.11` |
-| `external.desc`, `Config.in`, `external.mk` | The files Buildroot requires for an external tree |
+| `external.desc`, `Config.in`, `external.mk` | The files Buildroot requires for an external tree; `external.mk` also builds kbd's optional programs for `setlogcons` |
 | `configs/sunday_framework13_defconfig` | The build configuration for the Framework 13 (12th-gen Intel) |
 | `board/framework13/` | Kernel fragment, disk layout, boot entries, root filesystem overlay, post-build and post-image scripts |
 | `docs/decisions.md` | Decisions and research findings |

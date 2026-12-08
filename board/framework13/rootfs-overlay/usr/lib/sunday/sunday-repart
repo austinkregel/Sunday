@@ -10,6 +10,7 @@ set -euo pipefail
 readonly REPART=/usr/bin/systemd-repart
 readonly FACTORY_RESET=/usr/lib/systemd/systemd-factory-reset
 readonly CHVT=/usr/bin/chvt
+readonly SETLOGCONS=/usr/bin/setlogcons
 # A virtual console of its own, beyond the Ctrl+Alt+F1-F12 range.
 readonly VT=63
 readonly TTY=/dev/tty63
@@ -42,8 +43,18 @@ trap '' INT QUIT TSTP
 
 # The question gets a virtual console of its own: tty1 carries kernel and
 # systemd boot messages, which would scroll it away or draw over it.
+# The kernel draws its messages on the VT in front (drivers/tty/vt/vt.c,
+# vt_console_print) unless they are redirected, so send them to tty1 first.
+# If that fails, set -e stops here: nothing is erased and the request stays.
 exec 3>"$TTY"
+"$SETLOGCONS" -C "$TTY" 1
 "$CHVT" "$VT"
+
+# Back to tty1, and kernel messages back to the VT in front (the default).
+release_console() {
+	"$SETLOGCONS" -C "$TTY" 0
+	"$CHVT" 1
+}
 
 # Discard anything typed so far (partial lines too: -n reads past the line
 # discipline's buffering).
@@ -100,12 +111,12 @@ if [ "$rc" -eq 0 ] && [ "$answer" = "$CONFIRM_WORD" ]; then
 		log "systemd-repart --factory-reset=yes failed (exit $rc); the request was not marked complete"
 		printf '  Powerwash FAILED (systemd-repart exit %d).\n\n' "$rc" >&3
 		/usr/bin/sleep 5
-		"$CHVT" 1
+		release_console
 		exit 1
 	fi
 	printf '  Done.\n\n' >&3
 	/usr/bin/sleep 2
-	"$CHVT" 1
+	release_console
 	exit 0
 fi
 
@@ -119,7 +130,7 @@ fi
 log "powerwash cancelled: $reason"
 printf '\n  Powerwash cancelled: %s. Booting normally.\n\n' "$reason" >&3
 /usr/bin/sleep 3
-"$CHVT" 1
+release_console
 
 # The request is cleared by systemd-factory-reset-complete.service once this
 # unit succeeds.

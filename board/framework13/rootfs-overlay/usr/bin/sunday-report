@@ -52,12 +52,15 @@ export SYSTEMD_PAGER=cat
 	# iwctl waits forever for iwd if iwd is not running.
 	run timeout 10 iwctl device list
 	run timeout 10 iwctl station list
-	run journalctl -b -u systemd-repart --no-pager
+	run journalctl -b -u systemd-repart -u systemd-factory-reset-complete --no-pager
 	run journalctl --list-boots --no-pager
 	# The previous boot, e.g. a powerwash boot, as seen by repart and the
 	# factory-reset services.
 	run journalctl -b -1 -u systemd-repart -u systemd-factory-reset-complete --no-pager
 	run cat /proc/asound/cards
+	# Codec identity (Vendor Id, Subsystem Id, Revision Id) and pin
+	# configuration: what decides which HDA codec driver binds.
+	run cat /proc/asound/card*/codec#*
 	run journalctl -b -p warning --no-pager
 	run journalctl -b -k --no-pager
 } > "$out"

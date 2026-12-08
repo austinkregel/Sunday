@@ -32,3 +32,29 @@ for p in "$I915_DIR"/*; do
 	*) rm -f -- "$p" ;;
 	esac
 done
+
+# kbd optional programs (enabled in external.mk): only setlogcons is used, by
+# the powerwash wrapper. The set is read from kbd's own src/Makefile.am (the
+# "if OPTIONAL_PROGS" block), so a program kbd adds to it is removed too.
+# BUILD_DIR comes from Buildroot (package/Makefile.in, EXTRA_ENV).
+KBD_BIN="$TARGET_DIR/usr/bin"
+if [ ! -x "$KBD_BIN/setlogcons" ]; then
+	echo "post-build: $KBD_BIN/setlogcons is missing; kbd must be built with --enable-optional-progs" >&2
+	exit 1
+fi
+set -- "${BUILD_DIR:?post-build: BUILD_DIR is not set}"/kbd-*/src/Makefile.am
+if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+	echo "post-build: expected exactly one kbd src/Makefile.am in $BUILD_DIR, found: $*" >&2
+	exit 1
+fi
+KBD_OPTIONAL=$(sed -n '/^if OPTIONAL_PROGS$/,/^endif$/p' "$1" | sed -e '1d' -e '$d' -e 's/PROGS +=//' -e 's/\\//g')
+case " $(echo $KBD_OPTIONAL) " in
+*" setlogcons "*) ;;
+*)
+	echo "post-build: setlogcons is not in kbd's optional programs in $1 (read: $KBD_OPTIONAL)" >&2
+	exit 1
+	;;
+esac
+for f in $KBD_OPTIONAL; do
+	[ "$f" = setlogcons ] || rm -f -- "$KBD_BIN/$f"
+done

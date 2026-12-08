@@ -344,6 +344,28 @@ for example Bluetooth gamepads for Moonlight.
       the i915 framebuffer), it redraws the question, discards anything half-typed,
       and says so.
     - Repart's own output still goes to the journal.
+    - **Second hardware test (2026-12-08, tty63 build):** the question was readable,
+      but a kernel line (`(udev-worker) (251) used greatest stack depth`, logged 6 s
+      after the question appeared) was drawn over it.
+    - **PROVEN cause:** the VT console draws kernel messages on the VT in *front*,
+      `fg_console`, unless a kernel-message redirect is set
+      (`drivers/tty/vt/vt.c:3455-3470`). So tty63 got every message at console level
+      7. The line itself is `pr_info` from `CONFIG_DEBUG_STACK_USAGE`
+      (`kernel/exit.c:867`), which is on in the arch default config
+      (`arch/x86/configs/x86_64_defconfig:267`).
+    - **Now (user decision):** before `chvt 63`, the script runs
+      `setlogcons -C /dev/tty63 1`, the `TIOCL_SETKMSGREDIRECT` ioctl, so kernel
+      messages go to tty1 at any level. Every exit path then runs
+      `setlogcons -C /dev/tty63 0` (back to the default, the VT in front) and
+      `chvt 1`. If the redirect fails, the script stops before asking, so nothing is
+      erased and the request stays.
+    - `setlogcons` is one of kbd's optional programs, which Buildroot does not
+      build. `external.mk` adds `--enable-optional-progs` to `KBD_CONF_OPTS`.
+      `post-build.sh` reads kbd's optional list from its `src/Makefile.am` and
+      removes all but `setlogcons`; it fails the build if `setlogcons` is missing.
+      util-linux `setterm` 2.41.5 has no redirect option.
+    - The fragment also turns `CONFIG_DEBUG_STACK_USAGE` off: it is a debug option
+      that slows process creation (`lib/Kconfig.debug`).
   - **Hardening (H4).**
     - `RefuseManualStart=yes`.
     - `UnsetEnvironment=` covers `SYSTEMD_PROC_CMDLINE`,
@@ -541,6 +563,51 @@ hardware is a Framework "Laptop (12th Gen Intel Core)", product version A6, BIOS
 - **Noise:** i8042 keylock and AUX, HPET disabled in PC10, BPF firewalling unsupported,
   `nf_conntrack_irc` deprecation, and dbus "failed to drop supplementary groups".
 
+### Third hardware boot (2026-12-08), from `sunday-report-20261208-225716.txt`
+
+The image tested was commit f6786fb. The kernel's `UTS_VERSION` on the device,
+`#2 SMP PREEMPT_DYNAMIC Tue Dec  8 22:44:54 UTC 2026`, equals the build's
+`include/generated/utsversion.h`. The report was taken on the powerwash boot itself
+(`systemd.factory_reset=1` on the command line).
+
+**PROVEN on the device:**
+1. **Microcode (D20):** `microcode: Updated early from: 0x00000437`, current revision
+   `0x0000043b`. "Running old microcode" is gone.
+2. **i915 trim (D20):** DMC, GuC 70.49.4 and HuC load from the trimmed directory;
+   HuC is authenticated.
+3. **Powerwash, confirm path (D15):** the wrapper logged "asking for confirmation on
+   /dev/tty63", then "powerwash confirmed at the console" 15 s later. `systemd-repart`
+   removed partition 3 (`sunday-data`), re-created and re-formatted it (new ext4 UUID
+   `1634a16f…`), and `/var` is the new filesystem. `journalctl --list-boots` shows only
+   this boot, because the old journal was on the wiped partition. No units failed.
+4. **Audio card:** `/proc/asound/cards` lists `HDA Intel PCH`, and "Cannot probe codecs"
+   is gone.
+5. Wi-Fi is `disconnected`, as expected: iwd's saved networks were on the wiped `/var`.
+
+**Not right yet: the analog codec bound to the generic driver.**
+- The log shows `snd_hda_codec_generic hdaudioC0D0: autoconfig for Generic`, not a
+  Realtek chip name, although `CONFIG_SND_HDA_CODEC_ALC269=y` and the other Realtek
+  drivers are built in.
+- **PROVEN, how generic is chosen:** `snd_hda_codec_configure` falls back to
+  `codec_bind_generic` only when no driver set `codec->preset` (`sound/hda/common/bind.c:343-350`).
+  A driver whose probe fails also clears `preset` (`bind.c:148-152`), but driver core
+  would then log "probe with driver … failed with error" for any error other than
+  `-ENODEV`/`-ENXIO` (`drivers/base/dd.c:630-647`). No such line is in the log, and
+  `alc269_probe` has no `-ENODEV` path.
+- **PROVEN, link order is not the cause:** `sound/hda/Makefile` links `codecs/` before
+  `controllers/`.
+- **INFERRED:** no built-in codec driver's ID table matched this codec's vendor ID.
+  Which codec it is cannot be read from this report. `sunday-report` now also prints
+  `/proc/asound/card*/codec#*` (Vendor Id, Subsystem Id, pin configuration), which
+  settles it.
+- The PCI subsystem is `f111:0002`. The Framework entries in `alc269.c`'s quirk table
+  are `f111:0001`, `0006`, `0009`, `000b`, `000c`, `000f`, `010f` and `0010`. That
+  table selects fix-ups, not the driver, so it does not explain the binding.
+
+**Tested by the user, not in the report:** the powerwash cancel path, and that the
+tty63 question was readable. A kernel stack-depth line was still drawn over it (see
+the Console notes above).
+
 ## D20: Phase 0 leftovers: microcode, i915 trim, audio codecs (2026-12-08)
 
 **CPU microcode, built into the kernel.**
@@ -600,6 +667,10 @@ hardware is a Framework "Laptop (12th Gen Intel Core)", product version A6, BIOS
 - **To confirm on the device:** the error is gone, and `/proc/asound/cards` lists
   the card. `sunday-report` now prints it, along with `journalctl --list-boots` and
   the previous boot's repart and factory-reset-complete logs.
+- **Device result (third boot, D17):** the card is listed and the error is gone, but
+  the analog codec bound to `snd_hda_codec_generic`, not a Realtek driver. Open.
+  `sunday-report` now prints the codec dumps and the current boot's
+  factory-reset-complete log as well.
 
 **Result:** `rootfs.erofs` is 64,827,392 bytes (62 MiB), down from 76 MiB.
 

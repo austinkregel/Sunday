@@ -54,3 +54,8 @@ CONFIG_EXTRA_FIRMWARE_DIR="${BR_BINARIES_DIR}"
 CONFIG_SND_HDA_GENERIC=y
 CONFIG_SND_HDA_CODEC_REALTEK=y
 CONFIG_SND_HDA_CODEC_HDMI=y
+
+# Debug option from the arch default config: it logs "used greatest stack depth"
+# at info level whenever a task sets a new low, which the console then draws
+# over whatever VT is in front (docs/decisions.md D15)
+# CONFIG_DEBUG_STACK_USAGE is not set

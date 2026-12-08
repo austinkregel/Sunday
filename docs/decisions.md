@@ -366,6 +366,20 @@ for example Bluetooth gamepads for Moonlight.
       util-linux `setterm` 2.41.5 has no redirect option.
     - The fragment also turns `CONFIG_DEBUG_STACK_USAGE` off: it is a debug option
       that slows process creation (`lib/Kconfig.debug`).
+    - **Wording (user decision, 2026-12-08):** the question and every outcome line
+      use the design system's PowerwashConsole copy (D21): a "SUNDAY POWERWASH"
+      heading, "To erase now / To keep everything", and every refusal begins
+      "Nothing was erased". Two deviations from that copy:
+      - Its list "Wi-Fi networks, your sign-in and settings" is kept, but sign-in and
+        settings storage do not exist yet in Phase 0. Re-check the list in Phase 1.
+      - The repart-failed line drops "Sunday will ask again at the next start". That
+        holds only for a request in the EFI variable, not for one made from the
+        boot-menu entry, whose next normal boot does not ask.
+    - **Tested (pty harness, fakes for repart, the factory-reset tool, chvt and
+      setlogcons):** confirm; wrong word; bare Enter; timeout; type-ahead before the
+      prompt; resize mid-typing; resize then answer; Ctrl+C then answer; repart
+      exit 77 (unit fails); no request; and setlogcons failing (exit 1 with a log
+      line, no chvt, no repart, nothing erased).
   - **Hardening (H4).**
     - `RefuseManualStart=yes`.
     - `UnsetEnvironment=` covers `SYSTEMD_PROC_CMDLINE`,

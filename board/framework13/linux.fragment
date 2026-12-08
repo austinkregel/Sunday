@@ -59,3 +59,10 @@ CONFIG_SND_HDA_CODEC_HDMI=y
 # at info level whenever a task sets a new low, which the console then draws
 # over whatever VT is in front (docs/decisions.md D15)
 # CONFIG_DEBUG_STACK_USAGE is not set
+
+# Console font: Terminus 16x32, built in (user decision, docs/decisions.md D21).
+# On the 2256x1504 panel this gives 141x47 characters instead of 282x94 with
+# the default 8x16. The boot entries select it with fbcon=font:TER16x32.
+CONFIG_FONTS=y
+CONFIG_FONT_8x16=y
+CONFIG_FONT_TER16x32=y

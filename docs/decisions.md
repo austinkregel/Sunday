@@ -695,7 +695,8 @@ the Console notes above).
   the reference Phase 1 builds from. The runtime UI is native Rust (D7), so its
   HTML previews are reference only, and its tokens are plain hex and px values that
   any toolkit can use.
-- **Its main choices** (by a designer agent; the user has not ruled on them yet):
+- **Its main choices** (by a designer agent; scale and fonts accepted by the user,
+  2026-12-08):
   - 1.5× scale, a logical screen of 1504×1003 px
   - **Dark** as the system default
   - Atkinson Hyperlegible Next and its Mono (SIL OFL 1.1; the image must ship the
@@ -713,9 +714,30 @@ the Console notes above).
        for now. That storage choice is ours, not the user's.
   3. **No "Remove this device" action.** A powerwash does not revoke the device on
      the server, and no UI is added for that.
-- **Proposed, not applied:**
-  - new powerwash console wording
-  - a larger console font (Terminus 16×32; 8×16 at 282×94 cells is about 2 mm tall)
+- **Decisions (user, 2026-12-08), on the designer's gaps:**
+  - No "busy / in use by someone else" machine state.
+  - The sign-in screens show the device's configured server address; it is not
+    built into the software.
+  - The top bar shows date and time before and after sign-in; "Show the date" and
+    "24-hour time" are Appearance settings.
+  - Battery-level icons, shown only when a battery is detected.
+  - Settings keeps the selected fill in the top bar; "Game streaming" and "Remote
+    desktop" names and the "Restart to powerwash?" dialog stand as designed.
+  - The powerwash console wording is applied (D15).
+- **Console font (user decision, 2026-12-08): Terminus 16×32, built into the kernel.**
+  - The default 8×16 gives 282×94 characters on the 2256×1504 panel, about 2 mm
+    tall. Terminus 16×32 gives 141×47.
+  - Hack was chosen first, then Cozette. Neither ships a console font the kernel
+    accepts: Hack is TTF only, and Cozette's PSFs hold 6078 glyphs against the
+    kernel's limit of 512 (`drivers/tty/vt/vt.c:4912`, `:4968`), with cells 13 or
+    26 px wide for 6 or 12 px letters. Either would need a converter in the build.
+    The user chose Terminus, which needs none.
+  - **Applied:** the fragment sets `CONFIG_FONTS`, `CONFIG_FONT_8x16` and
+    `CONFIG_FONT_TER16x32`, and both boot entries pass `fbcon=font:TER16x32`.
+    fbcon looks the name up (`drivers/video/fbdev/core/fbcon.c:498`, `:1065`).
+  - The kernel's own scoring would also pick it at this resolution (1999 against
+    1994 for 8×16, `lib/fonts/fonts.c:373-413`), but the margin is small, so the
+    boot entries name it.
 
 ## D18: No BusyBox; `/bin/sh` is bash (2026-12-08)
 

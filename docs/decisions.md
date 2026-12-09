@@ -947,6 +947,12 @@ device. The ESP is FAT, which every OS reads, so it is the channel.
     notice over the session, the only exception to "Sunday draws nothing over
     sessions". Sounds held during a session are not replayed later; their visuals wait
     on Home.
+  - **Escape dismisses the battery-low notice (user decision, 2026-12-09)**, as well
+    as its ✕. The 3% shutdown countdown cannot be dismissed. **Open:** while the
+    notice shows, an Escape taken by Sunday does not reach the session (vim, games,
+    remote dialogs); whether that first Escape is consumed or also passed through is
+    not decided. Like drawing the notice itself, catching the key needs the
+    compositor that owns the session (D8) to cooperate, which is not yet checked.
   - **One cause, one fault sound.** A fault cue that is a consequence of a fault already
     sounded is suppressed (with Wi-Fi down: server unreachable, session dropped); the
     visuals still show. It is cause-based, not a time window, so two unrelated

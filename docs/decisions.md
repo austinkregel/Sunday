@@ -63,7 +63,23 @@ adding only what a phase needs.
 
 The user requires a native Rust GUI. No WebKitGTK, WPE, Flutter UI, or web view of any
 kind for Sunday's own UI. The look is lightweight and Material-like.
-Toolkit choice is open (see Open questions).
+
+**Toolkit: iced (user decision, 2026-12-09)**, chosen on looks after comparing demos
+of Slint, gtk4-rs and iced. What follows from it:
+- iced has no Material style of its own. Sunday's look comes from the design system
+  (D21) as a custom iced theme.
+- iced opens its window through winit, so the launcher runs under a Wayland
+  compositor like the sessions do (D8), not straight on the display. The renderer
+  is wgpu, with tiny-skia as a software fallback. (Sources: iced's README and
+  releases; latest release found is 0.14.0, December 2025.) INFERRED: iced has no
+  compositor-less (DRM/KMS) backend; none was found.
+- **PROVEN, Buildroot 2026.11 has the pieces:** Mesa with the Intel Vulkan driver
+  (`BR2_PACKAGE_MESA3D_VULKAN_DRIVER_INTEL`) and the iris GL driver, GBM, EGL,
+  `vulkan-loader`, `wayland`, `wayland-protocols`, `libxkbcommon`, `libinput`,
+  `seatd`, `fontconfig` and Cage 0.3.1.
+- **Not yet checked:** iced's minimum Rust version against Buildroot's 1.99.1, and
+  whether iced can show RustDesk's frames at 60 fps at 2256×1504 (the requirement in
+  Open questions).
 
 **PROVEN:** Buildroot 2026.11 has cargo package infrastructure (`package/pkg-cargo.mk`)
 and Rust 1.99.1.
@@ -987,10 +1003,8 @@ device. The ESP is FAT, which every OS reads, so it is the channel.
 
 ## Open questions
 
-- **Rust GUI toolkit:** Slint (built-in Material style, can draw without a compositor,
-  GPL/royalty-free/commercial licensing, terms not checked), iced (MIT, no Material
-  style), or gtk4-rs. Displaying `on_rgba` frames at 60 fps at the panel's native
-  resolution is a requirement on the choice.
+- **Rust GUI toolkit:** decided, iced (D7). Still to show: displaying `on_rgba` frames
+  at 60 fps at the panel's native resolution.
 - **Sign-in without a browser:** aut.hair (Laravel Passport **v11.10.6**, **PROVEN**
   via `composer.lock`) has no device-code grant and no WebAuthn; its only second factor
   is Fortify TOTP (**PROVEN** by searching the aut.hair repo). The candidates are:

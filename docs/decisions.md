@@ -844,10 +844,33 @@ device. The ESP is FAT, which every OS reads, so it is the channel.
     replace the files.
 - **Pinned for later (user, 2026-12-09):** porting Chime's synthesis engine to Rust,
   so the cues are generated from the note data rather than shipped as WAVs.
-- **Not decided yet:**
-  - which Sunday events map to which cues (the events themselves are not defined yet;
-    see the Phase 1 event list);
-  - the audio userspace (Sunday has none yet).
+- **Event → cue map (user approved, 2026-12-09).** Sunday's events are not in code
+  yet; this list comes from the Phase 1 design and the current system.
+
+  | Event | Cue |
+  |---|---|
+  | Charger connected / disconnected | `power-plug` / `power-unplug` |
+  | Battery low / critical | `battery-low` / `battery-caution` |
+  | USB device plugged in / removed | `device-added` / `device-removed` |
+  | Wi-Fi connected / connection lost | `network-connectivity-established` / `-lost` |
+  | Wi-Fi join failed (wrong password) | `dialog-error` |
+  | Sunday server unreachable / back | `chime-sync-fail` / `chime-sync-done` |
+  | Signed in / sign-in declined | `chime-success` / `dialog-error` |
+  | Remote session connected | `chime-success` |
+  | Remote session dropped unexpectedly | `chime-sync-fail` (a fault) |
+  | Session ended normally, reconnecting, Ctrl+Alt+Fn switch | silent |
+  | Bell in a terminal session | `bell-terminal` |
+  | Update available (once A/B updates exist) | `chime-update-available` |
+  | Powerwash requested in Settings | silent |
+
+  - Wi-Fi uses Chime's service cues and the Sunday server its sync cues, so the two
+    sound different.
+  - No sound at boot or on the tty63 powerwash console: nothing that plays audio runs
+    then.
+  - Screen lock, Do Not Disturb and screenshots are not designed features; Chime has
+    cues for them if they are added.
+  - The design system gets a Sound section and a Settings › Sound page from this map.
+- **Not decided yet:** the audio userspace (Sunday has none yet).
 - **Prerequisite:** the speaker codec currently binds to the generic HDA driver
   (D17); that is being diagnosed.
 

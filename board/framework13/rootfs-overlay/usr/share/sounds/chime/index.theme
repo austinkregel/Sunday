@@ -1,0 +1,8 @@
+[Sound Theme]
+Name=Chime
+Comment=A cross-platform notification sound language
+Inherits=freedesktop
+Directories=stereo
+
+[stereo]
+OutputProfile=stereo

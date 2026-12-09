@@ -1,6 +1,8 @@
 #!/bin/bash
 # sunday-report: write a diagnostics file onto the EFI partition (FAT) of the
-# disk Sunday booted from. See docs/decisions.md D19.
+# disk Sunday booted from. It collects everything at once (identity, hardware,
+# storage, power, display, audio, network, services, full logs), so one run
+# answers questions about any part of the system. See docs/decisions.md D19.
 set -euo pipefail
 
 die() { echo "sunday-report: $*" >&2; exit 1; }
@@ -36,33 +38,124 @@ run() {
 	[ "$rc" -eq 0 ] || printf '(exit %d)\n' "$rc"
 }
 
-export SYSTEMD_PAGER=cat
+# Print regular files under a "--- path" line each. Patterns that match
+# nothing are reported as such, not skipped.
+files() {
+	printf '\n===== files: %s\n' "$*"
+	local p f found
+	for p in "$@"; do
+		found=0
+		for f in $p; do
+			[ -f "$f" ] || continue
+			found=1
+			printf -- '--- %s\n' "$f"
+			cat -- "$f" 2>&1 || printf '(unreadable)\n'
+		done
+		[ "$found" -eq 1 ] || printf -- '--- %s: no such file\n' "$p"
+	done
+}
+
+section() { printf '\n\n######## %s ########\n' "$1"; }
+
+export SYSTEMD_PAGER=cat SYSTEMD_COLORS=0
 {
 	echo "sunday-report $(date -Is), from $esp"
+	echo "Sections: summary, identity, hardware, storage, power, display and console,"
+	echo "audio, network, services, powerwash and boot, logs (this boot, previous boot)."
+
+	section "summary"
 	run uname -a
 	run cat /proc/cmdline
-	run cat /sys/class/dmi/id/sys_vendor /sys/class/dmi/id/product_name /sys/class/dmi/id/product_version /sys/class/dmi/id/bios_version
-	run lsblk -o NAME,SIZE,TYPE,FSTYPE,PARTLABEL,MOUNTPOINTS
-	run findmnt /var
+	run uptime
 	run systemctl --failed --no-pager
-	run lspci -nnk
+	run journalctl -b -p warning --no-pager
+
+	section "identity"
+	files /usr/lib/os-release /etc/machine-id
+	run hostnamectl --no-pager
+	run timedatectl --no-pager
+	run bootctl status --no-pager
+	files '/sys/class/dmi/id/*'
+
+	section "hardware"
+	run lscpu
+	files /proc/cpuinfo /proc/meminfo
+	run lspci -vvnnk
 	run lsusb
-	run ip -br addr
-	run networkctl --no-pager
+	run lsusb -t
+	run lsusb -v
+	files /proc/bus/input/devices
+	run lsmod
+	run udevadm info --export-db
+
+	section "storage"
+	run lsblk -o NAME,MAJ:MIN,SIZE,TYPE,FSTYPE,LABEL,PARTLABEL,PARTTYPE,UUID,PARTUUID,MOUNTPOINTS
+	run blkid
+	run sfdisk -d "/dev/$disk"
+	run findmnt
+	run df -h
+	run free -h
+
+	section "power"
+	files '/sys/class/power_supply/*/uevent'
+	files '/sys/class/backlight/*/brightness' '/sys/class/backlight/*/max_brightness'
+	files '/sys/class/thermal/thermal_zone*/type' '/sys/class/thermal/thermal_zone*/temp'
+	files '/sys/class/hwmon/hwmon*/name' '/sys/class/hwmon/hwmon*/temp*_input'
+
+	section "display and console"
+	files '/sys/class/drm/card*-*/status' '/sys/class/drm/card*-*/modes' '/sys/class/drm/card*-*/enabled'
+	files '/sys/class/graphics/fb*/name' '/sys/class/graphics/fb*/virtual_size' '/sys/class/graphics/fb*/modes'
+	files '/sys/class/vtconsole/vtcon*/name' '/sys/class/vtconsole/vtcon*/bind'
+	run fgconsole
+	run stty -F /dev/tty1 size
+	run showconsolefont -i -C /dev/tty1
+
+	section "audio"
+	files /proc/asound/version /proc/asound/cards /proc/asound/devices /proc/asound/pcm /proc/asound/modules
+	files '/proc/asound/card*/id' '/proc/asound/card*/codec#*' '/proc/asound/card*/eld#*'
+	files '/sys/class/sound/hwC*D*/vendor_id' '/sys/class/sound/hwC*D*/subsystem_id' \
+		'/sys/class/sound/hwC*D*/revision_id' '/sys/class/sound/hwC*D*/chip_name' \
+		'/sys/class/sound/hwC*D*/vendor_name' '/sys/class/sound/hwC*D*/modelname' \
+		'/sys/class/sound/hwC*D*/init_pin_configs' '/sys/class/sound/hwC*D*/driver_pin_configs' \
+		'/sys/class/sound/hwC*D*/user_pin_configs'
+	run ls -l /dev/snd
+	run ls -l /usr/share/sounds/chime /usr/share/sounds/chime/stereo
+
+	section "network"
+	run ip -d link
+	run ip addr
+	run ip route
+	run ip -6 route
+	run networkctl status --all --no-pager
+	run resolvectl status --no-pager
+	files '/sys/class/rfkill/rfkill*/name' '/sys/class/rfkill/rfkill*/type' \
+		'/sys/class/rfkill/rfkill*/soft' '/sys/class/rfkill/rfkill*/hard'
 	# iwctl waits forever for iwd if iwd is not running.
+	run timeout 10 iwctl adapter list
 	run timeout 10 iwctl device list
 	run timeout 10 iwctl station list
-	run journalctl -b -u systemd-repart -u systemd-factory-reset-complete --no-pager
+	run timeout 10 iwctl station wlan0 show
+	run timeout 10 iwctl known-networks list
+
+	section "services"
+	run systemctl list-units --all --no-pager
+	run systemctl list-jobs --no-pager
+	run systemctl status --no-pager --full systemd-repart.service systemd-factory-reset-complete.service \
+		var.mount iwd.service systemd-networkd.service systemd-resolved.service \
+		systemd-vconsole-setup.service systemd-journald.service
+
+	section "powerwash and boot"
+	run /usr/lib/systemd/systemd-factory-reset status
+	run ls -l /sys/firmware/efi/efivars
 	run journalctl --list-boots --no-pager
-	# The previous boot, e.g. a powerwash boot, as seen by repart and the
-	# factory-reset services.
+	run journalctl -b -u systemd-repart -u systemd-factory-reset-complete --no-pager
 	run journalctl -b -1 -u systemd-repart -u systemd-factory-reset-complete --no-pager
-	run cat /proc/asound/cards
-	# Codec identity (Vendor Id, Subsystem Id, Revision Id) and pin
-	# configuration: what decides which HDA codec driver binds.
-	run cat /proc/asound/card*/codec#*
-	run journalctl -b -p warning --no-pager
-	run journalctl -b -k --no-pager
+
+	section "logs: this boot"
+	run journalctl -b -o short-monotonic --no-pager
+
+	section "logs: previous boot"
+	run journalctl -b -1 -o short-monotonic --no-pager
 } > "$out"
 
 sync

@@ -780,10 +780,37 @@ device. The ESP is FAT, which every OS reads, so it is the channel.
 - Records each command under a `===== command` header. A command that fails gets
   `(exit N)` and the report continues, because the failure is the diagnostic. Failing to
   find or mount the ESP aborts the script.
-- Covers: kernel and command line, DMI model and BIOS version, `lsblk`, `findmnt /var`,
-  failed units, `lspci -nnk`, `lsusb`, addresses, `networkctl`, `iwctl` device and
-  station lists (under `timeout 10`, because `iwctl` waits forever when iwd is not
-  running), the repart journal, warnings, and the kernel log.
+- **Collects everything in one run (user request, 2026-12-09)**, so no question needs
+  a new version of the script. In order:
+  - summary: kernel, command line, uptime, failed units, this boot's warnings
+  - identity: os-release, machine ID, `hostnamectl`, `timedatectl`, `bootctl status`
+    (Secure Boot state, loader variables), every file in `/sys/class/dmi/id`
+  - hardware: `lscpu`, `/proc/cpuinfo`, `/proc/meminfo`, `lspci -vvnnk`, `lsusb`
+    (plain, tree, verbose), input devices, `lsmod`, `udevadm info --export-db`
+  - storage: `lsblk` with labels and UUIDs, `blkid`, `sfdisk -d` of the boot disk,
+    `findmnt`, `df`, `free`
+  - power: power-supply `uevent`s, backlight, thermal zones, hwmon temperatures
+  - display and console: DRM connector status and modes, framebuffer name and size,
+    vtconsole bindings, `fgconsole`, tty1 size, `showconsolefont -i`
+  - audio: `/proc/asound` (cards, devices, PCMs, codec dumps, ELD), the codecs'
+    sysfs IDs and pin configs, `/dev/snd`, the installed Chime theme
+  - network: `ip` links, addresses and routes, `networkctl status --all`,
+    `resolvectl status`, rfkill, `iwctl` adapter, device, station and known-network
+    lists (each under `timeout 10`, because `iwctl` waits forever when iwd is not
+    running)
+  - services: every unit, queued jobs, and the status of the Sunday-relevant units
+  - powerwash and boot: `systemd-factory-reset status`, EFI variable names, the boot
+    list, repart and factory-reset logs for this and the previous boot
+  - logs: the full journal of this boot and of the previous boot
+- Tools the image lacks are not called (`systemd-analyze`, `iw`, `loginctl`,
+  `dmidecode`, ALSA utilities, `sensors`, `efibootmgr`); `/proc` and `/sys` give the
+  same facts. The kernel has no TPM driver and no `/proc/config.gz`.
+- **Size:** dominated by the two full journals. A Sunday boot is a few thousand lines.
+  A previous boot that ran for days could be large; the ESP has about 250 MB free, and
+  a write that runs out of space stops the script with an error.
+- **Tested on the build host (2026-12-09):** the collection part, run without root into
+  a scratch file, produced every section; reads that need root (console, efivars)
+  were recorded with their exit status.
 - **PROVEN on the build host:** `bash -n` passes. The ESP-detection part, run here,
   traced `/` (`259:3`) to `nvme0n1` and stopped with "no partition labelled esp", as
   expected on a disk without one. The `awk` match picks `/dev/sdb1` from the image's
@@ -791,6 +818,38 @@ device. The ESP is FAT, which every OS reads, so it is the channel.
   with spaces unless `-r` is given, and a `while`/`&&` loop returns non-zero under
   `pipefail` when the last partition is not the ESP.
 - **Not verifiable here:** the mount and write. That needs root and the device.
+
+## D22: Notification sounds come from Chime, and nothing else (2026-12-08)
+
+**Decision (user):** Chime is the only source of Sunday's audio notifications.
+- **What Chime is (PROVEN, read from the artifact):** the user's own notification sound
+  language, https://claude.ai/artifact/SeRucqtuwBwKwpRcdTTi5W (version
+  `1793503273-3071`). It has 46 cues in nine families, all in A major. Timbre and
+  register tell the family apart, and note count and rhythm tell cues within a family
+  apart. A low, beating "fault signature" is used only for breakage. It also has
+  loudness tiers and rules for overlapping cues.
+- The cues are synthesized in the browser from note data (Web Audio). The page renders
+  a Linux bundle: a freedesktop sound theme named `chime` (`index.theme` plus
+  44.1 kHz 16-bit mono WAVs named after sound-naming-spec events, such as
+  `battery-low`, `power-plug`, `device-added`, `network-connectivity-lost`).
+- The page calls its cues "sketches, not final assets".
+- **In the image (user decision, 2026-12-09):** the user rendered the Linux bundle
+  and supplied it. It is installed unchanged as
+  `rootfs-overlay/usr/share/sounds/chime/` (`index.theme` and 46 WAVs in `stereo/`,
+  4.1 MB). **PROVEN:** every file is 16-bit PCM, mono, 44.1 kHz, with sizes matching
+  their headers, and the overlay copy is identical to the upload (`diff -r`).
+  - `index.theme` says `Inherits=freedesktop`; the freedesktop theme is not in the
+    image, so an event Chime does not name has no sound.
+  - The WAVs are rendered output. To change a cue, re-render from the Chime page and
+    replace the files.
+- **Pinned for later (user, 2026-12-09):** porting Chime's synthesis engine to Rust,
+  so the cues are generated from the note data rather than shipped as WAVs.
+- **Not decided yet:**
+  - which Sunday events map to which cues (the events themselves are not defined yet;
+    see the Phase 1 event list);
+  - the audio userspace (Sunday has none yet).
+- **Prerequisite:** the speaker codec currently binds to the generic HDA driver
+  (D17); that is being diagnosed.
 
 ---
 

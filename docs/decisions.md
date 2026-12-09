@@ -837,8 +837,8 @@ device. The ESP is FAT, which every OS reads, so it is the channel.
 
 **Decision (user):** Chime is the only source of Sunday's audio notifications.
 - **What Chime is (PROVEN, read from the artifact):** the user's own notification sound
-  language, https://claude.ai/artifact/SeRucqtuwBwKwpRcdTTi5W (version
-  `1793503273-3071`). It has 46 cues in nine families, all in A major. Timbre and
+  language, https://claude.ai/artifact/SeRucqtuwBwKwpRcdTTi5W (read at version
+  `1793503273-3071`; the installed bundle is from `1796780199-4a39`, see below). It has 46 cues in nine families, all in A major. Timbre and
   register tell the family apart, and note count and rhythm tell cues within a family
   apart. A low, beating "fault signature" is used only for breakage. It also has
   loudness tiers and rules for overlapping cues.
@@ -897,14 +897,25 @@ device. The ESP is FAT, which every OS reads, so it is the channel.
     failures still give two sounds, as Chime's overlap rules require.
   - **A terminal bell from a session on another console is silent.** It has no visual
     (Chime rule 1), and the Prompt family is off by default.
-- **Measured problem: the bundle loses Chime's loudness tiers.** All 46 WAVs peak at
-  exactly −6.00 dBFS (**PROVEN**, measured here). Chime's renderer (`renderPCM`)
-  applies the tier gain and then normalises the peak to −6 dBFS, which cancels it, so
-  a terminal bell is as loud as battery critical.
-  - **Call:** fix it in Chime, the source of the tiers, not in Sunday's player.
-    Normalise so the loudest tier (0.65) peaks at −6 dBFS and scale each cue by its
-    tier relative to that, then re-render. Chime is the user's separate artifact; the
-    edit waits for the user's go-ahead, and Sunday keeps the current files until then.
+- **Loudness tiers: found lost, fixed in Chime (2026-12-09).**
+  - **Problem (PROVEN, measured here):** the first bundle's 46 WAVs all peaked at
+    exactly −6.00 dBFS. Chime's renderer (`renderPCM`) applied the tier gain and then
+    normalised the peak to −6 dBFS, which cancelled it, so a terminal bell was as loud
+    as battery critical.
+  - **Fix (user go-ahead):** made in Chime, the source of the tiers, not in Sunday's
+    player. Chime version `1796780199-4a39` scales each desktop-bundle cue by
+    `tier / 0.65` after that normalisation, so the loudest tier (the alarm) peaks at
+    −6 dBFS and the rest sit below it by `20·log10(tier/0.65)` dB: tier 0.25 (terminal
+    bell, badge) at −14.30 dBFS, up to tier 0.6 (battery critical, faults) at
+    −6.70 dBFS. Chime's Voice PE export and live playback are unchanged.
+  - **Installed (PROVEN, measured here):** the user re-rendered the Linux bundle and
+    it replaces the first one. Every WAV is 16-bit PCM mono 44.1 kHz with the same
+    sample count as before, and every peak is within 0.001 dB of what its tier
+    predicts. Against the first bundle, each file equals the old one scaled by
+    `tier/0.65`. The exception is the four cues with a noise click (`bell-terminal`,
+    `chime-badge`, `complete`, `screen-capture`), whose noise is random on each render
+    and so differs by a few percent. `index.theme` is unchanged.
+  - Short-term loudness (LUFS) has not been measured; only peaks have.
 - **Not decided yet:** the audio userspace (Sunday has none yet).
 - **Prerequisite:** the speaker codec currently binds to the generic HDA driver
   (D17); that is being diagnosed.

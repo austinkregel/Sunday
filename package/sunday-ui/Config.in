@@ -1,0 +1,20 @@
+config BR2_PACKAGE_SUNDAY_UI
+	bool "sunday-ui"
+	depends on BR2_PACKAGE_HOST_RUSTC_TARGET_ARCH_SUPPORTS
+	depends on BR2_PACKAGE_CAGE # runs under Cage on tty1
+	depends on BR2_PACKAGE_SYSTEMD_LOGIND # seat from a logind session (D23)
+	# Built with the gpu renderer only: wgpu draws with Vulkan, no fallback
+	depends on BR2_PACKAGE_MESA3D_VULKAN_DRIVER_INTEL
+	select BR2_PACKAGE_HOST_RUSTC
+	# PAMName= in its unit. Selected, not depended on: depending on it while
+	# selecting wayland makes a Kconfig dependency loop through util-linux.
+	# Its toolchain needs (locale, wchar, dynamic libraries) are those of
+	# util-linux's login, which already selects it.
+	select BR2_PACKAGE_LINUX_PAM
+	# Loaded at run time with dlopen (the binary links only libc, libm, libgcc_s)
+	select BR2_PACKAGE_VULKAN_LOADER # libvulkan.so.1
+	select BR2_PACKAGE_WAYLAND # libwayland-client.so.0
+	select BR2_PACKAGE_LIBXKBCOMMON # libxkbcommon.so.0
+	help
+	  Sunday's own screens (ui/ in this tree), built with the gpu
+	  renderer and started full screen under Cage on tty1.

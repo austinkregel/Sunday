@@ -1,0 +1,40 @@
+[Unit]
+Description=Sunday UI (Cage on tty1)
+# logind refuses sessions for users other than root until
+# systemd-user-sessions.service has run.
+After=systemd-user-sessions.service
+Wants=dbus.socket systemd-logind.service
+After=dbus.socket systemd-logind.service
+# tty1 belongs to this unit; the console login is on tty2 (D8, D16).
+Conflicts=getty@tty1.service
+After=getty@tty1.service
+
+[Service]
+Type=simple
+User=sunday-ui
+# The PAM stack's pam_systemd opens a logind session on seat0, VT 1, from
+# which Cage's libseat takes the GPU and input devices (D23).
+PAMName=sunday-ui
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardInput=tty-fail
+StandardOutput=journal
+StandardError=journal
+UtmpIdentifier=tty1
+UtmpMode=user
+# Without a session type, pam_systemd gives a system user's tty session the
+# "user-light" class; "wayland" keeps it "user" (pam_systemd.c in systemd 262).
+Environment=XDG_SESSION_TYPE=wayland
+Environment=SUNDAY_UI_SCALE=1.5
+Environment=WGPU_BACKEND=vulkan
+Environment=RUST_LOG=info
+# -s: let Ctrl+Alt+Fn switch VTs (Cage refuses it otherwise; cage.c).
+ExecStart=/usr/bin/cage -s -- /usr/bin/sunday-ui
+# No restart: a crash stays failed and visible (systemctl status, sunday-report)
+# instead of looping. The console login on tty2 is still there.
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

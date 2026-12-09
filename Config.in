@@ -1,0 +1,1 @@
+source "$BR2_EXTERNAL_SUNDAY_PATH/package/sunday-ui/Config.in"

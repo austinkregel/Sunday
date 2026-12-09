@@ -77,9 +77,14 @@ of Slint, gtk4-rs and iced. What follows from it:
   (`BR2_PACKAGE_MESA3D_VULKAN_DRIVER_INTEL`) and the iris GL driver, GBM, EGL,
   `vulkan-loader`, `wayland`, `wayland-protocols`, `libxkbcommon`, `libinput`,
   `seatd`, `fontconfig` and Cage 0.3.1.
-- **Not yet checked:** iced's minimum Rust version against Buildroot's 1.99.1, and
-  whether iced can show RustDesk's frames at 60 fps at 2256×1504 (the requirement in
-  Open questions).
+- **PROVEN:** iced 0.14.0 declares `rust-version = "1.88"` (its Cargo.toml);
+  Buildroot's Rust is 1.99.1, which `ui/.tool-versions` pins for development too.
+- **Not yet checked:** whether iced can show RustDesk's frames at 60 fps at
+  2256×1504 (the requirement in Open questions).
+- **The app (2026-12-09):** `ui/` is the `sunday-ui` crate (see `ui/README.md`). The
+  device build uses the wgpu renderer only, with `WGPU_BACKEND=vulkan`; a GPU problem
+  fails instead of falling back to software. tiny-skia is compiled only for
+  development displays (`tools/dev-display`). It runs under Cage on tty1 (D23).
 
 **PROVEN:** Buildroot 2026.11 has cargo package infrastructure (`package/pkg-cargo.mk`)
 and Rust 1.99.1.
@@ -90,7 +95,10 @@ This follows the ChromeOS/crouton model. The planned shape is: the launcher on o
 and each session in its own compositor instance on its own VT, switched with
 Ctrl+Alt+F-keys.
 **INFERRED, not yet tested:** Cage is the per-VT compositor (Buildroot has Cage 0.3.1,
-seatd, foot), and Cage only allows VT switching when started with `-s`.
+seatd, foot).
+**PROVEN (Cage 0.3.1 source):** Cage allows VT switching only when started with `-s`
+(`cage.c:249` usage text, `:278-279` sets `allow_vt_switch`). sunday-ui's Cage on tty1
+is started with `-s` (D23).
 
 ## D9: Remote desktop: RustDesk is the base; Sunshine/Moonlight only for gaming (2026-12-08)
 
@@ -485,7 +493,8 @@ on its own is not.** What the fourth boot and the sources show for this image:
 ## D16: Phase 0 image is a development image (2026-12-08)
 
 - **root has no password** (`BR2_TARGET_GENERIC_ROOT_PASSWD=""`), so the image can be
-  inspected on the tty1 console. This must be removed before daily use; Phase 1's
+  inspected on the console. The console login was on tty1 until 2026-12-09; it is now
+  on tty2 (Ctrl+Alt+F2), because tty1 is sunday-ui's (D23). This must be removed before daily use; Phase 1's
   launcher replaces console login.
 - **Known limit:** `/etc/machine-id` is an empty file on a read-only root. systemd
   therefore bind-mounts a **new random ID on every boot** and does not treat boots as
@@ -877,7 +886,10 @@ device. The ESP is FAT, which every OS reads, so it is the channel.
     `findmnt`, `df`, `free`
   - power: power-supply `uevent`s, backlight, thermal zones, hwmon temperatures
   - display and console: DRM connector status and modes, framebuffer name and size,
-    vtconsole bindings, `fgconsole`, tty1 size, `showconsolefont -i`
+    vtconsole bindings, `fgconsole`, the console's (tty2) size, `showconsolefont -i`
+  - graphics (added with D23): `/dev/dri`, DRM devices and their drivers, Vulkan ICD
+    files, logind sessions and seat0, the sunday-ui user, the status and journal
+    (this boot and the previous one) of `sunday-ui`, `systemd-logind` and the tty2 getty
   - audio: `/proc/asound` (cards, devices, PCMs, codec dumps, ELD), the codecs'
     sysfs IDs and pin configs, `/dev/snd`, the installed Chime theme
   - network: `ip` links, addresses and routes, `networkctl status --all`,
@@ -1001,6 +1013,57 @@ device. The ESP is FAT, which every OS reads, so it is the channel.
 
 ---
 
+## D23: sunday-ui runs under Cage on tty1, with its seat from logind (2026-12-09)
+
+**Seat: systemd-logind with a PAM session (user decision, 2026-12-09)**, chosen over
+the seatd daemon and over libseat's builtin backend (which would run the UI as root).
+- **PROVEN (Buildroot):** Cage needs libseat; with `BR2_PACKAGE_SYSTEMD_LOGIND`,
+  seatd is built with `-Dlibseat-logind=systemd` and without its builtin backend
+  (`package/seatd/seatd.mk`, `Config.in`).
+- **PROVEN (systemd 262):** a service gets a logind session only through
+  `pam_systemd`. PAM was already in the image: util-linux's `login` selects
+  linux-pam, and systemd was already built with `-Dpam=enabled`
+  (`package/systemd/systemd.mk:234-238`). Only logind itself was new.
+- `sunday-ui.service` (package `package/sunday-ui/`) runs `cage -s -- sunday-ui` as
+  the system user `sunday-ui` (no password, no login shell), with `PAMName=sunday-ui`
+  and `TTYPath=/dev/tty1`. Its PAM stack (`/usr/lib/pam.d/sunday-ui`) is
+  `pam_rootok` for `auth` (systemd calls `pam_setcred`, never `pam_authenticate`;
+  the same arrangement as systemd's `systemd-run0` stack), then `pam_unix` and
+  `pam_systemd`, which is required.
+- **PROVEN (`src/login/pam_systemd.c`, systemd 262):** for a system user, a session
+  with a tty and no type gets the class `user-light`; with `XDG_SESSION_TYPE=wayland`
+  it stays `user`. The unit sets that type.
+- The unit also sets `SUNDAY_UI_SCALE=1.5`, `WGPU_BACKEND=vulkan` and `RUST_LOG=info`.
+  It does **not restart**: a crash leaves the unit failed and visible in
+  `systemctl status` and `sunday-report`, and the console login on tty2 still works.
+- **logind's other defaults are switched off** (`/etc/systemd/logind.conf.d/50-sunday.conf`)
+  so nothing else changes: no on-demand gettys on other VTs (`NAutoVTs=0`,
+  `ReserveVT=0`), and the power, reboot, suspend and hibernate keys and the lid switch
+  are ignored, as they were with no handler. What they should do is an open question.
+- Buildroot's getty moves to tty2 (`BR2_TARGET_GENERIC_GETTY_PORT`); the unit
+  conflicts with `getty@tty1.service`.
+- **Graphics stack:** Mesa 26.2.8 with iris (Cage's wlroots draws with GLES) and the
+  Intel Vulkan driver (wgpu), GBM, EGL, GLES, and the Vulkan loader. The Intel
+  drivers need Mesa's precompiled-shader compiler, so the build now makes host LLVM,
+  Clang and libclc, and the toolchain has C++ (Mesa needs it).
+- **PROVEN (`strings` on the gpu build):** sunday-ui links only libc, libm and
+  libgcc_s; it loads `libwayland-client.so.0`, `libxkbcommon.so.0` and
+  `libvulkan.so.1` at run time. The package selects those. The binary also names
+  libEGL, libX11 and libwayland-egl, for wgpu's GL backend, which
+  `WGPU_BACKEND=vulkan` keeps from loading (INFERRED, from wgpu's backend selection).
+- **PROVEN (build log):** the package builds with `cargo build --offline --locked
+  --features gpu` from crates vendored after the rsync (a local package skips
+  Buildroot's download-time vendoring). Buildroot's cargo environment sets
+  `CARGO_PROFILE_RELEASE_LTO=false` (`package/pkg-cargo.mk`), so `ui/Cargo.toml`'s
+  thin LTO applies to development builds only.
+- **PROVEN (image, 2026-12-09):** EGL, GLES and Mesa's GBM backend link
+  `libgallium-26.2.8.so` directly, which contains iris; there is no `dri/` folder.
+  The Vulkan ICD file is named `intel_icd..json` (Mesa's meson.build builds the name
+  from `host_machine.cpu()`, empty here); the loader reads every `.json` in
+  `icd.d`, and the file points at `/usr/lib/libvulkan_intel.so`.
+- **The clock shows UTC:** `/etc/localtime` is `Etc/UTC` (`BR2_TARGET_LOCALTIME`).
+  Choosing the time zone is an open question.
+
 ## Open questions
 
 - **Rust GUI toolkit:** decided, iced (D7). Still to show: displaying `on_rgba` frames
@@ -1020,6 +1083,10 @@ device. The ESP is FAT, which every OS reads, so it is the channel.
   disk, which would make an installer step necessary? Phase 0 is USB-only.
 - **Persistent machine ID** (D16), **TPM-bound `/var` encryption** (D15), and **a
   confirmation step for powerwash** (D15).
+- **Power keys and lid (D23):** what should the power button, the lid and the
+  suspend keys do? logind ignores them for now.
+- **Time zone (D23):** the clock shows UTC. Where does the time zone come from: a
+  Settings choice, or the network?
 - **Wi-Fi (D14):** does Sunday need Enterprise (802.1X) networks, or only Personal
   (password) ones? And should Sunday refuse WPA1-only networks, which iwd would
   otherwise join?

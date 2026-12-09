@@ -4,6 +4,8 @@ BR2_x86_alderlake=y
 
 # Toolchain
 BR2_TOOLCHAIN_BUILDROOT_GLIBC=y
+# C++: Mesa needs it (sunday-ui's graphics stack)
+BR2_TOOLCHAIN_BUILDROOT_CXX=y
 
 # Build: per-project download directory (D5)
 BR2_DL_DIR="$(BR2_EXTERNAL_SUNDAY_PATH)/dl"
@@ -15,7 +17,8 @@ BR2_INIT_SYSTEMD=y
 # Read-only root (erofs); /var is the data partition, populated from the factory copy (D13)
 # BR2_TARGET_GENERIC_REMOUNT_ROOTFS_RW is not set
 BR2_INIT_SYSTEMD_VAR_FACTORY=y
-BR2_TARGET_GENERIC_GETTY_PORT="tty1"
+# tty1 is sunday-ui's (Cage); the console login moves to tty2 (D8, D16)
+BR2_TARGET_GENERIC_GETTY_PORT="tty2"
 # Phase 0 only: root has no password so the image can be inspected on the console (D16)
 BR2_TARGET_GENERIC_ROOT_PASSWD=""
 BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_SUNDAY_PATH)/board/framework13/rootfs-overlay"
@@ -48,6 +51,8 @@ BR2_PACKAGE_SYSTEMD_REPART=y
 BR2_PACKAGE_SYSTEMD_NETWORKD=y
 BR2_PACKAGE_SYSTEMD_RESOLVED=y
 BR2_PACKAGE_SYSTEMD_TIMESYNCD=y
+# logind gives sunday-ui its seat through a PAM session (D23)
+BR2_PACKAGE_SYSTEMD_LOGIND=y
 
 # Userland without BusyBox; /bin/sh is bash (D18)
 # BR2_PACKAGE_BUSYBOX is not set
@@ -81,6 +86,18 @@ BR2_PACKAGE_IWD=y
 BR2_PACKAGE_READLINE=y
 BR2_PACKAGE_PCIUTILS=y
 BR2_PACKAGE_USBUTILS=y
+
+# Graphics for sunday-ui (D7, D23): Mesa's Intel drivers (iris for Cage's GLES
+# renderer, anv for wgpu's Vulkan), the Vulkan loader, and Cage
+BR2_PACKAGE_MESA3D=y
+BR2_PACKAGE_MESA3D_GALLIUM_DRIVER_IRIS=y
+BR2_PACKAGE_MESA3D_VULKAN_DRIVER_INTEL=y
+BR2_PACKAGE_MESA3D_GBM=y
+BR2_PACKAGE_MESA3D_OPENGL_EGL=y
+BR2_PACKAGE_MESA3D_OPENGL_ES=y
+BR2_PACKAGE_VULKAN_LOADER=y
+BR2_PACKAGE_CAGE=y
+BR2_PACKAGE_SUNDAY_UI=y
 
 # Images: erofs root mounted directly by the kernel (no initramfs), GPT disk via genimage (D11, D12)
 # BR2_TARGET_ROOTFS_TAR is not set

@@ -1,7 +1,7 @@
 #!/bin/bash
 # sunday-report: write a diagnostics file onto the EFI partition (FAT) of the
 # disk Sunday booted from. It collects everything at once (identity, hardware,
-# storage, power, display, audio, network, services, full logs), so one run
+# storage, power, display, graphics, audio, network, services, full logs), so one run
 # answers questions about any part of the system. See docs/decisions.md D19.
 set -euo pipefail
 
@@ -61,7 +61,7 @@ export SYSTEMD_PAGER=cat SYSTEMD_COLORS=0
 {
 	echo "sunday-report $(date -Is), from $esp"
 	echo "Sections: summary, identity, hardware, storage, power, display and console,"
-	echo "audio, network, services, powerwash and boot, logs (this boot, previous boot)."
+	echo "graphics, audio, network, services, powerwash and boot, logs (this boot, previous boot)."
 
 	section "summary"
 	run uname -a
@@ -107,8 +107,23 @@ export SYSTEMD_PAGER=cat SYSTEMD_COLORS=0
 	files '/sys/class/graphics/fb*/name' '/sys/class/graphics/fb*/virtual_size' '/sys/class/graphics/fb*/modes'
 	files '/sys/class/vtconsole/vtcon*/name' '/sys/class/vtconsole/vtcon*/bind'
 	run fgconsole
-	run stty -F /dev/tty1 size
-	run showconsolefont -i -C /dev/tty1
+	run stty -F /dev/tty2 size
+	run showconsolefont -i -C /dev/tty2
+
+	# sunday-ui: Cage on tty1 with a logind session (D23). Its journal holds
+	# iced's adapter lines ("Available adapters", "Selected"), which name the
+	# Vulkan driver in use.
+	section "graphics"
+	run ls -l /dev/dri
+	run ls -l /sys/class/drm
+	run ls -l /sys/class/drm/card*/device/driver
+	files '/usr/share/vulkan/icd.d/*.json'
+	run loginctl list-sessions --no-pager
+	run loginctl show-seat seat0 --no-pager
+	run loginctl show-user sunday-ui --no-pager
+	run systemctl status --no-pager --full sunday-ui.service systemd-logind.service getty@tty2.service
+	run journalctl -b -u sunday-ui -u systemd-logind --no-pager
+	run journalctl -b -1 -u sunday-ui -u systemd-logind --no-pager
 
 	section "audio"
 	files /proc/asound/version /proc/asound/cards /proc/asound/devices /proc/asound/pcm /proc/asound/modules

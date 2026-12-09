@@ -55,8 +55,9 @@ The disk image is `output/images/sunday.img`.
 3. Boot from the USB stick. On the first boot, Sunday creates its data partition in the
    rest of the stick's free space.
 
-The Phase 0 image is a development image. Log in on tty1 as `root` with no password
-(see decisions D16).
+On boot, tty1 shows Sunday's Home screen (`sunday-ui`, decisions D23). The Phase 0
+image is a development image: press Ctrl+Alt+F2 for the console and log in as `root`
+with no password (see decisions D16). Ctrl+Alt+F1 goes back to Home.
 
 **Powerwash** erases the data partition and re-creates it empty. Request it by picking
 "Sunday: Powerwash" in the boot menu, or by running `systemctl start factory-reset.target`

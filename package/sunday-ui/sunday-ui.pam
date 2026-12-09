@@ -1,0 +1,11 @@
+# PAM stack for sunday-ui.service (PAMName=sunday-ui). Its only job is the
+# logind session that gives sunday-ui's Cage its seat on tty1 (D23).
+#
+# systemd never calls pam_authenticate() on a service's stack, but it calls
+# pam_setcred(), which runs "auth". pam_rootok's setcred always succeeds, and
+# systemd runs it as root (the same arrangement as systemd's own systemd-run0
+# stack).
+auth     required   pam_rootok.so
+account  required   pam_unix.so
+session  required   pam_unix.so
+session  required   pam_systemd.so

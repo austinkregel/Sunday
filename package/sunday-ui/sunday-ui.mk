@@ -1,0 +1,46 @@
+################################################################################
+#
+# sunday-ui
+#
+################################################################################
+
+SUNDAY_UI_VERSION = $(shell sed -n 's/^version = "\(.*\)"$$/\1/p' $(BR2_EXTERNAL_SUNDAY_PATH)/ui/Cargo.toml)
+SUNDAY_UI_SITE = $(BR2_EXTERNAL_SUNDAY_PATH)/ui
+SUNDAY_UI_SITE_METHOD = local
+SUNDAY_UI_LICENSE = UNLICENSED (ui/Cargo.toml), OFL-1.1 (fonts)
+SUNDAY_UI_LICENSE_FILES = fonts/OFL-Next.txt fonts/OFL-Mono.txt
+# A development build tree on this machine is not part of the source
+SUNDAY_UI_OVERRIDE_SRCDIR_RSYNC_EXCLUSIONS = --exclude=/target
+
+SUNDAY_UI_CARGO_BUILD_OPTS = --features gpu
+SUNDAY_UI_CARGO_INSTALL_OPTS = --features gpu
+
+# A local package is rsynced, not downloaded, so Buildroot's download-time
+# vendoring (support/download/cargo-post-process) never runs for it. Do the same
+# vendoring after the rsync: the build steps run cargo with --offline.
+define SUNDAY_UI_VENDOR_CRATES
+	mkdir -p $(@D)/.cargo $(BR_CARGO_HOME)
+	cd $(@D) && $(HOST_MAKE_ENV) CARGO_HOME=$(BR_CARGO_HOME) \
+		flock $(BR_CARGO_HOME)/.br-lock \
+		cargo vendor --locked VENDOR > $(@D)/.cargo/config.toml
+endef
+SUNDAY_UI_POST_RSYNC_HOOKS += SUNDAY_UI_VENDOR_CRATES
+
+define SUNDAY_UI_USERS
+	sunday-ui -1 sunday-ui -1 * - - - Sunday UI
+endef
+
+define SUNDAY_UI_INSTALL_PAM
+	$(INSTALL) -D -m 0644 $(SUNDAY_UI_PKGDIR)/sunday-ui.pam \
+		$(TARGET_DIR)/usr/lib/pam.d/sunday-ui
+endef
+SUNDAY_UI_POST_INSTALL_TARGET_HOOKS += SUNDAY_UI_INSTALL_PAM
+
+define SUNDAY_UI_INSTALL_INIT_SYSTEMD
+	$(INSTALL) -D -m 0644 $(SUNDAY_UI_PKGDIR)/sunday-ui.service \
+		$(TARGET_DIR)/usr/lib/systemd/system/sunday-ui.service
+	$(INSTALL) -D -m 0644 $(SUNDAY_UI_PKGDIR)/50-sunday-ui.preset \
+		$(TARGET_DIR)/usr/lib/systemd/system-preset/50-sunday-ui.preset
+endef
+
+$(eval $(cargo-package))

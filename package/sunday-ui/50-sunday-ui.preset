@@ -1,0 +1,3 @@
+# Start sunday-ui at boot. Buildroot runs `systemctl preset-all`; a unit no rule
+# names is enabled anyway, but this keeps the intent from depending on that.
+enable sunday-ui.service

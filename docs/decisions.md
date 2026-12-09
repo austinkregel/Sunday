@@ -721,6 +721,11 @@ the Console notes above).
   - The top bar shows date and time before and after sign-in; "Show the date" and
     "24-hour time" are Appearance settings.
   - Battery-level icons, shown only when a battery is detected.
+  - **Battery critical is 10% (2026-12-09).** The critical cue (`battery-caution`,
+    D22) belongs to that step. The low-battery threshold is not decided yet, nor is
+    what the system does at critical.
+  - **Sign-in gets a "server unavailable" state (2026-12-09)**, separate from "No
+    network": Wi-Fi works but the configured Sunday server cannot be reached.
   - Settings keeps the selected fill in the top bar; "Game streaming" and "Remote
     desktop" names and the "Restart to powerwash?" dialog stand as designed.
   - The powerwash console wording is applied (D15).

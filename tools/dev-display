@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# A headless Wayland display for running sunday-ui on a build host, viewed over VNC.
+#
+#   tools/dev-display [vnc address] [vnc port]     (default 127.0.0.1 5900)
+#
+# Starts sway with its headless backend and software (pixman) renderer, prints
+# the WAYLAND_DISPLAY to run sunday-ui against, then serves the screen with
+# wayvnc until interrupted. Ctrl+C stops both.
+#
+# Needs sway and wayvnc on PATH; grim is useful for screenshots
+# (WAYLAND_DISPLAY=<socket> grim shot.png).
+set -euo pipefail
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+config="$here/dev-display.sway.conf"
+vnc_address=${1:-127.0.0.1}
+vnc_port=${2:-5900}
+
+for tool in sway wayvnc; do
+    command -v "$tool" >/dev/null || { echo "dev-display: $tool is not installed" >&2; exit 1; }
+done
+[[ -n "${XDG_RUNTIME_DIR:-}" ]] || { echo "dev-display: XDG_RUNTIME_DIR is not set" >&2; exit 1; }
+
+state=$(mktemp -d)
+export SUNDAY_DEV_DISPLAY_FILE="$state/wayland-display"
+
+sway_args=(-c "$config")
+# sway refuses to start while the proprietary NVIDIA kernel module is loaded,
+# even though the headless backend with the pixman renderer never uses a GPU.
+if [[ -d /sys/module/nvidia ]]; then
+    sway_args+=(--unsupported-gpu)
+fi
+
+sway_pid=
+cleanup() {
+    if [[ -n "$sway_pid" ]] && kill -0 "$sway_pid" 2>/dev/null; then
+        kill "$sway_pid"
+        wait "$sway_pid" || true
+    fi
+    rm -rf "$state"
+}
+trap cleanup EXIT
+
+WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman \
+    sway "${sway_args[@]}" >"$state/sway.log" 2>&1 &
+sway_pid=$!
+
+# sway writes its socket name once the config's exec line runs.
+for _ in $(seq 100); do
+    [[ -s "$SUNDAY_DEV_DISPLAY_FILE" ]] && break
+    if ! kill -0 "$sway_pid" 2>/dev/null; then
+        echo "dev-display: sway exited; its log:" >&2
+        cat "$state/sway.log" >&2
+        exit 1
+    fi
+    sleep 0.1
+done
+if [[ ! -s "$SUNDAY_DEV_DISPLAY_FILE" ]]; then
+    echo "dev-display: sway did not report its Wayland socket within 10 s; its log:" >&2
+    cat "$state/sway.log" >&2
+    exit 1
+fi
+display=$(<"$SUNDAY_DEV_DISPLAY_FILE")
+
+cat <<EOF
+Display: WAYLAND_DISPLAY=$display
+VNC:     $vnc_address:$vnc_port
+Run:     cd ui && WAYLAND_DISPLAY=$display SUNDAY_UI_SCALE=1.5 RUST_LOG=info cargo run --features software
+EOF
+
+# A control socket of its own, so a second display does not collide with the first.
+WAYLAND_DISPLAY=$display wayvnc -S "$state/wayvnc.sock" "$vnc_address" "$vnc_port"

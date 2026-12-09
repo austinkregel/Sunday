@@ -1,0 +1,29 @@
+[package]
+name = "sunday-ui"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+description = "Sunday's own screens: Home, Wi-Fi, sign-in and Settings"
+license = "UNLICENSED"
+
+# Exactly one renderer must be chosen (src/main.rs refuses to build otherwise):
+#   gpu       wgpu, for the device. No software fallback is compiled in, so a GPU
+#             problem fails loudly instead of quietly drawing in software.
+#   software  tiny-skia, for the headless development display (tools/dev-display),
+#             which has no GPU path.
+[features]
+gpu = ["iced/wgpu"]
+software = ["iced/tiny-skia"]
+
+[dependencies]
+iced = { version = "0.14", default-features = false, features = ["wayland", "crisp", "svg", "smol"] }
+jiff = "1.1"
+log = "0.4"
+env_logger = "0.11"
+
+[build-dependencies]
+serde_json = "1.0"
+
+[profile.release]
+lto = "thin"

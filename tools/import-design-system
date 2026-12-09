@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Copy the Sunday design system's data into the UI crate.
+
+The design system is a claude.ai artifact (docs/decisions.md D21). Save its
+project files to a folder (tokens.json and components/bundle.css at least),
+then run:
+
+    tools/import-design-system <saved project folder> <artifact version>
+
+It writes, under ui/design/:
+  tokens.json      the design tokens, byte for byte
+  icons/<name>.svg one file per icon defined in bundle.css (.sd-i-<name>)
+  SOURCE           where the files came from, with their sha256
+
+Nothing is edited by hand under ui/design/; run this again to update it.
+"""
+
+import hashlib
+import pathlib
+import re
+import sys
+import urllib.parse
+
+ICON_RULE = re.compile(
+    r'\.sd-i-([a-z0-9-]+)\s*\{\s*--sd-icon:\s*url\("data:image/svg\+xml,([^"]*)"\)'
+)
+
+
+def sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def main() -> int:
+    if len(sys.argv) != 3:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    src = pathlib.Path(sys.argv[1])
+    version = sys.argv[2]
+    out = pathlib.Path(__file__).resolve().parent.parent / "ui" / "design"
+
+    tokens = (src / "tokens.json").read_bytes()
+    css = (src / "components" / "bundle.css").read_bytes()
+
+    icons = ICON_RULE.findall(css.decode("utf-8"))
+    if not icons:
+        print(f"no .sd-i-<name> icon rules found in {src}/components/bundle.css", file=sys.stderr)
+        return 1
+    names = [name for name, _ in icons]
+    if len(set(names)) != len(names):
+        print(f"duplicate icon names in bundle.css: {names}", file=sys.stderr)
+        return 1
+
+    icon_dir = out / "icons"
+    icon_dir.mkdir(parents=True, exist_ok=True)
+    for old in icon_dir.glob("*.svg"):
+        old.unlink()
+    for name, data in icons:
+        svg = urllib.parse.unquote(data)
+        if not svg.startswith("<svg"):
+            print(f"icon {name} does not decode to an <svg> element", file=sys.stderr)
+            return 1
+        (icon_dir / f"{name}.svg").write_text(svg + "\n", encoding="utf-8")
+
+    (out / "tokens.json").write_bytes(tokens)
+    (out / "SOURCE").write_text(
+        "Sunday design system, claude.ai artifact a6e85434-157f-4be0-9c05-6151b22c76ba\n"
+        f"version {version}\n"
+        f"tokens.json            sha256 {sha256(tokens)}\n"
+        f"components/bundle.css  sha256 {sha256(css)} ({len(icons)} icons)\n",
+        encoding="utf-8",
+    )
+    print(f"wrote {out}/tokens.json, {len(icons)} icons, SOURCE")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

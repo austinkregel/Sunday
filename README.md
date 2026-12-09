@@ -19,6 +19,9 @@ and why, and it overrides anything else in the repo.
 | `external.desc`, `Config.in`, `external.mk` | The files Buildroot requires for an external tree; `external.mk` also builds kbd's optional programs for `setlogcons` |
 | `configs/sunday_framework13_defconfig` | The build configuration for the Framework 13 (12th-gen Intel) |
 | `board/framework13/` | Kernel fragment, disk layout, boot entries, root filesystem overlay, post-build and post-image scripts |
+| `ui/` | `sunday-ui`, Sunday's own screens in Rust and iced (see [ui/README.md](ui/README.md)) |
+| `tools/import-design-system` | Copies the design system's tokens and icons into `ui/design/` |
+| `tools/dev-display` | A headless Wayland display, viewed over VNC, for running `sunday-ui` on a build host |
 | `docs/decisions.md` | Decisions and research findings |
 | `dl/` | Source downloads for this project only (gitignored) |
 | `output/` | Build output (gitignored) |

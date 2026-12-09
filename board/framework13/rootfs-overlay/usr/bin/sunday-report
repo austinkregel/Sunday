@@ -72,7 +72,7 @@ export SYSTEMD_PAGER=cat SYSTEMD_COLORS=0
 
 	section "identity"
 	files /usr/lib/os-release /etc/machine-id
-	run hostnamectl --no-pager
+	run hostnamectl
 	run timedatectl --no-pager
 	run bootctl status --no-pager
 	files '/sys/class/dmi/id/*'

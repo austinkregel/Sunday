@@ -617,6 +617,36 @@ The image tested was commit f6786fb. The kernel's `UTS_VERSION` on the device,
 - The PCI subsystem is `f111:0002`. The Framework entries in `alc269.c`'s quirk table
   are `f111:0001`, `0006`, `0009`, `000b`, `000c`, `000f`, `010f` and `0010`. That
   table selects fix-ups, not the driver, so it does not explain the binding.
+- **Settled by the fourth boot (below):** the inference was right, and the search in
+  the Realtek tables was the wrong place to look. The analog codec is not Realtek.
+
+**Fourth hardware boot (2026-12-09, image `c733c19b…`, booted via the powerwash
+entry).** From `sunday-report-20261209-015728.txt`:
+- **Powerwash, end to end (PROVEN, journal):** the tty63 question was answered at
+  01:57:06, systemd-repart removed and re-created `sunday-data` as ext4, and
+  `systemd-factory-reset complete` left factory-reset mode. No unit failed. The
+  previous boot's journal is gone, as expected: it lived on the erased `/var`.
+- **Console font (PROVEN):** `showconsolefont` reports `16x32x256` on tty1 and
+  `stty size` 47 rows × 141 columns, i.e. Terminus 16x32 (D21).
+- **Stack-depth line gone (PROVEN):** no "greatest stack depth" message in the
+  boot's warnings or full journal. Whether anything was drawn over the tty63
+  question is only visible on the screen.
+- **Audio codec identified (PROVEN, `/proc/asound/card0/codec#0` and sysfs):**
+  vendor ID `0x111d7695` (IDT), subsystem `0xf1110002`, revision `0x100101`, bound
+  as "IDT Generic". The kernel's driver for it is `sound/hda/codecs/sigmatel.c`
+  (`HDA_CODEC_ID_MODEL(0x111d7695, "92HD95", MODEL_STAC92HD95)`, line 5108), and
+  `CONFIG_SND_HDA_CODEC_SIGMATEL` was not set. The fragment now sets it `=y`. The
+  driver has no Framework-specific fix-up (its 92HD95 quirk table has one HP entry).
+  Pins from the BIOS: `0x0d` internal speaker, `0x0a` headphone jack, `0x0b` jack
+  mic, `0x0e` internal mic. The second codec is the Alder Lake-P HDMI codec, bound
+  correctly. No Realtek codec is present.
+- **Report fix:** this systemd's `hostnamectl` rejects `--no-pager`; sunday-report
+  now calls it without the flag.
+- **Seen, not acted on:** iwd logs that `EAP_MSCHAPv2` is skipped because the
+  kernel has no MD4 (`CONFIG_CRYPTO_MD4`); that only matters for enterprise
+  (PEAP/TTLS-MSCHAPv2) Wi-Fi. dbus-daemon logs "Failed to drop supplementary groups:
+  Operation not permitted" at start; it started and ran normally (INFERRED harmless,
+  not traced).
 
 **Tested by the user, not in the report:** the powerwash cancel path, and that the
 tty63 question was readable. A kernel stack-depth line was still drawn over it (see
@@ -682,7 +712,9 @@ the Console notes above).
   the card. `sunday-report` now prints it, along with `journalctl --list-boots` and
   the previous boot's repart and factory-reset-complete logs.
 - **Device result (third boot, D17):** the card is listed and the error is gone, but
-  the analog codec bound to `snd_hda_codec_generic`, not a Realtek driver. Open.
+  the analog codec bound to `snd_hda_codec_generic`, not a Realtek driver. The
+  fourth boot identified it as an IDT 92HD95; `CONFIG_SND_HDA_CODEC_SIGMATEL=y` is
+  now in the fragment (D17).
   `sunday-report` now prints the codec dumps and the current boot's
   factory-reset-complete log as well.
 
@@ -917,8 +949,9 @@ device. The ESP is FAT, which every OS reads, so it is the channel.
     and so differs by a few percent. `index.theme` is unchanged.
   - Short-term loudness (LUFS) has not been measured; only peaks have.
 - **Not decided yet:** the audio userspace (Sunday has none yet).
-- **Prerequisite:** the speaker codec currently binds to the generic HDA driver
-  (D17); that is being diagnosed.
+- **Prerequisite:** the speaker codec (IDT 92HD95) bound to the generic HDA driver
+  because its own driver was not built; it is enabled now (D17, fourth boot) and
+  awaits a boot to confirm.
 
 ---
 

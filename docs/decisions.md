@@ -722,8 +722,17 @@ the Console notes above).
     "24-hour time" are Appearance settings.
   - Battery-level icons, shown only when a battery is detected.
   - **Battery critical is 10% (2026-12-09).** The critical cue (`battery-caution`,
-    D22) belongs to that step. The low-battery threshold is not decided yet, nor is
-    what the system does at critical.
+    D22) belongs to that step.
+  - **Calls made on the user's request ("make some reasonable calls", 2026-12-09):**
+    - **Battery low is 20%.** It pairs with critical at 10%. The icon steps follow, so
+      icon, word and sound change together: half is 21–59%, low is 11–20%.
+    - **At critical, warn; at 3%, shut down cleanly** after a 60 s on-screen countdown
+      that plugging in cancels. Suspend keeps draining until the battery dies, and
+      there is no hibernate (no swap). Work lives on the remote machines, so a clean
+      shutdown loses nothing; an unclean power loss is the risk to `/var`.
+    - **Server unreachable after 15 s of failed attempts**, so a server restart or a
+      brief Wi-Fi blip does not trigger it. Retries back off 2, 4, 8 … s, capped at
+      30 s; "Try now" and a Wi-Fi reconnect retry at once.
   - **Sign-in gets a "server unavailable" state (2026-12-09)**, separate from "No
     network": Wi-Fi works but the configured Sunday server cannot be reached.
   - Settings keeps the selected fill in the top bar; "Game streaming" and "Remote
@@ -875,6 +884,27 @@ device. The ESP is FAT, which every OS reads, so it is the channel.
   - Screen lock, Do Not Disturb and screenshots are not designed features; Chime has
     cues for them if they are added.
   - The design system gets a Sound section and a Settings › Sound page from this map.
+- **Calls made on the user's request (2026-12-09):**
+  - **During a fullscreen session, Sunday is silent except for battery low and
+    critical.** The remote session shows its own disconnects and stalls; the battery
+    is the one thing the person cannot see and must act on, so it also gets a small
+    notice over the session, the only exception to "Sunday draws nothing over
+    sessions". Sounds held during a session are not replayed later; their visuals wait
+    on Home.
+  - **One cause, one fault sound.** A fault cue that is a consequence of a fault already
+    sounded is suppressed (with Wi-Fi down: server unreachable, session dropped); the
+    visuals still show. It is cause-based, not a time window, so two unrelated
+    failures still give two sounds, as Chime's overlap rules require.
+  - **A terminal bell from a session on another console is silent.** It has no visual
+    (Chime rule 1), and the Prompt family is off by default.
+- **Measured problem: the bundle loses Chime's loudness tiers.** All 46 WAVs peak at
+  exactly −6.00 dBFS (**PROVEN**, measured here). Chime's renderer (`renderPCM`)
+  applies the tier gain and then normalises the peak to −6 dBFS, which cancels it, so
+  a terminal bell is as loud as battery critical.
+  - **Call:** fix it in Chime, the source of the tiers, not in Sunday's player.
+    Normalise so the loudest tier (0.65) peaks at −6 dBFS and scale each cue by its
+    tier relative to that, then re-render. Chime is the user's separate artifact; the
+    edit waits for the user's go-ahead, and Sunday keeps the current files until then.
 - **Not decided yet:** the audio userspace (Sunday has none yet).
 - **Prerequisite:** the speaker codec currently binds to the generic HDA driver
   (D17); that is being diagnosed.

@@ -52,12 +52,13 @@ CONFIG_EXTRA_FIRMWARE_DIR="${BR_BINARIES_DIR}"
 # be too (sound/hda/codecs/Kconfig); without any, every codec fails to bind and
 # the controller gives up ("Cannot probe codecs").
 CONFIG_SND_HDA_GENERIC=y
-CONFIG_SND_HDA_CODEC_REALTEK=y
 CONFIG_SND_HDA_CODEC_HDMI=y
 # The Framework 13's analog codec is IDT (vendor 0x111d, device 0x7695,
 # "92HD95"), driven by sound/hda/codecs/sigmatel.c. Without this it falls back
 # to the generic parser (docs/decisions.md D17, fourth boot).
 CONFIG_SND_HDA_CODEC_SIGMATEL=y
+# This device has no Realtek codec (D17, fourth boot); removed by user decision.
+# CONFIG_SND_HDA_CODEC_REALTEK is not set
 
 # Debug option from the arch default config: it logs "used greatest stack depth"
 # at info level whenever a task sets a new low, which the console then draws

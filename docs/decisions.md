@@ -228,6 +228,26 @@ AX210's Bluetooth half is USB `8087:0032`; its firmware comes with the Bluetooth
 Bluetooth and audio are not in Phase 0. They are added in the phase that needs them,
 for example Bluetooth gamepads for Moonlight.
 
+**Wi-Fi security (user decision, 2026-12-09): WPA2 and WPA3 are required; WPA (WPA1)
+on its own is not.** What the fourth boot and the sources show for this image:
+- **Kernel crypto (PROVEN):** iwd checks the kernel crypto it needs at start
+  (`check_crypto`, `src/main.c:273-403`: HMAC-SHA1/MD5/SHA256, CMAC-AES, AES, DES and
+  more) and logs every missing option. The fourth boot logged none.
+- **WPA3-Personal (SAE), card side (PROVEN):** iwd's log lists the AX210's ciphers as
+  `CCMP-128`, `BIP-CMAC-128`, GCMP and TKIP. iwd needs CCMP and BIP-CMAC (management
+  frame protection) for SAE (`wiphy_can_connect_sae`, `src/wiphy.c:220-281`), and
+  mac80211 advertises `NL80211_FEATURE_SAE` for every softMAC card, iwlwifi included
+  (`net/mac80211/main.c:880`). iwd's driver-quirk table has no entry that disables
+  SAE for iwlwifi (`src/wiphy.c:110-116`).
+- **Not yet shown:** a WPA2 or WPA3 network actually joined from Sunday. No network
+  has been joined on the device yet.
+- **WPA1 is still possible:** iwd parses WPA1 (vendor) elements and can join a
+  WPA1-only network (`src/scan.c:1230`, `1881`). iwd has no setting to turn that
+  off; whether Sunday should refuse such networks is open (Open questions).
+- **Enterprise (802.1X) is open:** only Enterprise methods that use MSCHAPv2 need
+  `CONFIG_CRYPTO_MD4`, which the kernel lacks (iwd logs this at start). Personal
+  (password) networks don't need it.
+
 ## D15: Powerwash uses systemd's built-in factory reset; no TPM, no encryption yet (2026-12-08)
 
 - **PROVEN** (systemd v262 `docs/FACTORY_RESET.md`, `man/systemd-factory-reset.xml`):
@@ -639,7 +659,11 @@ entry).** From `sunday-report-20261209-015728.txt`:
   driver has no Framework-specific fix-up (its 92HD95 quirk table has one HP entry).
   Pins from the BIOS: `0x0d` internal speaker, `0x0a` headphone jack, `0x0b` jack
   mic, `0x0e` internal mic. The second codec is the Alder Lake-P HDMI codec, bound
-  correctly. No Realtek codec is present.
+  correctly. No Realtek codec is present, so the Realtek codec driver was removed
+  (user decision, 2026-12-09; `# CONFIG_SND_HDA_CODEC_REALTEK is not set`). In
+  kernel #6, `vmlinux` has `sigmatel_driver`, its initcall and its ID table
+  `snd_hda_id_sigmatel`, and no `alc269_probe`. `probe_stac92hd95` itself is static
+  and inlined, so it has no symbol.
 - **Report fix:** this systemd's `hostnamectl` rejects `--no-pager`; sunday-report
   now calls it without the flag.
 - **Seen, not acted on:** iwd logs that `EAP_MSCHAPv2` is skipped because the
@@ -976,3 +1000,6 @@ device. The ESP is FAT, which every OS reads, so it is the channel.
   disk, which would make an installer step necessary? Phase 0 is USB-only.
 - **Persistent machine ID** (D16), **TPM-bound `/var` encryption** (D15), and **a
   confirmation step for powerwash** (D15).
+- **Wi-Fi (D14):** does Sunday need Enterprise (802.1X) networks, or only Personal
+  (password) ones? And should Sunday refuse WPA1-only networks, which iwd would
+  otherwise join?

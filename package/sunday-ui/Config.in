@@ -15,6 +15,10 @@ config BR2_PACKAGE_SUNDAY_UI
 	select BR2_PACKAGE_VULKAN_LOADER # libvulkan.so.1
 	select BR2_PACKAGE_WAYLAND # libwayland-client.so.0
 	select BR2_PACKAGE_LIBXKBCOMMON # libxkbcommon.so.0
+	# Keymap data (/usr/share/X11/xkb). Cage compiles its keymap from it at run
+	# time; without it Cage logs an error and adds no keyboard at all, so no key
+	# reaches sunday-ui and Ctrl+Alt+Fn does nothing (cage 0.3.1 seat.c:402-406).
+	select BR2_PACKAGE_XKEYBOARD_CONFIG
 	help
 	  Sunday's own screens (ui/ in this tree), built with the gpu
 	  renderer and started full screen under Cage on tty1.

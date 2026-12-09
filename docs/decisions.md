@@ -1061,6 +1061,19 @@ the seatd daemon and over libseat's builtin backend (which would run the UI as r
   The Vulkan ICD file is named `intel_icd..json` (Mesa's meson.build builds the name
   from `host_machine.cpu()`, empty here); the loader reads every `.json` in
   `icd.d`, and the file points at `/usr/lib/libvulkan_intel.so`.
+- **First boot on the hardware (2026-12-09, image `db1d1759…`):** Home appeared on
+  tty1 with the battery at 33% and the clock in UTC (user report). Ctrl+Alt+F2 did
+  nothing. **Cause:** the image had no XKB data (`/usr/share/X11/xkb`). Cage builds
+  its keymap with `xkb_keymap_new_from_names`; when that fails it logs "Unable to
+  configure keyboard: keymap does not exist" and adds no keyboard at all
+  (cage 0.3.1 `seat.c:402-406`), so no key reached Cage or sunday-ui. INFERRED for
+  that boot (its journal was not readable), PROVEN as a mechanism: with no data,
+  libxkbcommon fails with "Couldn't find file rules/evdev".
+  **Fix:** the sunday-ui package selects xkeyboard-config (2.38), installed where
+  libxkbcommon looks (`DFLT_XKB_CONFIG_ROOT` is `/usr/share/X11/xkb`). PROVEN
+  against the image's data (with the build host's libxkbcommon): the default keymap
+  (evdev, pc105, us) compiles, and Ctrl+Alt+F1/F2/F3 give
+  `XF86Switch_VT_1/2/3`, the keysyms Cage switches VTs on (`seat.c:265-269`).
 - **The clock shows UTC:** `/etc/localtime` is `Etc/UTC` (`BR2_TARGET_LOCALTIME`).
   Choosing the time zone is an open question.
 

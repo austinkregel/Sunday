@@ -18,11 +18,9 @@ use crate::widgets::{self, Field, Kind, TIGHT};
 
 /// The design tightens this one title by 0.01 em, 0.28 of a pixel per letter, which the
 /// text renderer can't do.
-const TITLE: TextStyle = TextStyle { letter_spacing_em: 0.0, ..ts::TITLE_LG };
+pub const TITLE: TextStyle = TextStyle { letter_spacing_em: 0.0, ..ts::TITLE_LG };
 /// The text of a numbered step starts here (the list's padding in the design).
 const STEP_INDENT: f32 = 20.0;
-
-pub const EMAIL_FIELD: &str = "email";
 
 pub struct View<'a> {
     pub host: &'a str,
@@ -32,30 +30,47 @@ pub struct View<'a> {
     pub model: &'a Model,
 }
 
-/// The screen around a panel's content.
-fn screen<'a>(v: &View<'a>, content: iced::widget::Column<'a, Message>) -> Element<'a, Message> {
-    let panel = container(content.spacing(sp::S4).width(Length::Fill))
-        .width(size::PANEL_WIDTH)
-        .padding(iced::Padding { top: sp::S8, right: sp::S6, bottom: sp::S6, left: sp::S6 })
-        .style(filled(PALETTE.surface, None, radius::XL));
-    let hints = row![widgets::hint("Tab", "Move"), widgets::hint("Enter", "Choose")].spacing(sp::S6);
+/// A screen with one thing on it: the bar, the thing, and which keys to use. The thing
+/// gets the height that is left, so a long list in it scrolls.
+pub fn screen<'a>(v: &View<'a>, content: impl Into<Element<'a, Message>>, hints: Vec<Element<'a, Message>>) -> Element<'a, Message> {
     column![
-        topbar::view(styled("Sunday", ts::LABEL).into(), v.clock_label, v.battery),
+        topbar::view(styled("Sunday", ts::LABEL).into(), v.clock_label, v.battery, v.model),
         space().height(sp::S16),
-        container(panel).center_x(Length::Fill),
-        space().height(Length::Fill),
-        container(hints).center_x(Length::Fill),
+        container(container(content).width(size::PANEL_WIDTH)).center_x(Length::Fill).height(Length::Fill),
+        space().height(sp::S6),
+        container(iced::widget::Row::from_vec(hints).spacing(sp::S6)).center_x(Length::Fill),
         space().height(sp::S8),
     ]
     .into()
 }
 
-fn press<'a>(v: &View<'a>, label: &'a str, kind: Kind, control: Control) -> Element<'a, Message> {
+/// The panel itself.
+pub fn panel<'a>(content: iced::widget::Column<'a, Message>, spacing: f32) -> Element<'a, Message> {
+    container(content.spacing(spacing).width(Length::Fill))
+        .padding(iced::Padding { top: sp::S8, right: sp::S6, bottom: sp::S6, left: sp::S6 })
+        .style(filled(PALETTE.surface, None, radius::XL))
+        .into()
+}
+
+fn sign_in<'a>(v: &View<'a>, content: iced::widget::Column<'a, Message>) -> Element<'a, Message> {
+    screen(v, panel(content, sp::S4), vec![widgets::hint("Tab", "Move"), widgets::hint("Enter", "Choose")])
+}
+
+pub fn press<'a>(v: &View<'a>, label: &'a str, kind: Kind, control: Control) -> Element<'a, Message> {
     widgets::push(label, kind, v.model.focus == Some(control), Message::Press(control))
 }
 
+/// There is no network, which is the first thing to solve.
+fn no_network<'a>(v: &View<'a>) -> Option<Element<'a, Message>> {
+    v.model.wifi.no_network().then(|| {
+        let choose = press(v, "Choose a network", Kind::Secondary, Control::ChooseNetwork);
+        let why = "Sunday needs Wi-Fi to sign you in.".to_owned();
+        widgets::banner(Icon::WifiOff, "No network.".to_owned(), why, Some(choose))
+    })
+}
+
 /// The panel's last line: the way out on the left, the way on on the right.
-fn buttons<'a>(left: Option<Element<'a, Message>>, right: Option<Element<'a, Message>>) -> Element<'a, Message> {
+pub fn buttons<'a>(left: Option<Element<'a, Message>>, right: Option<Element<'a, Message>>) -> Element<'a, Message> {
     row![left, space().width(Length::Fill), right].align_y(Alignment::Center).into()
 }
 
@@ -65,35 +80,43 @@ fn muted<'a>(words: String) -> Element<'a, Message> {
 
 pub fn email<'a>(v: View<'a>, typed: &'a str, problem: Option<&'a str>) -> Element<'a, Message> {
     let field = Field {
-        id: EMAIL_FIELD,
-        label: "Email",
+        id: v.model.field().expect("this screen has one"),
+        label: "Email".into(),
         value: typed,
-        help: "The account your key belongs to. Sunday remembers it on this device.",
+        help: Some("The account your key belongs to. Sunday remembers it on this device."),
         error: problem,
-        focused: v.model.focus == Some(Control::EmailField),
+        focused: v.model.focus == Some(Control::Field),
+        locked: false,
+        secret: None,
     };
     let content = column![
         styled("Sign in", TITLE),
+        no_network(&v),
         widgets::field(field, Message::Typed, Message::Press(Control::Continue)),
         muted(format!("Signing in to {}", v.host)),
         buttons(None, Some(press(&v, "Continue", Kind::Primary, Control::Continue))),
     ];
-    screen(&v, content)
+    sign_in(&v, content)
 }
 
 pub fn key<'a>(v: View<'a>, key: &'a KeyPhase) -> Element<'a, Message> {
     let mut content = column![styled("Sign in with a security key", TITLE)];
     let mut retry = None;
 
-    if let Some(reason) = &key.stopped {
+    if let Some(banner) = no_network(&v) {
+        content = content.push(banner);
+    } else if let Some(reason) = &key.stopped {
         content = content.push(widgets::alert(reason, ts::BODY));
         retry = Some(press(&v, "Try again", Kind::Secondary, Control::Retry));
     } else if let Some(outage) = v.model.outage() {
-        content = content.push(widgets::banner(
-            format!("Can't reach {}.", outage.host),
-            "It isn't answering, so Sunday can't check your key yet. Sunday keeps trying.".to_owned(),
-            None,
-        ));
+        let why = match v.model.wifi.network() {
+            Some(network) => format!(
+                "Sunday is on {}, but the server isn't answering, so it can't check your key yet. Sunday keeps trying.",
+                network.name
+            ),
+            None => "It isn't answering, so Sunday can't check your key yet. Sunday keeps trying.".to_owned(),
+        };
+        content = content.push(widgets::banner(Icon::Alert, format!("Can't reach {}.", outage.host), why, None));
         if v.model.trying {
             content = content.push(widgets::working(format!("Trying {}…", outage.host)));
         } else {
@@ -114,7 +137,7 @@ pub fn key<'a>(v: View<'a>, key: &'a KeyPhase) -> Element<'a, Message> {
     }
     let change = press(&v, "Use a different email", Kind::Quiet, Control::ChangeEmail);
     content = content.push(buttons(Some(change), retry));
-    screen(&v, content)
+    sign_in(&v, content)
 }
 
 fn steps<'a>() -> Element<'a, Message> {

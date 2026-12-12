@@ -102,9 +102,9 @@ pub fn start(setup: &Setup) -> impl Stream<Item = Event> + use<> {
     stream
 }
 
-/// Without its worker the screen would stay as it is for ever, so a panic there ends
+/// Without its threads the screen would stay as it is for ever, so a panic in one ends
 /// the program, as a panic on the main thread does.
-struct AbortOnPanic;
+pub struct AbortOnPanic;
 
 impl Drop for AbortOnPanic {
     fn drop(&mut self) {

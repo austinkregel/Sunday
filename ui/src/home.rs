@@ -38,7 +38,7 @@ pub struct View<'a> {
 
 pub fn view<'a>(v: View<'a>) -> Element<'a, Message> {
     let here = row![kbd("F1", true), styled("Home", ts::LABEL)].spacing(sp::S2).align_y(Alignment::Center);
-    column![topbar::view(here.into(), v.clock_label, v.battery), main(&v)].into()
+    column![topbar::view(here.into(), v.clock_label, v.battery, v.model), main(&v)].into()
 }
 
 fn main<'a>(v: &View<'a>) -> Element<'a, Message> {
@@ -67,8 +67,8 @@ fn main<'a>(v: &View<'a>) -> Element<'a, Message> {
     }
 
     let mut content = column![].width(size::CONTENT_MAX);
-    if v.model.outage().is_some() {
-        content = content.push(outage(v)).push(space().height(sp::S6));
+    if v.model.wifi.no_network() || v.model.outage().is_some() {
+        content = content.push(trouble(v)).push(space().height(sp::S6));
     }
     content = content.extend([
         styled("Sessions", ts::HEADING).into(),
@@ -94,22 +94,31 @@ fn main<'a>(v: &View<'a>) -> Element<'a, Message> {
     .into()
 }
 
-/// The server has stopped answering.
-fn outage<'a>(v: &View<'a>) -> Element<'a, Message> {
+/// There is no network, or the server has stopped answering.
+fn trouble<'a>(v: &View<'a>) -> Element<'a, Message> {
+    let press = |label, control| widgets::push(label, Kind::Secondary, v.model.focus == Some(control), Message::Press(control));
+    if v.model.wifi.no_network() {
+        let showing = match v.list {
+            Some(list) => format!("Showing the list from {}.", v.clock.time(list.at)),
+            None => "Sunday needs Wi-Fi to get your machines.".to_owned(),
+        };
+        let choose = press("Choose a network", Control::ChooseNetwork);
+        return widgets::banner(Icon::WifiOff, "No network.".to_owned(), showing, Some(choose));
+    }
     let showing = match v.list {
         Some(list) => format!("Showing the list from {}. Sunday keeps trying.", v.clock.time(list.at)),
         None => "Sunday keeps trying.".to_owned(),
     };
-    let focused = v.model.focus == Some(Control::Retry);
-    let retry = widgets::push("Try now", Kind::Secondary, focused, Message::Press(Control::Retry));
-    widgets::banner("Can't reach your machine list.".to_owned(), showing, Some(retry))
+    let retry = press("Try now", Control::Retry);
+    widgets::banner(Icon::Alert, "Can't reach your machine list.".to_owned(), showing, Some(retry))
 }
 
 /// No list yet. Once the banner says why, there is nothing to add.
 fn waiting<'a>(v: &View<'a>) -> Element<'a, Message> {
-    match v.model.outage() {
-        Some(_) => space().into(),
-        None => widgets::working("Getting your machines…"),
+    if v.model.wifi.no_network() || v.model.outage().is_some() {
+        space().into()
+    } else {
+        widgets::working("Getting your machines…")
     }
 }
 
@@ -137,13 +146,7 @@ fn empty<'a>() -> Element<'a, Message> {
 
 /// The machine list (MachineRow).
 fn machines<'a>(v: &View<'a>, list: &'a List) -> Element<'a, Message> {
-    let mut rows = column![];
-    for (i, machine) in list.machines.iter().enumerate() {
-        if i > 0 {
-            rows = rows.push(widgets::hairline());
-        }
-        rows = rows.push(machine_row(v, machine));
-    }
+    let rows = widgets::list(list.machines.iter().map(|machine| machine_row(v, machine)));
     container(rows).width(Length::Fill).style(filled(PALETTE.surface, None, radius::LG)).into()
 }
 

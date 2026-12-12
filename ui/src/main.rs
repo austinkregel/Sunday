@@ -20,11 +20,16 @@ compile_error!("build with exactly one renderer, not both: gpu and software are 
 
 mod account;
 mod battery;
+mod caps_lock;
 mod clock;
+#[cfg(test)]
+mod fake_iwd;
 mod home;
 mod icons;
+mod join;
 mod key;
 mod model;
+mod networks;
 mod panel;
 mod server;
 mod signin;
@@ -33,16 +38,20 @@ mod style;
 mod testing;
 mod topbar;
 mod widgets;
+mod wifi;
 mod worker;
 
+use std::path::Path;
 use std::time::Duration;
 
 use iced::keyboard::{self, key::Named};
-use iced::widget::{column, operation};
+use iced::widget::operation::{self, RelativeOffset};
+use iced::widget::column;
 use iced::{Element, Event, Subscription, Task, event, mouse, time, window};
 
 use battery::{Battery, Reading};
 use clock::Clock;
+use join::{Row, Screen, Step};
 use model::{Control, Model, Now, Phase};
 use server::Server;
 use style::tokens::text_style;
@@ -51,19 +60,31 @@ const SCALE_VAR: &str = "SUNDAY_UI_SCALE";
 const SERVER_VAR: &str = "SUNDAY_SERVER_URL";
 const STATE_VAR: &str = "STATE_DIRECTORY";
 
+const NETWORK_INTERFACES: &str = "/sys/class/net";
+const LIGHTS: &str = "/sys/class/leds";
+
 #[derive(Debug, Clone)]
 pub enum Message {
     Tick,
     Worker(worker::Event),
-    /// The email field changed.
+    Wifi(wifi::Event),
+    /// The text field changed.
     Typed(String),
     Press(Control),
+    /// A row in the list of networks was clicked.
+    Choose(Row),
     /// Tab, or Shift+Tab.
     Move { back: bool },
     /// Enter or Space.
     Activate,
+    /// An arrow key, Home or End.
+    Step(Step),
+    /// Esc.
+    Back,
+    /// Caps Lock.
+    CapsLock,
     Clicked,
-    /// After a click, whether it was in the email field.
+    /// After a click, whether it was in the text field.
     InField(bool),
 }
 
@@ -74,6 +95,7 @@ struct State {
     clock: Clock,
     clock_label: String,
     battery: Option<(Battery, Reading)>,
+    caps_lock: bool,
 }
 
 impl State {
@@ -91,38 +113,61 @@ impl State {
             Some((_, r)) => log::info!("battery: {}% {:?}", r.percent, r.charge),
             None => log::info!("no system battery; the top bar leaves the battery item out"),
         }
-        State { setup, model: Model::new(), now, clock, clock_label, battery }
+        let caps_lock = caps_lock::is_on(Path::new(LIGHTS));
+        let mut model = Model::new();
+        model.set_cable(wifi::cable_connected(Path::new(NETWORK_INTERFACES)), now);
+        State { setup, model, now, clock, clock_label, battery, caps_lock }
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
         self.now = Now::read();
-        let focus = self.model.focus;
+        let focus = (self.model.focus, self.model.field());
+        // The keys that can move to a row out of view. A click is on one in view.
+        let by_key = matches!(message, Message::Step(_) | Message::Back | Message::Activate);
         match message {
             Message::Tick => {
                 self.clock_label = self.clock.label(self.now.calendar);
                 if let Some((b, r)) = &mut self.battery {
                     *r = b.read();
                 }
-                self.model.tick(self.now);
+                self.caps_lock = caps_lock::is_on(Path::new(LIGHTS));
+                self.model.set_cable(wifi::cable_connected(Path::new(NETWORK_INTERFACES)), self.now);
             }
             Message::Worker(event) => self.model.hear(event, self.now),
+            Message::Wifi(event) => self.model.hear_wifi(event, self.now),
             Message::Typed(text) => self.model.typed(text),
             Message::Press(control) => self.model.press(control),
             Message::Move { back } => self.model.move_focus(back),
             Message::Activate => self.model.activate(),
-            Message::Clicked => return operation::is_focused(panel::EMAIL_FIELD).map(Message::InField),
+            Message::Choose(row) => self.model.choose(row),
+            Message::Step(step) => self.model.step(step),
+            Message::Back => self.model.back(),
+            Message::CapsLock => self.caps_lock = caps_lock::is_on(Path::new(LIGHTS)),
+            Message::Clicked => {
+                return match self.model.field() {
+                    Some(field) => operation::is_focused(field).map(Message::InField),
+                    None => Task::done(Message::InField(false)),
+                };
+            }
             Message::InField(yes) => {
                 // The field itself already knows.
                 self.model.clicked(yes);
                 return Task::none();
             }
         }
-        match self.model.focus {
-            now if now == focus => Task::none(),
-            Some(Control::EmailField) => operation::focus(panel::EMAIL_FIELD),
+        let scroll = if by_key && self.model.focus == Some(Control::Networks) {
+            operation::snap_to(networks::LIST, RelativeOffset { x: 0.0, y: self.model.wifi.position() })
+        } else {
+            Task::none()
+        };
+        let now = (self.model.focus, self.model.field());
+        let keyboard = match now {
+            _ if now == focus => Task::none(),
+            (Some(Control::Field), Some(field)) => operation::focus(field),
             // Focusing what isn't a widget takes the keyboard away from the field.
             _ => operation::focus("nothing"),
-        }
+        };
+        Task::batch([scroll, keyboard])
     }
 
     fn view(&self) -> Element<'_, Message> {
@@ -134,9 +179,16 @@ impl State {
             battery,
             model: &self.model,
         };
+        match self.model.wifi.screen() {
+            Some(Screen::List) => return networks::list(panel()),
+            Some(Screen::Password(entry)) => return networks::password(panel(), entry, self.caps_lock),
+            Some(Screen::Name { typed, problem }) => return networks::name(panel(), typed, problem.as_deref()),
+            None => {}
+        }
         match &self.model.phase {
             Phase::Starting => {
-                column![topbar::view(style::styled("Sunday", text_style::LABEL).into(), &self.clock_label, battery)].into()
+                let here = style::styled("Sunday", text_style::LABEL).into();
+                column![topbar::view(here, &self.clock_label, battery, &self.model)].into()
             }
             Phase::Email { typed, problem } => panel::email(panel(), typed, problem.as_deref()),
             Phase::Key(key) => panel::key(panel(), key),
@@ -157,6 +209,7 @@ impl State {
         Subscription::batch([
             time::every(Duration::from_secs(1)).map(|_| Message::Tick),
             Subscription::run_with(self.setup.clone(), worker::start).map(Message::Worker),
+            Subscription::run(wifi::start).map(Message::Wifi),
             event::listen_with(input),
         ])
     }
@@ -164,11 +217,20 @@ impl State {
 
 /// iced's buttons can't be reached with the keyboard, so moving between controls and
 /// pressing them is the program's own work.
-fn input(event: Event, _: event::Status, _: window::Id) -> Option<Message> {
+fn input(event: Event, status: event::Status, _: window::Id) -> Option<Message> {
+    // Enter in a field has submitted it already. The button that has the focus after
+    // that must not be pressed by the same key.
+    let used = status == event::Status::Captured;
     match event {
         Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(key), modifiers, repeat, .. }) => match key {
             Named::Tab => Some(Message::Move { back: modifiers.shift() }),
-            Named::Enter | Named::Space if !repeat => Some(Message::Activate),
+            Named::Enter | Named::Space if !repeat && !used => Some(Message::Activate),
+            Named::ArrowUp => Some(Message::Step(Step::Up)),
+            Named::ArrowDown => Some(Message::Step(Step::Down)),
+            Named::Home => Some(Message::Step(Step::First)),
+            Named::End => Some(Message::Step(Step::Last)),
+            Named::Escape if !repeat => Some(Message::Back),
+            Named::CapsLock => Some(Message::CapsLock),
             _ => None,
         },
         Event::Mouse(mouse::Event::ButtonPressed(_)) => Some(Message::Clicked),
@@ -220,4 +282,30 @@ fn main() -> iced::Result {
         app = app.font(bytes);
     }
     app.run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_the_field_used_presses_nothing_else() {
+        let key = |named| {
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: keyboard::Key::Named(named),
+                modified_key: keyboard::Key::Named(named),
+                physical_key: keyboard::key::Physical::Unidentified(keyboard::key::NativeCode::Unidentified),
+                location: keyboard::Location::Standard,
+                modifiers: keyboard::Modifiers::default(),
+                text: None,
+                repeat: false,
+            })
+        };
+        let press = |named, status| input(key(named), status, window::Id::unique());
+        assert!(matches!(press(Named::Enter, event::Status::Ignored), Some(Message::Activate)));
+        assert!(press(Named::Enter, event::Status::Captured).is_none());
+        assert!(press(Named::Space, event::Status::Captured).is_none());
+        // The field takes Esc for itself too, but it still means one screen back.
+        assert!(matches!(press(Named::Escape, event::Status::Captured), Some(Message::Back)));
+    }
 }

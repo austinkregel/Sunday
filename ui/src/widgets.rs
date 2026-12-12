@@ -1,10 +1,11 @@
 //! The design system's controls, for every screen to share: buttons, the text field,
-//! status marks, the banner, and the ring around whatever has the keyboard.
+//! list rows, status marks, the banner, and the ring around whatever has the keyboard.
 
 use iced::advanced::widget::{Operation, Tree};
 use iced::advanced::{Clipboard, Layout, Renderer as _, Shell, Widget, layout, mouse, overlay, renderer};
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, row, space, svg, text_input};
+use iced::border::Radius;
+use iced::widget::{button, column, container, row, scrollable, space, stack, svg, text_input};
 use iced::{Alignment, Border, Color, Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector};
 
 use crate::icons::{Icon, icon};
@@ -13,7 +14,15 @@ use crate::style::{PALETTE, filled, kbd, pad, styled};
 
 /// Between a status mark and its words, and between a field and its label and help.
 pub const TIGHT: f32 = 6.0;
-const SMALL_ICON: f32 = 16.0;
+pub const SMALL_ICON: f32 = 16.0;
+/// The Show button inside a field, and the room the text leaves for it.
+const SHOW_HEIGHT: f32 = 30.0;
+const SHOW_GAP: f32 = 2.0;
+const SHOW_ROOM: f32 = 76.0;
+/// The design has no scrollbar. This one fits in the padding at the end of a row, beside
+/// the focus ring.
+const BAR: f32 = 4.0;
+const BAR_MARGIN: f32 = 6.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -24,6 +33,10 @@ pub enum Kind {
 
 /// A button (Button). `focused` draws the ring.
 pub fn push<'a, M: Clone + 'a>(label: &'a str, kind: Kind, focused: bool, message: M) -> Element<'a, M> {
+    push_sized(label, kind, size::CONTROL_HEIGHT, focused, message)
+}
+
+fn push_sized<'a, M: Clone + 'a>(label: &'a str, kind: Kind, height: f32, focused: bool, message: M) -> Element<'a, M> {
     let p = PALETTE;
     let (ink, fill, hover, line) = match kind {
         Kind::Primary => (p.on_accent, Some(p.accent), p.accent_hover, None),
@@ -32,7 +45,7 @@ pub fn push<'a, M: Clone + 'a>(label: &'a str, kind: Kind, focused: bool, messag
     };
     let side = if kind == Kind::Quiet { sp::S3 } else { sp::S4 };
     let control = button(styled(label, ts::LABEL).wrapping(Wrapping::None).height(Length::Fill).align_y(Alignment::Center))
-        .height(size::CONTROL_HEIGHT)
+        .height(height)
         .padding([0.0, pad(side)])
         .style(move |_, status| {
             let background = match status {
@@ -50,28 +63,44 @@ pub fn push<'a, M: Clone + 'a>(label: &'a str, kind: Kind, focused: bool, messag
 }
 
 /// A text field with its label, and help or an error under it (TextField).
-pub struct Field<'a> {
+pub struct Field<'a, M> {
     pub id: &'static str,
-    pub label: &'a str,
+    pub label: std::borrow::Cow<'a, str>,
     pub value: &'a str,
-    pub help: &'a str,
+    pub help: Option<&'a str>,
     pub error: Option<&'a str>,
     pub focused: bool,
+    /// It can't be changed right now.
+    pub locked: bool,
+    /// Makes it a password field.
+    pub secret: Option<Secret<M>>,
 }
 
-pub fn field<'a, M: Clone + 'a>(f: Field<'a>, on_input: impl Fn(String) -> M + 'a, on_submit: M) -> Element<'a, M> {
+/// What a password field has besides.
+pub struct Secret<M> {
+    /// The password can be read.
+    pub shown: bool,
+    /// The Show button has the keyboard.
+    pub focused: bool,
+    pub toggle: M,
+    pub caps_lock: bool,
+}
+
+pub fn field<'a, M: Clone + 'a>(f: Field<'a, M>, on_input: impl Fn(String) -> M + 'a, on_submit: M) -> Element<'a, M> {
     let p = PALETTE;
+    let room = if f.secret.is_some() { SHOW_ROOM } else { pad(sp::S4) };
     let line = match f.error {
         Some(_) => Border { color: p.status_error, width: 2.0, radius: radius::MD.into() },
         None => Border { color: p.line_strong, width: size::BORDER_WIDTH, radius: radius::MD.into() },
     };
     let input = text_input("", f.value)
         .id(f.id)
-        .on_input(on_input)
+        .on_input_maybe((!f.locked).then_some(on_input))
         .on_submit(on_submit)
+        .secure(f.secret.as_ref().is_some_and(|s| !s.shown))
         .size(ts::BODY.size)
         .line_height(iced::widget::text::LineHeight::Absolute(ts::BODY.line_height.into()))
-        .padding([(size::CONTROL_HEIGHT - ts::BODY.line_height) / 2.0, pad(sp::S4)])
+        .padding(iced::Padding { right: room, left: pad(sp::S4), ..iced::Padding::from((size::CONTROL_HEIGHT - ts::BODY.line_height) / 2.0) })
         .style(move |_, _| text_input::Style {
             background: p.surface_raised.into(),
             border: line,
@@ -80,11 +109,84 @@ pub fn field<'a, M: Clone + 'a>(f: Field<'a>, on_input: impl Fn(String) -> M + '
             value: p.ink,
             selection: p.surface_selected,
         });
-    let under = match f.error {
-        Some(error) => alert(error, ts::CAPTION),
-        None => styled(f.help, ts::CAPTION).color(p.ink_muted).into(),
-    };
-    column![styled(f.label, ts::LABEL), focus_ring(input, radius::MD, f.focused), under].spacing(TIGHT).into()
+    let input = focus_ring(input, radius::MD, f.focused);
+    let mut field = column![styled(f.label, ts::LABEL)].spacing(TIGHT);
+    let mut caps_lock = false;
+    field = field.push(match f.secret {
+        None => input,
+        Some(secret) => {
+            caps_lock = secret.caps_lock && f.focused;
+            let label = if secret.shown { "Hide" } else { "Show" };
+            let show = push_sized(label, Kind::Quiet, SHOW_HEIGHT, secret.focused, secret.toggle);
+            let at_the_end = container(show).align_right(Length::Fill).center_y(size::CONTROL_HEIGHT).padding(iced::Padding { right: SHOW_GAP, ..iced::Padding::ZERO });
+            stack![input, at_the_end].into()
+        }
+    });
+    if let Some(error) = f.error {
+        field = field.push(alert(error, ts::CAPTION));
+    } else if let Some(help) = f.help {
+        field = field.push(styled(help, ts::CAPTION).color(p.ink_muted));
+    }
+    if caps_lock {
+        let words = styled("Caps Lock is on", ts::CAPTION).color(p.ink_muted);
+        field = field.push(row![icon(Icon::ArrowUp, SMALL_ICON, p.ink_muted), words].spacing(sp::S1).align_y(Alignment::Center));
+    }
+    field.into()
+}
+
+/// A group of rows with hairlines between them (ListRow).
+pub fn list<'a, M: 'a>(rows: impl IntoIterator<Item = Element<'a, M>>) -> Element<'a, M> {
+    let mut list = column![];
+    for (i, row) in rows.into_iter().enumerate() {
+        if i > 0 {
+            list = list.push(hairline());
+        }
+        list = list.push(row);
+    }
+    list.width(Length::Fill).into()
+}
+
+/// Rows that may be more than fit. The bar shows only when they are.
+pub fn scrolling<'a, M: 'a>(id: &'static str, rows: impl Into<Element<'a, M>>) -> scrollable::Scrollable<'a, M> {
+    let bar = scrollable::Scrollbar::new().width(BAR).scroller_width(BAR).margin(BAR_MARGIN);
+    scrollable(rows).id(id).direction(scrollable::Direction::Vertical(bar)).style(|theme, status| {
+        let mut style = scrollable::default(theme, status);
+        style.vertical_rail.background = None;
+        style.vertical_rail.scroller = scrollable::Scroller {
+            background: PALETTE.line_strong.into(),
+            border: Border { radius: (BAR / 2.0).into(), ..Border::default() },
+        };
+        style
+    })
+}
+
+/// The corners of row `at` of `rows`: those of the group, at its ends.
+pub fn row_corners(at: usize, rows: usize) -> Radius {
+    let round = |yes| if yes { radius::LG } else { 0.0 };
+    Radius::default().top(round(at == 0)).bottom(round(at + 1 == rows))
+}
+
+/// A row that can be pressed (ListRow). Without a message it's disabled.
+pub fn list_row<'a, M: Clone + 'a>(
+    content: impl Into<Element<'a, M>>,
+    height: f32,
+    corners: Radius,
+    focused: bool,
+    message: Option<M>,
+) -> Element<'a, M> {
+    let p = PALETTE;
+    let control = button(container(content).width(Length::Fill).center_y(Length::Fill))
+        .width(Length::Fill)
+        .height(height)
+        .padding([0.0, sp::S4])
+        .style(move |_, status| button::Style {
+            background: matches!(status, button::Status::Hovered | button::Status::Pressed).then_some(p.surface_hover.into()),
+            text_color: p.ink,
+            border: Border { radius: corners, ..Border::default() },
+            ..button::Style::default()
+        })
+        .on_press_maybe(message);
+    Element::new(FocusRing { control: control.into(), corners, inside: true, focused })
 }
 
 /// The marks of StatusIndicator. They always come with a word.
@@ -126,9 +228,9 @@ pub fn alert<'a, M: 'a>(sentence: &'a str, style: crate::style::tokens::TextStyl
 }
 
 /// An error that lasts (StatusBanner): a strong sentence, then what Sunday does about it.
-pub fn banner<'a, M: 'a>(strong: String, muted: String, action: Option<Element<'a, M>>) -> Element<'a, M> {
+pub fn banner<'a, M: 'a>(glyph: Icon, strong: String, muted: String, action: Option<Element<'a, M>>) -> Element<'a, M> {
     let p = PALETTE;
-    let mark = container(icon(Icon::Alert, size::ICON_SIZE, p.danger)).center_y(ts::BODY.line_height);
+    let mark = container(icon(glyph, size::ICON_SIZE, p.danger)).center_y(ts::BODY.line_height);
     let words = column![styled(strong, ts::BODY_STRONG), styled(muted, ts::BODY).color(p.ink_muted)].width(Length::Fill);
     let text = row![mark, words].spacing(sp::S3).width(Length::Fill);
     let mut banner = row![text].spacing(sp::S3).align_y(Alignment::Center);
@@ -151,19 +253,21 @@ pub fn hint<'a, M: 'a>(key: &'a str, does: &'a str) -> Element<'a, M> {
 }
 
 /// A hairline across a list, between two rows.
-pub fn hairline<'a, M: 'a>() -> Element<'a, M> {
+fn hairline<'a, M: 'a>() -> Element<'a, M> {
     container(space().width(Length::Fill).height(size::BORDER_WIDTH)).style(filled(PALETTE.line, None, 0.0)).into()
 }
 
 /// Draws the focus ring around a control, outside it and without moving anything: 2
 /// wide, with a gap of 2 (the design's `:focus-visible` outline). iced has no outline.
 pub fn focus_ring<'a, M: 'a>(control: impl Into<Element<'a, M>>, corner: f32, focused: bool) -> Element<'a, M> {
-    Element::new(FocusRing { control: control.into(), corner, focused })
+    Element::new(FocusRing { control: control.into(), corners: corner.into(), inside: false, focused })
 }
 
 struct FocusRing<'a, M> {
     control: Element<'a, M>,
-    corner: f32,
+    corners: Radius,
+    /// For rows, which touch their neighbours: the ring and its gap are inside.
+    inside: bool,
     focused: bool,
 }
 
@@ -231,13 +335,24 @@ impl<M> Widget<M, Theme, Renderer> for FocusRing<'_, M> {
     ) {
         self.control.as_widget().draw(&tree.children[0], renderer, theme, style, inner(layout), cursor, viewport);
         if self.focused {
-            let out = size::FOCUS_RING_OFFSET + size::FOCUS_RING_WIDTH;
+            let (bounds, grow) = if self.inside {
+                (layout.bounds().shrink(size::FOCUS_RING_OFFSET), -size::FOCUS_RING_OFFSET)
+            } else {
+                let out = size::FOCUS_RING_OFFSET + size::FOCUS_RING_WIDTH;
+                (layout.bounds().expand(out), out)
+            };
+            let corner = |radius: f32| (radius + grow).max(0.0);
             let quad = renderer::Quad {
-                bounds: layout.bounds().expand(out),
+                bounds,
                 border: Border {
                     color: PALETTE.focus_ring,
                     width: size::FOCUS_RING_WIDTH,
-                    radius: (self.corner + out).into(),
+                    radius: Radius {
+                        top_left: corner(self.corners.top_left),
+                        top_right: corner(self.corners.top_right),
+                        bottom_right: corner(self.corners.bottom_right),
+                        bottom_left: corner(self.corners.bottom_left),
+                    },
                 },
                 ..renderer::Quad::default()
             };

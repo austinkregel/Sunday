@@ -82,8 +82,12 @@ v1.9.0 or later:
 press Enter within 60 seconds to erase. Anything else cancels the request. A powerwash
 cannot run without someone at the keyboard (decisions D15).
 
-**Wi-Fi:** `iwctl station wlan0 connect <SSID>`. networkd then picks up an address over
-DHCP.
+**Wi-Fi:** with no network to use, Sunday asks for one before sign-in. Later, choose the
+network item in the top bar (decisions D26). On the console, the same is
+`iwctl station wlan0 connect <SSID>`. networkd then picks up an address over DHCP.
+
+**Pointer:** press the touchpad to click; tapping it does nothing (decisions D25). Every
+screen also works with Tab, the arrow keys, Enter and Esc.
 
 **Getting diagnostics off the device:** run `sunday-report` as root. It writes
 `sunday-report-<date>-<time>.txt` to the stick's EFI partition (see decisions D19).

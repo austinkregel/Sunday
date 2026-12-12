@@ -46,8 +46,9 @@ define SUNDAY_UI_INSTALL_SERVER_ENV
 endef
 SUNDAY_UI_POST_INSTALL_TARGET_HOOKS += SUNDAY_UI_INSTALL_SERVER_ENV
 
+# iwd answers only root and the groups wheel and netdev (its iwd-dbus.conf)
 define SUNDAY_UI_USERS
-	sunday-ui -1 sunday-ui -1 * - - - Sunday UI
+	sunday-ui -1 sunday-ui -1 * - - netdev Sunday UI
 endef
 
 define SUNDAY_UI_INSTALL_PAM

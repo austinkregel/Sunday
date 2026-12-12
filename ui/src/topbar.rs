@@ -1,26 +1,34 @@
 //! The top bar every screen starts with (the TopBar component).
 //!
-//! Left out until something backs them: the network item and the Settings button.
+//! Left out until something backs it: the Settings button.
 
 use iced::font::Weight;
-use iced::widget::{container, row, space};
-use iced::{Alignment, Element, Length};
+use iced::widget::{button, container, row, space};
+use iced::{Alignment, Border, Element, Length};
 
 use crate::Message;
 use crate::battery::{Charge, Reading};
 use crate::icons::{Icon, icon};
-use crate::style::tokens::{size, space as sp, text_style as ts};
-use crate::style::{PALETTE, styled_weight};
+use crate::join::Wifi;
+use crate::model::{Control, Model};
+use crate::style::tokens::{radius, size, space as sp, text_style as ts};
+use crate::style::{PALETTE, styled, styled_weight};
+use crate::widgets::focus_ring;
+use crate::wifi::Signal;
 
 const ITEM_HEIGHT: f32 = 28.0;
 const ITEM_GAP: f32 = 6.0;
 pub const ICON: f32 = 18.0;
 
-/// The bar: what is showing on the left; the battery and the clock on the right.
-pub fn view<'a>(here: Element<'a, Message>, clock: &'a str, battery: Option<Reading>) -> Element<'a, Message> {
+/// The bar: what is showing on the left; the network, the battery and the clock on the
+/// right.
+pub fn view<'a>(here: Element<'a, Message>, clock: &'a str, battery: Option<Reading>, model: &'a Model) -> Element<'a, Message> {
     let mut bar = row![here, space().width(Length::Fill)]
         .spacing(sp::S4)
         .align_y(Alignment::Center);
+    if model.wifi.known() {
+        bar = bar.push(network_item(model));
+    }
     if let Some(reading) = battery {
         bar = bar.push(battery_item(reading));
     }
@@ -33,17 +41,66 @@ pub fn view<'a>(here: Element<'a, Message>, clock: &'a str, battery: Option<Read
         .into()
 }
 
-/// A top bar item: optional icon and a label, 28 high.
-fn item<'a>(glyph: Option<iced::widget::Svg<'a>>, label: iced::widget::Text<'a>) -> Element<'a, Message> {
+/// What is in a top bar item: an optional icon and a label.
+fn inside<'a>(glyph: Option<iced::widget::Svg<'a>>, label: iced::widget::Text<'a>) -> iced::widget::Row<'a, Message> {
     let mut r = row![].spacing(ITEM_GAP).align_y(Alignment::Center);
     if let Some(g) = glyph {
         r = r.push(g);
     }
-    container(r.push(label))
+    r.push(label)
+}
+
+/// A top bar item, 28 high.
+fn item<'a>(glyph: Option<iced::widget::Svg<'a>>, label: iced::widget::Text<'a>) -> Element<'a, Message> {
+    container(inside(glyph, label))
         .height(ITEM_HEIGHT)
         .padding([0.0, sp::S2])
         .center_y(ITEM_HEIGHT)
         .into()
+}
+
+/// The fan for a signal: as many arcs as there are steps above weak.
+pub fn signal_icon(signal: Signal) -> Icon {
+    match signal {
+        Signal::Weak => Icon::Wifi1,
+        Signal::Fair => Icon::Wifi2,
+        Signal::Good => Icon::Wifi3,
+        Signal::Strong => Icon::Wifi4,
+    }
+}
+
+/// The network item's icon and label. The design has no word or icon for a cable yet.
+fn network_state(wifi: &Wifi) -> (Option<Icon>, &str) {
+    match wifi.network() {
+        Some(network) => (Some(signal_icon(network.signal)), &network.name),
+        None if wifi.cable() => (None, "Wired network"),
+        None => (Some(Icon::WifiOff), "No network"),
+    }
+}
+
+/// The network, which opens the list of networks. While that is showing, the item has
+/// the fill of the page you are on and does nothing.
+fn network_item(model: &Model) -> Element<'_, Message> {
+    let (glyph, label) = network_state(&model.wifi);
+    let here = model.wifi.screen().is_some();
+    let control = button(container(inside(glyph.map(|g| icon(g, ICON, PALETTE.ink)), styled(label, ts::CAPTION))).center_y(Length::Fill))
+        .height(ITEM_HEIGHT)
+        .padding([0.0, sp::S2])
+        .style(move |_, status| {
+            let background = match status {
+                _ if here => Some(PALETTE.surface_selected),
+                button::Status::Hovered | button::Status::Pressed => Some(PALETTE.surface_hover),
+                button::Status::Active | button::Status::Disabled => None,
+            };
+            button::Style {
+                background: background.map(Into::into),
+                text_color: PALETTE.ink,
+                border: Border { radius: radius::MD.into(), ..Border::default() },
+                ..button::Style::default()
+            }
+        })
+        .on_press_maybe((!here).then_some(Message::Press(Control::Network)));
+    focus_ring(control, radius::MD, model.focus == Some(Control::Network))
 }
 
 /// Icon for a level, from the TopBar steps.

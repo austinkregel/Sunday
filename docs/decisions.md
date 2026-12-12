@@ -1125,7 +1125,58 @@ replaces the pairing code and the password form that were still candidates.
   a restart, an unregistered key, an app that isn't trusted, and a server outage.
 - **Not shown yet:** a real key, and everything on the device itself.
 
+## D25: The built-in touchpad needs its I²C chain in the kernel (2026-12-12)
+
+The user found no working pointer on the device. No image so far could have had one.
+- **PROVEN, from `sunday-report-20261209-015728.txt`:** the touchpad is `PIXA3854`
+  (`PNP0C50`, HID over I²C). Its controllers are PCI `8086:51e8` and `51e9`, with no
+  driver bound, and its pins belong to `INTC1055`. The list of input devices has no
+  pointer, and the firmware has switched the PS/2 mouse port off.
+- **The fragment now sets**, all built in: `X86_INTEL_LPSS`, `MFD_INTEL_LPSS_PCI`,
+  `I2C_DESIGNWARE_CORE`, `I2C_DESIGNWARE_PLATFORM`, `PINCTRL_TIGERLAKE`, `I2C_HID_ACPI`
+  and `HID_MULTITOUCH`. The PCI and ACPI IDs above are in those drivers' tables
+  (`drivers/mfd/intel-lpss-pci.c`, `drivers/pinctrl/intel/pinctrl-tigerlake.c`).
+- **Tapping is not a click.** libinput leaves tapping off unless the compositor turns it
+  on (`tp_tap_default`, `src/evdev-mt-touchpad-tap.c`), and Cage 0.3.1 sets no libinput
+  options. Pressing the touchpad clicks. Changing that needs a patch to Cage
+  (Open questions).
+- **Not shown yet:** the touchpad working on the device.
+
+## D26: Wi-Fi is chosen on Sunday's own screens, through iwd (2026-12-12)
+
+Sign-in needs the network, so a device without one was stuck at a screen that could not
+help. Sunday now has the design's Wi-Fi screens (`ui/src/networks.rs`).
+- **When the list opens by itself:** before sign-in, with no network: at once if none of
+  the networks in range is known, otherwise after 15 s, because iwd joins known ones by
+  itself. It closes when a network comes. At any other time, the network item in the top
+  bar opens it, and a "No network." banner offers it after 15 s offline.
+- **iwd does the work.** `ui/src/wifi.rs` uses iwd's D-Bus API, and gives it the password
+  when it asks. iwd keeps the password in `/var/lib/iwd`, so a powerwash removes it.
+  sunday-ui itself saves and logs no password.
+- **Rights:** iwd's D-Bus policy admits root and the groups `wheel` and `netdev`. The user
+  `sunday-ui` is in `netdev`, which has no other use in the image.
+- **Cable:** a connected network cable counts as a network. The top bar then says
+  "Wired network".
+- **When the network returns** during an outage, sign-in and the machine list try again at
+  once (D21).
+- **Different from the design:**
+  - A failed join says "Couldn't join Bramble. Check the password and try again." The
+    design says the password is wrong, but iwd reports a wrong password and any other
+    failed connection with the same error (`net.connman.iwd.Failed`).
+  - "Other network…", for hidden networks, has a panel for the name, made like the one for
+    the password. The design has none. It has no icon for a wired network and no scrollbar
+    either: the wired item has only words, and the scrollbar is a thin line in the list's
+    margin.
+  - Enterprise and WEP networks are listed but can't be chosen, and say why.
+- **Checked on a build host (2026-12-12)** against a stand-in iwd
+  (`ui/examples/fake-iwd.rs`), with keyboard and mouse: joining, a wrong password, a hidden
+  network, a known network, a list longer than the screen, no adapter, and no iwd.
+- **Not shown yet:** the Caps Lock line lit by a real keyboard, and everything on the
+  device with the real iwd.
+
 ## Open questions
+
+- **Tapping the touchpad (D25):** should a tap click? It needs a small patch to Cage.
 
 - **Rust GUI toolkit:** decided, iced (D7). Still to show: displaying `on_rgba` frames
   at 60 fps at the panel's native resolution.

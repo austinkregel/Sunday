@@ -9,6 +9,7 @@ config BR2_PACKAGE_SUNDAY_UI
 	# udev's uaccess rule, which lets sunday-ui open a security key, is only
 	# installed when systemd has libacl (systemd: rules.d/meson.build)
 	depends on BR2_PACKAGE_ACL
+	depends on BR2_PACKAGE_IWD # the Wi-Fi screens talk to it over D-Bus (D26)
 	select BR2_PACKAGE_HOST_RUSTC
 	select BR2_PACKAGE_CA_CERTIFICATES # for HTTPS, read at run time
 	# PAMName= in its unit. Selected, not depended on: depending on it while

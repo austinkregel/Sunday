@@ -10,19 +10,32 @@ machines there. Its screens, with their place in the design:
 |---|---|---|
 | Sign in: the email, then the key | `src/panel.rs` | SignIn, `SignInServer.dc.html` |
 | Home: sessions and machines | `src/home.rs` | `Home.dc.html`, `HomeEmpty.dc.html` |
-| The top bar on both | `src/topbar.rs` | TopBar |
+| Wi-Fi: the networks, then a password | `src/networks.rs` | `Main.dc.html`, `WiFiJoin.dc.html` |
+| The top bar on all of them | `src/topbar.rs` | TopBar |
 
-Left out until something backs them: the network item, Settings, and a machine's
-Terminal, Desktop and Game buttons.
+The Wi-Fi list opens by itself before sign-in when there is no network. Later, the
+network item in the top bar opens it (decisions D26).
+
+Left out until something backs them: Settings, and a machine's Terminal, Desktop and
+Game buttons.
 
 Controls are in `src/widgets.rs` and take every size and colour from the design's
 tokens. Use them for new screens, so that all of them look and behave alike.
 
 ## How it fits together
 
-`src/worker.rs` is a thread that does everything that waits: the network
-(`src/signin.rs`, `src/server.rs`) and the key (`src/key.rs`). It sends events to
-`src/model.rs`, which decides what the screen shows. The screens only draw the model.
+Two threads do everything that waits. They send events to `src/model.rs`, which decides
+what the screen shows. The screens only draw the model.
+
+| Thread | What it does |
+|---|---|
+| `src/worker.rs` | Signs in: the server (`src/signin.rs`, `src/server.rs`) and the key (`src/key.rs`) |
+| `src/wifi.rs` | Talks to iwd over the system D-Bus: scans, joins, and answers iwd when it asks for a password |
+
+`src/join.rs` is the part of the model behind the Wi-Fi screens.
+
+iwd answers only root and members of the groups `wheel` and `netdev`, so the package
+puts the user `sunday-ui` in `netdev`.
 
 ## Toolchain
 
@@ -70,11 +83,28 @@ WAYLAND_DISPLAY=wayland-1 SUNDAY_UI_SCALE=1.5 RUST_LOG=info STATE_DIRECTORY=$PWD
 
 Screenshot with `WAYLAND_DISPLAY=wayland-1 grim shot.png`.
 
+The program uses the build host's own iwd if there is one. To try the Wi-Fi screens
+without touching it, run the stand-in iwd on a bus of your own, and start the program
+with `DBUS_SYSTEM_BUS_ADDRESS` set to the same address:
+
+```bash
+cargo run --features software --example fake-iwd -- unix:path=/path/to/bus
+```
+
+Every password is `correct horse`, and there is a hidden network named `Attic`. The
+options are at the top of `examples/fake-iwd.rs`. The bus must let its users own names
+and send to each other; `src/testing.rs` has a configuration that does. The program
+counts a connected network cable as a network, so the Wi-Fi list opens by itself only
+where there is none.
+
 ## Tests
 
 ```bash
 cargo test --features software
 ```
+
+They need `dbus-daemon`: each Wi-Fi test starts one of its own, with the stand-in iwd
+(`src/fake_iwd.rs`) on it.
 
 ## Design data
 

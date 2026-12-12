@@ -27,6 +27,8 @@ TTYVTDisallocate=yes
 StandardInput=tty-fail
 StandardOutput=journal
 StandardError=journal
+# Its name in the log (journalctl -t). "-u" misses it: logind moves Cage to session-*.scope.
+SyslogIdentifier=sunday-ui
 UtmpIdentifier=tty1
 UtmpMode=user
 # Without a session type, pam_systemd gives a system user's tty session the

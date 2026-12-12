@@ -112,9 +112,9 @@ export SYSTEMD_PAGER=cat SYSTEMD_COLORS=0
 	run stty -F /dev/tty2 size
 	run showconsolefont -i -C /dev/tty2
 
-	# sunday-ui: Cage on tty1 with a logind session (D23). Its journal holds
-	# iced's adapter lines ("Available adapters", "Selected"), which name the
-	# Vulkan driver in use.
+	# sunday-ui: Cage on tty1 with a logind session (D23). What both print is
+	# under the name sunday-ui (-t), not the unit (D27). It has iced's adapter
+	# lines ("Available adapters", "Selected"), which name the Vulkan driver.
 	section "graphics"
 	run ls -l /dev/dri
 	run ls -l /sys/class/drm
@@ -125,6 +125,8 @@ export SYSTEMD_PAGER=cat SYSTEMD_COLORS=0
 	run loginctl show-user sunday-ui --no-pager
 	run systemctl status --no-pager --full sunday-ui.service sunday-ui-stopped.service \
 		systemd-logind.service getty@tty2.service
+	run journalctl -b -t sunday-ui --no-pager
+	run journalctl -b -1 -t sunday-ui --no-pager
 	run journalctl -b -u sunday-ui -u sunday-ui-stopped -u systemd-logind --no-pager
 	run journalctl -b -1 -u sunday-ui -u sunday-ui-stopped -u systemd-logind --no-pager
 

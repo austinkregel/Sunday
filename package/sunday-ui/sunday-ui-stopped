@@ -22,7 +22,6 @@ trap '' INT QUIT TSTP
 ended() { systemctl show --value -p "$1" sunday-ui.service; }
 result=$(ended Result)
 status=$(ended ExecMainStatus)
-run=$(ended InvocationID)
 damaged=
 if [ "$status" = "$DAMAGED" ]; then
 	damaged=yes
@@ -34,11 +33,13 @@ exec 3>"$TTY"
 # So that the log below has the last of it.
 journalctl --sync || log "journalctl --sync failed; the log shown may lack its end"
 
-# The end of the log of the run that ended, as plain ASCII that fits the screen.
+# The end of the log, as plain ASCII that fits the screen. logind moves Cage out of the
+# unit into the scope of its session, so what it printed is found by its name in the log,
+# and not by the unit. The unit has what went wrong before that.
 last_words() {
 	local line
-	journalctl --no-pager -o cat -n "$LOG_LINES" -u sunday-ui.service \
-		${run:+"_SYSTEMD_INVOCATION_ID=$run"} |
+	journalctl --no-pager -b -o cat -n "$LOG_LINES" \
+		SYSLOG_IDENTIFIER=sunday-ui + _SYSTEMD_UNIT=sunday-ui.service |
 		while IFS= read -r line; do
 			line=${line//[^ -~]/}
 			printf '    %s\n' "${line:0:WIDTH-4}"

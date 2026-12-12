@@ -1152,8 +1152,11 @@ The user found no working pointer on the device. No image so far could have had 
     So the fault is below Cage, or in how the touchpad was pressed.
   - Not a click by design: a tap, a press in the bottom right corner (a right click, which
     no button takes), and Home's machines, which can't be opened yet.
-  - To find out: `libinput debug-events` on the console shows a `POINTER_BUTTON` line for
-    every press that arrives. `sunday-report` now includes `libinput list-devices`.
+  - PROVEN, from `sunday-report-20261212-035807.txt`: libinput sees a clickpad that can
+    be pressed ("button-areas"), with tapping off. Moving the pointer reaches sunday-ui,
+    which asks for the hand over buttons and the text pointer over the password field.
+  - Nothing in the log records a press, so it can't show whether one arrived.
+    `libinput debug-events` on the console does, with a `POINTER_BUTTON` line.
 
 ## D26: Wi-Fi is chosen on Sunday's own screens, through iwd (2026-12-12)
 
@@ -1191,8 +1194,11 @@ help. Sunday now has the design's Wi-Fi screens (`ui/src/networks.rs`).
   (`ui/examples/fake-iwd.rs`), with keyboard and mouse: joining, a wrong password, a hidden
   network, a known network, a known WPA3 network whose password changed, a list longer
   than the screen, no adapter, and no iwd.
-- **Not shown yet:** the Caps Lock line lit by a real keyboard, and everything on the
-  device with the real iwd.
+- **Shown on the device (2026-12-12, `sunday-report-20261212-035807.txt`)**, with the real
+  iwd: a join that the access point refused, then the password again, and a WPA3 network
+  joined.
+- **Not shown yet:** the Caps Lock line lit by a real keyboard, and on the device, a saved
+  network whose password changed.
 
 ## D27: When sunday-ui ends, the screen says so and offers to start it again (2026-12-12)
 
@@ -1211,8 +1217,13 @@ nothing to press. The user's requirement is that no dead end can be reached (202
   `systemctl show`. systemd has `$MONITOR_*` variables for this, but leaves them out when
   one unit is both `OnFailure=` and `OnSuccess=` of another
   (`service_get_triggering_service`, systemd 262).
+- **Where the log is:** logind moves Cage, and so sunday-ui, from the service into the
+  scope of its session, so `journalctl -u sunday-ui` has nothing that they print (PROVEN,
+  `sunday-report-20261212-035807.txt`). The service names its output `sunday-ui`
+  (`SyslogIdentifier=`): use `journalctl -t sunday-ui`. The first image with this screen
+  (`7a622db`) searched by the unit, and shows no useful log.
 - **Checked on a build host (2026-12-12)** with the same script and units under a user's
-  systemd 255 and a pseudo-terminal: a crash, nine crashes in a row, Ctrl+C and Ctrl+Z, a
+  systemd 255 and a pseudo-terminal, with the program in a scope of its own: a crash, nine crashes in a row, Ctrl+C and Ctrl+Z, a
   wrong answer, a clean end, a damaged file kept and forgotten, and a start from elsewhere.
   Status 65 was checked with the image's own Cage.
 - **Not shown yet:** the same on the device, on tty1 with logind's session.

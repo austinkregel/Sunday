@@ -47,6 +47,15 @@ struct Capability {
     state: String,
     #[serde(default)]
     detail: String,
+    #[serde(default)]
+    meta: Meta,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+struct Meta {
+    /// The accounts that the machine opens without their password.
+    #[serde(default)]
+    passwordless: Vec<String>,
 }
 
 impl Machine {
@@ -61,6 +70,11 @@ impl Machine {
             Some(login) => Err(&login.detail),
             None => Err("its agent doesn't offer them yet"),
         }
+    }
+
+    /// Whether it asks for this account's password.
+    pub fn asks_password(&self, account: &str) -> bool {
+        !self.capabilities.login.as_ref().is_some_and(|login| login.meta.passwordless.iter().any(|a| a == account))
     }
 
     pub fn name(&self) -> &str {
@@ -207,5 +221,9 @@ mod tests {
             let json = format!(r#"{{"clientId":"a1","lastPong":0,"connected":true,"capabilities":{{"docker":{{"state":"x"}},"login":{login}}}}}"#);
             assert_eq!(serde_json::from_str::<Machine>(&json).unwrap().terminal(), offered);
         }
+
+        let json = r#"{"clientId":"a1","lastPong":0,"connected":true,"capabilities":{"login":{"state":"enabled","meta":{"passwordless":["root"]}}}}"#;
+        let machine: Machine = serde_json::from_str(json).unwrap();
+        assert_eq!([machine.asks_password("root"), machine.asks_password("ada")], [false, true]);
     }
 }

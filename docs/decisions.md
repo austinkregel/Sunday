@@ -1252,6 +1252,14 @@ The first kind of session. The user's decisions behind it:
   that Sunday names, so the password, PAM and the account's shell are the machine's
   business. `su` from the agent's account was rejected. The user confirmed that `login`
   works so on their Linux desktop, their server and their Mac.
+- **Accounts without a password (2026-12-12).** On most of the user's systems root has none, so
+  nobody can answer `login` there. Each machine's agent has a list of accounts that it opens
+  with `login -f` instead (`shell.passwordless`, empty by default; compute-agent 0.0.58). The
+  person's sign-in to the server is what protects those. It gives nobody more than they had:
+  the agent's own shell, which the dashboard opens, is root's without a password already. The
+  agent names the accounts in its `login` capability, and the picker says when no password
+  will be asked for. compute-agent-server needed no change. PROVEN with Ubuntu's `login` in
+  the sandbox and a locked root; not tried on a Mac, or with util-linux's `login`.
 - **A terminal belongs to its machine.** It goes on while the server, the agent, the
   network or Sunday restart, and Sunday goes back to it.
 - **The maintenance login moves to F12**, so that sessions have F2 to F11: ten, where the

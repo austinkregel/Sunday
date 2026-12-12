@@ -405,7 +405,11 @@ fn picker<'a>(v: &View<'a>, machine: &'a Machine, account: &'a str, problem: Opt
                 id: v.model.field().expect("it is one of the controls"),
                 label: format!("Account on {name}").into(),
                 value: account,
-                help: Some("The name you sign in to it with. Its password is asked for there."),
+                help: Some(if machine.asks_password(account.trim()) {
+                    "The name you sign in to it with. Its password is asked for there."
+                } else {
+                    "This machine opens it without a password."
+                }),
                 error: problem,
                 focused: focused(Control::Field),
                 locked: false,

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
 publish = false
-description = "Sunday's own screens: Home, Wi-Fi, sign-in and Settings"
+description = "Sunday's own screens, and the terminals on its machines"
 license = "UNLICENSED"
 
 # Exactly one renderer must be chosen (src/main.rs refuses to build otherwise):
@@ -27,12 +27,20 @@ authenticator = { version = "0.5", default-features = false, features = ["crypto
 # HTTPS, trusting the system's CA certificates (/etc/ssl/certs)
 ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "platform-verifier", "cookies", "json"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-platform-verifier = "0.7"
+# The server's WebSocket, which a terminal session's text travels over
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+rustix = { version = "1.1", features = ["event", "fs", "process"] }
+# What a terminal does with the text it is sent: the grid, its colours and its modes
+alacritty_terminal = { version = "0.26", default-features = false }
+# Which characters a font has, and how wide they are
+ttf-parser = "0.25"
 url = "2.5"
 percent-encoding = "2.3"
 base64 = "0.22"
 sha2 = "0.10"
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+serde_json = { version = "1.0", features = ["raw_value"] }
 # iwd, the Wi-Fi service, over D-Bus. async-io is the event loop iced's smol uses.
 zbus = { version = "6.6", default-features = false, features = ["default-rt", "service"] }
 async-io = "2.6"

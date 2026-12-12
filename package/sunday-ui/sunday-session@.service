@@ -1,0 +1,60 @@
+[Unit]
+Description=Sunday session on console %i
+# logind refuses sessions for users other than root until
+# systemd-user-sessions.service has run.
+After=systemd-user-sessions.service
+Wants=dbus.socket systemd-logind.service
+After=dbus.socket systemd-logind.service
+# The console belongs to this unit; nothing else may log in on it.
+Conflicts=getty@tty%i.service
+After=getty@tty%i.service
+# Nothing ties it to sunday-ui.service: Home can end and come back while a session goes
+# on, and a session can end while Home goes on. Starting it as often as the person asks
+# must not be refused.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=sunday-ui
+# The PAM stack's pam_systemd opens a logind session on seat0, VT %i, from
+# which Cage's libseat takes the GPU and input devices (D23).
+PAMName=sunday-ui
+TTYPath=/dev/tty%i
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardInput=tty-fail
+StandardOutput=journal
+StandardError=journal
+# Its name in the log (journalctl -t). "-u" misses it: logind moves Cage to session-*.scope.
+SyslogIdentifier=sunday-session-%i
+UtmpIdentifier=tty%i
+UtmpMode=user
+# Without a session type, pam_systemd gives a system user's tty session the
+# "user-light" class; "wayland" keeps it "user" (pam_systemd.c in systemd 262).
+Environment=XDG_SESSION_TYPE=wayland
+Environment=SUNDAY_UI_SCALE=1.5
+# The mouse pointer: 24 at that scale. Both Cage and sunday-ui read it (D25).
+Environment=XCURSOR_SIZE=36
+Environment=WGPU_BACKEND=vulkan
+Environment=RUST_LOG=info
+# Where the sockets and the signs of what runs are (ui/src/session/mod.rs)
+Environment=SUNDAY_RUN=/run
+# The server to sign in to (SUNDAY_SERVER_URL)
+EnvironmentFile=/etc/sunday/server.env
+# The person's email and session, on the data partition
+StateDirectory=sunday-ui
+StateDirectoryMode=0700
+# While it exists, a session runs here: Home looks for it (session::is_running).
+RuntimeDirectory=sunday-session-%i
+# The socket is the unit's descriptor 3; sunday-ui connect takes it, then becomes Cage.
+ExecStart=/usr/bin/sunday-ui connect %i
+# Gives the screen back to Home. "+": as root, because it switches the console.
+ExecStopPost=+/usr/lib/sunday/sunday-session-over %i
+# No restart by itself: Home knows by its connection that the session is gone.
+Restart=no
+# Cage gets SIGTERM; whatever is left, or Cage itself, is killed after 5 seconds, so that a
+# session that hangs can't keep the screen. Its processes are in a logind scope, and the
+# unit's PID is the one that counts.
+KillMode=mixed
+TimeoutStopSec=5

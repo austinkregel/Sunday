@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::Timestamp;
+use rustls_platform_verifier::BuilderVerifierExt;
 use serde::Deserialize;
 use ureq::Agent;
 use ureq::tls::{RootCerts, TlsConfig};
@@ -19,7 +20,7 @@ pub struct Server {
     url: Url,
 }
 
-/// A machine, as `GET /api/status` describes it.
+/// A machine, as `GET /api/status` and the dashboard's `client_list` describe it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Machine {
@@ -31,9 +32,37 @@ pub struct Machine {
     pub connected: bool,
     /// When the server last heard from it, in Unix milliseconds; 0 for never.
     last_pong: i64,
+    #[serde(default)]
+    capabilities: Capabilities,
+}
+
+/// What a machine's agent says it can do. It says nothing for a moment after it connects.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+struct Capabilities {
+    login: Option<Capability>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct Capability {
+    state: String,
+    #[serde(default)]
+    detail: String,
 }
 
 impl Machine {
+    pub fn id(&self) -> &str {
+        &self.client_id
+    }
+
+    /// Whether Sunday can open a terminal on it, or why not.
+    pub fn terminal(&self) -> Result<(), &str> {
+        match &self.capabilities.login {
+            Some(login) if login.state == "enabled" => Ok(()),
+            Some(login) => Err(&login.detail),
+            None => Err("its agent doesn't offer them yet"),
+        }
+    }
+
     pub fn name(&self) -> &str {
         if self.hostname.is_empty() { &self.client_id } else { &self.hostname }
     }
@@ -62,8 +91,17 @@ pub fn is_secure(url: &Url) -> bool {
 
 /// How Sunday names itself to servers. aut.hair lists a person's sign-ins by the system and
 /// browser it finds in here, and knows "Linux". Nothing in it tells one device from another.
-fn user_agent() -> String {
+pub fn user_agent() -> String {
     format!("Sunday/{} (Linux {})", env!("CARGO_PKG_VERSION"), std::env::consts::ARCH)
+}
+
+/// How Sunday checks who it talks to: with the system's certificates.
+pub fn tls() -> rustls::ClientConfig {
+    rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .and_then(|builder| builder.with_platform_verifier())
+        .expect("the system's certificates can be read")
+        .with_no_client_auth()
 }
 
 /// An HTTPS client with its own, empty cookie jar. It hands redirects back instead of
@@ -160,5 +198,14 @@ mod tests {
         // Before an agent has described itself there is only its id.
         let machine: Machine = serde_json::from_str(r#"{"clientId":"a1","lastPong":0,"connected":false}"#).unwrap();
         assert_eq!(machine.name(), "a1");
+        assert!(machine.terminal().unwrap_err().contains("doesn't offer them"));
+
+        for (login, offered) in [
+            (r#"{"state":"enabled","features":["attach"]}"#, Ok(())),
+            (r#"{"state":"unavailable","detail":"not on windows"}"#, Err("not on windows")),
+        ] {
+            let json = format!(r#"{{"clientId":"a1","lastPong":0,"connected":true,"capabilities":{{"docker":{{"state":"x"}},"login":{login}}}}}"#);
+            assert_eq!(serde_json::from_str::<Machine>(&json).unwrap().terminal(), offered);
+        }
     }
 }

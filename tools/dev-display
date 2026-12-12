@@ -65,7 +65,7 @@ display=$(<"$SUNDAY_DEV_DISPLAY_FILE")
 cat <<EOF
 Display: WAYLAND_DISPLAY=$display
 VNC:     $vnc_address:$vnc_port
-Run:     cd ui && WAYLAND_DISPLAY=$display SUNDAY_UI_SCALE=1.5 RUST_LOG=info STATE_DIRECTORY=<folder> SUNDAY_SERVER_URL=<server> cargo run --features software
+Run:     cd ui && WAYLAND_DISPLAY=$display SUNDAY_UI_SCALE=1.5 RUST_LOG=info STATE_DIRECTORY=<folder> SUNDAY_RUN=<folder> SUNDAY_SERVER_URL=<server> cargo run --features software
 EOF
 
 # A control socket of its own, so a second display does not collide with the first.

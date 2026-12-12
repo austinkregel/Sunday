@@ -7,8 +7,8 @@
 SUNDAY_UI_VERSION = $(shell sed -n 's/^version = "\(.*\)"$$/\1/p' $(BR2_EXTERNAL_SUNDAY_PATH)/ui/Cargo.toml)
 SUNDAY_UI_SITE = $(BR2_EXTERNAL_SUNDAY_PATH)/ui
 SUNDAY_UI_SITE_METHOD = local
-SUNDAY_UI_LICENSE = UNLICENSED (ui/Cargo.toml), OFL-1.1 (fonts)
-SUNDAY_UI_LICENSE_FILES = fonts/OFL-Next.txt fonts/OFL-Mono.txt
+SUNDAY_UI_LICENSE = UNLICENSED (ui/Cargo.toml), OFL-1.1 (fonts), Bitstream-Vera (DejaVu font)
+SUNDAY_UI_LICENSE_FILES = fonts/OFL-Next.txt fonts/OFL-Mono.txt fonts/LICENSE-DejaVu.txt
 SUNDAY_UI_DEPENDENCIES = host-pkgconf udev
 # A development build tree on this machine is not part of the source
 SUNDAY_UI_OVERRIDE_SRCDIR_RSYNC_EXCLUSIONS = --exclude=/target
@@ -66,6 +66,14 @@ define SUNDAY_UI_INSTALL_INIT_SYSTEMD
 		$(TARGET_DIR)/usr/lib/systemd/system/sunday-ui-stopped.service
 	$(INSTALL) -D -m 0755 $(SUNDAY_UI_PKGDIR)/sunday-ui-stopped \
 		$(TARGET_DIR)/usr/lib/sunday/sunday-ui-stopped
+	$(INSTALL) -D -m 0644 $(SUNDAY_UI_PKGDIR)/sunday-session@.service \
+		$(TARGET_DIR)/usr/lib/systemd/system/sunday-session@.service
+	$(INSTALL) -D -m 0644 $(SUNDAY_UI_PKGDIR)/sunday-session@.socket \
+		$(TARGET_DIR)/usr/lib/systemd/system/sunday-session@.socket
+	$(INSTALL) -D -m 0644 $(SUNDAY_UI_PKGDIR)/sunday-sessions.target \
+		$(TARGET_DIR)/usr/lib/systemd/system/sunday-sessions.target
+	$(INSTALL) -D -m 0755 $(SUNDAY_UI_PKGDIR)/sunday-session-over \
+		$(TARGET_DIR)/usr/lib/sunday/sunday-session-over
 endef
 
 $(eval $(cargo-package))

@@ -89,6 +89,11 @@ of Slint, gtk4-rs and iced. What follows from it:
 **PROVEN:** Buildroot 2026.11 has cargo package infrastructure (`package/pkg-cargo.mk`)
 and Rust 1.99.1.
 
+**Rebase is to come with Sunday (user decision, 2026-12-12):** the user's editor for the
+same machines (`austinkregel/rebase`) is to be preinstalled and opened from Home. It is a
+Tauri app with a web view today, so it is to be ported to native Rust rather than bring
+WebKitGTK along. That comes after terminals (D28).
+
 ## D8: Session model: one fullscreen session visible, several running, Ctrl+Alt+Fn to switch (2026-12-08)
 
 This follows the ChromeOS/crouton model. The planned shape is: the launcher on one VT,
@@ -99,6 +104,7 @@ seatd, foot).
 **PROVEN (Cage 0.3.1 source):** Cage allows VT switching only when started with `-s`
 (`cage.c:249` usage text, `:278-279` sets `allow_vt_switch`). sunday-ui's Cage on tty1
 is started with `-s` (D23).
+**Built for terminals (2026-12-12):** D28.
 
 ## D9: Remote desktop: RustDesk is the base; Sunshine/Moonlight only for gaming (2026-12-08)
 
@@ -494,7 +500,8 @@ on its own is not.** What the fourth boot and the sources show for this image:
 
 - **root has no password** (`BR2_TARGET_GENERIC_ROOT_PASSWD=""`), so the image can be
   inspected on the console. The console login was on tty1 until 2026-12-09; it is now
-  on tty2 (Ctrl+Alt+F2), because tty1 is sunday-ui's (D23). This must be removed before daily use; Phase 1's
+  on tty12 (Ctrl+Alt+F12; first tty2, moved to tty12 on 2026-12-12, D28), because tty1 is
+  sunday-ui's (D23) and tty2 to tty11 are sessions. This must be removed before daily use; Phase 1's
   launcher replaces console login.
 - **Known limit:** `/etc/machine-id` is an empty file on a read-only root. systemd
   therefore bind-mounts a **new random ID on every boot** and does not treat boots as
@@ -886,10 +893,10 @@ device. The ESP is FAT, which every OS reads, so it is the channel.
     `findmnt`, `df`, `free`
   - power: power-supply `uevent`s, backlight, thermal zones, hwmon temperatures
   - display and console: DRM connector status and modes, framebuffer name and size,
-    vtconsole bindings, `fgconsole`, the console's (tty2) size, `showconsolefont -i`
+    vtconsole bindings, `fgconsole`, the console's (tty12; tty2 until 2026-12-12, D28) size, `showconsolefont -i`
   - graphics (added with D23): `/dev/dri`, DRM devices and their drivers, Vulkan ICD
     files, logind sessions and seat0, the sunday-ui user, the status and journal
-    (this boot and the previous one) of `sunday-ui`, `systemd-logind` and the tty2 getty
+    (this boot and the previous one) of `sunday-ui`, `systemd-logind` and the tty12 getty (tty2 until 2026-12-12, D28)
   - audio: `/proc/asound` (cards, devices, PCMs, codec dumps, ELD), the codecs'
     sysfs IDs and pin configs, `/dev/snd`, the installed Chime theme
   - network: `ip` links, addresses and routes, `networkctl status --all`,
@@ -1035,12 +1042,12 @@ the seatd daemon and over libseat's builtin backend (which would run the UI as r
   it stays `user`. The unit sets that type.
 - The unit also sets `SUNDAY_UI_SCALE=1.5`, `WGPU_BACKEND=vulkan` and `RUST_LOG=info`.
   It does **not restart** by itself: the screen says that it stopped and offers to start
-  it again (D27). The console login on tty2 still works.
+  it again (D27). The console login on tty12 still works (it was on tty2 until 2026-12-12, D28).
 - **logind's other defaults are switched off** (`/etc/systemd/logind.conf.d/50-sunday.conf`)
   so nothing else changes: no on-demand gettys on other VTs (`NAutoVTs=0`,
   `ReserveVT=0`), and the power, reboot, suspend and hibernate keys and the lid switch
   are ignored, as they were with no handler. What they should do is an open question.
-- Buildroot's getty moves to tty2 (`BR2_TARGET_GENERIC_GETTY_PORT`); the unit
+- Buildroot's getty moves to tty2 (`BR2_TARGET_GENERIC_GETTY_PORT`; moved from tty2 to tty12 on 2026-12-12, D28); the unit
   conflicts with `getty@tty1.service`.
 - **Graphics stack:** Mesa 26.2.8 with iris (Cage's wlroots draws with GLES) and the
   Intel Vulkan driver (wgpu), GBM, EGL, GLES, and the Vulkan loader. The Intel
@@ -1161,7 +1168,8 @@ The user found no working pointer on the device. No image so far could have had 
 - **Checked on a build host (2026-12-12)** with the image's own Cage: the arrow, the hand
   over networks and buttons, the text pointer over the password field, both sizes, and
   joining a network with presses and releases sent at once, as a tap makes them.
-- **Not shown yet:** a tap on the real touchpad. The build host has no touchpad.
+- **Shown on the device (2026-12-12, user report):** tapping clicks, and the pointer takes
+  its shapes.
 
 ## D26: Wi-Fi is chosen on Sunday's own screens, through iwd (2026-12-12)
 
@@ -1232,8 +1240,76 @@ nothing to press. The user's requirement is that no dead end can be reached (202
   wrong answer, a clean end, a damaged file kept and forgotten, and a start from elsewhere.
   Status 65 was checked with the image's own Cage.
 - **Not shown yet:** the same on the device, on tty1 with logind's session.
-- **What it doesn't cover:** a sunday-ui that hangs without ending. The console on tty2 is
-  the way out of that.
+- **What it doesn't cover:** a sunday-ui that hangs without ending. The console on tty12 (tty2 until
+  2026-12-12, D28) is the way out of that.
+
+## D28: Terminals: the machine's own login, through compute-agent-server, on F2 to F11 (2026-12-12)
+
+The first kind of session. The user's decisions behind it:
+- **Every session goes through compute-agent-server and its agents.** Connecting to a
+  machine by SSH was rejected, because it would go around the server.
+- **The machine's own `login` asks who is there.** The agent starts `login` for the account
+  that Sunday names, so the password, PAM and the account's shell are the machine's
+  business. `su` from the agent's account was rejected. The user confirmed that `login`
+  works so on their Linux desktop, their server and their Mac.
+- **A terminal belongs to its machine.** It goes on while the server, the agent, the
+  network or Sunday restart, and Sunday goes back to it.
+- **The maintenance login moves to F12**, so that sessions have F2 to F11: ten, where the
+  design has eleven.
+
+**What it needs from the server and the agents:** login terminals and the `end` field of
+`shell_attached`, which says how much of the output came before. Sunday uses it to leave old
+questions from programs unanswered, such as which colours the screen has. compute-agent
+0.0.56 and compute-agent-server 0.3.0 have the terminals but not that field, and Sunday
+doesn't connect without it.
+
+**How a session runs:**
+- systemd holds a socket for each console (`sunday-session@2.socket` to `@11`). Home
+  connects to it, which starts `sunday-session@<n>.service`. Home and the session talk over
+  that connection, in lines of JSON (`ui/src/session/mod.rs`). Either can end without the
+  other: a new Home finds the sessions that run by their directories
+  (`/run/sunday-session-<n>`).
+- A session is one process with three programs in turn. `sunday-ui connect` opens the
+  terminal, or finds the one left open, while Home is still on the screen. If that fails,
+  Home says why and nothing switches. Then it switches to its console and becomes Cage,
+  with `sunday-ui terminal` inside. Cage can't come first, because it waits for its console
+  to be shown.
+- **Why not from Home's own Cage:** a session that hangs or crashes would take Home along,
+  and Ctrl+Alt+Fn is Cage's and logind's work already (D8).
+- **`FlushPending=yes` on the sockets:** a session that ends before it takes the connection
+  would otherwise be started for it again, for ever. The price is that a connection made
+  while a session is ending is closed unheard, so Home waits until the old one is gone and
+  tries up to three times (`ui/src/sessions.rs`).
+- When a session ends with its console on the screen, `sunday-session-over` shows Home.
+- **Switching consoles** is logind's `SwitchTo`. PROVEN (systemd 262, `logind-polkit.c`):
+  without polkit, which the image doesn't have, any user may call it.
+
+**The terminal itself** is `alacritty_terminal` 0.26, which reads what programs print and
+keeps the grid, drawn by a widget of Sunday's (`ui/src/terminal/`). Lines, blocks, braille
+and prompt arrows are drawn in whole pixels, because no font fits a cell well enough.
+Atkinson Hyperlegible Mono has no arrows, Greek, Cyrillic or symbols, so DejaVu Sans Mono
+has those. **A machine can't read Sunday's clipboard**, but can write to it (OSC 52).
+
+**What Sunday keeps:** the account used on each machine, in `account.json` with the email.
+Never a password.
+
+**Where it differs from the design:** the picker asks for the account as well. It opens in
+the middle of the screen. Over a session there are three notices the design doesn't have:
+reconnecting, signed out, and ended.
+
+**Checked on a build host (2026-12-12),** with the real server, agent and Ubuntu's `login`,
+the image's own Cage, and stand-ins for systemd's sockets and logind: signing in, nano and
+`top`, the mouse, copy and paste, scrolling back, box drawing at scale 1.5, the agent and the
+server killed while output ran, Home ended and started while a session ran, a session killed
+and taken up again, a login that timed out, and ending one from Home. The real units were
+tried under a user's systemd 255, with the program replaced.
+
+**Not shown yet:** any of it on the device, with logind, two Cages on one GPU and the wgpu
+renderer; a Mac; and the user's own server.
+
+**Left out:** notices about the battery over a session (the design's BatteryNotice), a
+clipboard shared between sessions, and characters that neither font has, such as emoji and
+Chinese.
 
 ## Open questions
 

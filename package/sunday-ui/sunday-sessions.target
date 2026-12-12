@@ -1,0 +1,11 @@
+[Unit]
+Description=Sockets for Sunday's terminal sessions (F2 to F11)
+# One socket for each console a session can have (ui/src/session/mod.rs: SLOTS). An
+# instance of a template is not enabled by a preset, so they are named here.
+Wants=sunday-session@2.socket sunday-session@3.socket sunday-session@4.socket
+Wants=sunday-session@5.socket sunday-session@6.socket sunday-session@7.socket
+Wants=sunday-session@8.socket sunday-session@9.socket sunday-session@10.socket
+Wants=sunday-session@11.socket
+
+[Install]
+WantedBy=sockets.target

@@ -5,16 +5,17 @@ use iced::advanced::widget::{Operation, Tree};
 use iced::advanced::{Clipboard, Layout, Renderer as _, Shell, Widget, layout, mouse, overlay, renderer};
 use iced::widget::text::Wrapping;
 use iced::border::Radius;
-use iced::widget::{button, column, container, row, scrollable, space, stack, svg, text_input};
+use iced::widget::{button, center, column, container, mouse_area, opaque, row, scrollable, space, stack, svg, text_input};
 use iced::{Alignment, Border, Color, Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector};
 
 use crate::icons::{Icon, icon};
-use crate::style::tokens::{radius, size, space as sp, text_style as ts};
-use crate::style::{PALETTE, filled, kbd, pad, styled};
+use crate::style::tokens::{radius, shadow, size, space as sp, text_style as ts};
+use crate::style::{PALETTE, filled, floating, kbd, pad, styled};
 
 /// Between a status mark and its words, and between a field and its label and help.
 pub const TIGHT: f32 = 6.0;
 pub const SMALL_ICON: f32 = 16.0;
+const BUTTON_ICON: f32 = 18.0;
 /// The Show button inside a field, and the room the text leaves for it.
 const SHOW_HEIGHT: f32 = 30.0;
 const SHOW_GAP: f32 = 2.0;
@@ -33,18 +34,37 @@ pub enum Kind {
 
 /// A button (Button). `focused` draws the ring.
 pub fn push<'a, M: Clone + 'a>(label: &'a str, kind: Kind, focused: bool, message: M) -> Element<'a, M> {
-    push_sized(label, kind, size::CONTROL_HEIGHT, focused, message)
+    push_sized(None, label, kind, size::CONTROL_HEIGHT, focused, Some(message))
 }
 
-fn push_sized<'a, M: Clone + 'a>(label: &'a str, kind: Kind, height: f32, focused: bool, message: M) -> Element<'a, M> {
+/// The same with an icon before the label. Without a message it's disabled, and something
+/// near it has to say why.
+pub fn push_icon<'a, M: Clone + 'a>(glyph: Icon, label: &'a str, kind: Kind, focused: bool, message: Option<M>) -> Element<'a, M> {
+    push_sized(Some(glyph), label, kind, size::CONTROL_HEIGHT, focused, message)
+}
+
+fn push_sized<'a, M: Clone + 'a>(
+    glyph: Option<Icon>,
+    label: &'a str,
+    kind: Kind,
+    height: f32,
+    focused: bool,
+    message: Option<M>,
+) -> Element<'a, M> {
     let p = PALETTE;
     let (ink, fill, hover, line) = match kind {
+        Kind::Secondary if message.is_none() => (p.ink_disabled, None, p.surface, Some(p.line)),
         Kind::Primary => (p.on_accent, Some(p.accent), p.accent_hover, None),
         Kind::Secondary => (p.ink, None, p.surface_hover, Some(p.line_strong)),
         Kind::Quiet => (p.accent, None, p.surface_hover, None),
     };
     let side = if kind == Kind::Quiet { sp::S3 } else { sp::S4 };
-    let control = button(styled(label, ts::LABEL).wrapping(Wrapping::None).height(Length::Fill).align_y(Alignment::Center))
+    let label = styled(label, ts::LABEL).wrapping(Wrapping::None).height(Length::Fill).align_y(Alignment::Center);
+    let label = match glyph {
+        Some(glyph) => row![icon(glyph, BUTTON_ICON, ink), label].spacing(sp::S2).align_y(Alignment::Center).into(),
+        None => Element::from(label),
+    };
+    let control = button(label)
         .height(height)
         .padding([0.0, pad(side)])
         .style(move |_, status| {
@@ -58,7 +78,7 @@ fn push_sized<'a, M: Clone + 'a>(label: &'a str, kind: Kind, height: f32, focuse
             };
             button::Style { background: background.map(Into::into), text_color: ink, border, ..button::Style::default() }
         })
-        .on_press(message);
+        .on_press_maybe(message);
     focus_ring(control, radius::MD, focused)
 }
 
@@ -117,7 +137,7 @@ pub fn field<'a, M: Clone + 'a>(f: Field<'a, M>, on_input: impl Fn(String) -> M 
         Some(secret) => {
             caps_lock = secret.caps_lock && f.focused;
             let label = if secret.shown { "Hide" } else { "Show" };
-            let show = push_sized(label, Kind::Quiet, SHOW_HEIGHT, secret.focused, secret.toggle);
+            let show = push_sized(None, label, Kind::Quiet, SHOW_HEIGHT, secret.focused, Some(secret.toggle));
             let at_the_end = container(show).align_right(Length::Fill).center_y(size::CONTROL_HEIGHT).padding(iced::Padding { right: SHOW_GAP, ..iced::Padding::ZERO });
             stack![input, at_the_end].into()
         }
@@ -241,6 +261,31 @@ pub fn banner<'a, M: 'a>(glyph: Icon, strong: String, muted: String, action: Opt
         .padding([sp::S3, sp::S4])
         .width(Length::Fill)
         .style(filled(p.danger_soft, None, radius::LG))
+        .into()
+}
+
+/// Lays a panel over a screen, in the middle. What is under it can't be clicked; `away` is
+/// what a click beside the panel means.
+pub fn over<'a, M: Clone + 'a>(screen: Element<'a, M>, panel: Element<'a, M>, dim: bool, away: M) -> Element<'a, M> {
+    let mut beside = center(opaque(panel));
+    if dim {
+        beside = beside.style(filled(PALETTE.scrim, None, 0.0));
+    }
+    stack![screen, opaque(mouse_area(beside).on_press(away))].into()
+}
+
+/// A question that has to be answered first (Dialog): what it is, what will happen, and the
+/// buttons in reading order.
+pub fn dialog<'a, M: 'a>(question: String, body: Vec<String>, actions: Vec<Element<'a, M>>) -> Element<'a, M> {
+    let body = column(body.into_iter().map(|sentence| styled(sentence, ts::BODY).into())).spacing(sp::S3);
+    let actions = container(iced::widget::Row::from_vec(actions).spacing(sp::S3))
+        .align_right(Length::Fill)
+        .padding(iced::Padding { top: sp::S2, ..iced::Padding::ZERO });
+    let content = column![styled(question, ts::TITLE), body, actions].spacing(sp::S4);
+    container(content)
+        .width(size::PANEL_WIDTH)
+        .padding(sp::S6)
+        .style(floating(PALETTE.surface_raised, None, radius::XL, shadow::OVERLAY))
         .into()
 }
 

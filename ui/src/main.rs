@@ -1,11 +1,19 @@
 //! sunday-ui: Sunday's own screens, drawn full screen under the Cage compositor.
 //!
+//!   sunday-ui                 Home, and the screens before it.
+//!   sunday-ui connect <slot>  a session, until there is something to show; then Cage takes
+//!                             its place, with the next one inside (session/connect.rs).
+//!   sunday-ui terminal        a session's window (terminal/mod.rs).
+//!
+//! The two parts of a session are started by systemd and by each other, not by hand.
+//!
 //! Environment:
 //!   SUNDAY_SERVER_URL
 //!                    required; the compute-agent-server to sign in to, an https://
 //!                    address with nothing after the host.
 //!   STATE_DIRECTORY  required; where the email and the session are kept (systemd
 //!                    sets it from StateDirectory=).
+//!   SUNDAY_RUN       required; the directory with the sessions' sockets (/run).
 //!   SUNDAY_UI_SCALE  required; logical-to-physical scale (1.5 on the Framework 13's
 //!                    2256x1504 panel, which makes the design's 1504x1003 artboards).
 //!   RUST_LOG         log filter for env_logger (for example `info`).
@@ -22,6 +30,7 @@ mod account;
 mod battery;
 mod caps_lock;
 mod clock;
+mod desk;
 #[cfg(test)]
 mod fake_iwd;
 mod home;
@@ -32,8 +41,11 @@ mod model;
 mod networks;
 mod panel;
 mod server;
+mod session;
+mod sessions;
 mod signin;
 mod style;
+mod terminal;
 #[cfg(test)]
 mod testing;
 mod topbar;
@@ -52,9 +64,11 @@ use iced::{Element, Event, Subscription, Task, event, mouse, time, window};
 use account::Account;
 use battery::{Battery, Reading};
 use clock::Clock;
-use join::{Row, Screen, Step};
-use model::{Control, Model, Now, Phase};
+use desk::Towards;
+use join::{Row, Screen};
+use model::{Control, Model, Now, Phase, Press};
 use server::Server;
+use session::remote::Access;
 use style::tokens::text_style;
 
 const SCALE_VAR: &str = "SUNDAY_UI_SCALE";
@@ -69,9 +83,12 @@ pub enum Message {
     Tick,
     Worker(worker::Event),
     Wifi(wifi::Event),
+    Sessions(sessions::Event),
     /// The text field changed.
     Typed(String),
     Press(Control),
+    /// The same, in one of Home's lists.
+    PressIn(Press),
     /// A row in the list of networks was clicked.
     Choose(Row),
     /// Tab, or Shift+Tab.
@@ -79,7 +96,10 @@ pub enum Message {
     /// Enter or Space.
     Activate,
     /// An arrow key, Home or End.
-    Step(Step),
+    Step(Towards),
+    /// Text that no field took.
+    Letters(String),
+    Delete,
     /// Esc.
     Back,
     /// Caps Lock.
@@ -124,7 +144,7 @@ impl State {
         self.now = Now::read();
         let focus = (self.model.focus, self.model.field());
         // The keys that can move to a row out of view. A click is on one in view.
-        let by_key = matches!(message, Message::Step(_) | Message::Back | Message::Activate);
+        let by_key = matches!(message, Message::Step(_) | Message::Back | Message::Activate | Message::Letters(_) | Message::Move { .. });
         match message {
             Message::Tick => {
                 self.clock_label = self.clock.label(self.now.calendar);
@@ -136,8 +156,12 @@ impl State {
             }
             Message::Worker(event) => self.model.hear(event, self.now),
             Message::Wifi(event) => self.model.hear_wifi(event, self.now),
+            Message::Sessions(event) => self.model.hear_sessions(event, self.now),
             Message::Typed(text) => self.model.typed(text),
             Message::Press(control) => self.model.press(control),
+            Message::PressIn(press) => self.model.press_in(press),
+            Message::Letters(text) => self.model.letters(&text, self.now),
+            Message::Delete => self.model.delete(),
             Message::Move { back } => self.model.move_focus(back),
             Message::Activate => self.model.activate(),
             Message::Choose(row) => self.model.choose(row),
@@ -156,10 +180,12 @@ impl State {
                 return Task::none();
             }
         }
-        let scroll = if by_key && self.model.focus == Some(Control::Networks) {
-            operation::snap_to(networks::LIST, RelativeOffset { x: 0.0, y: self.model.wifi.position() })
-        } else {
-            Task::none()
+        let scroll = |list, y| operation::snap_to(list, RelativeOffset { x: 0.0, y });
+        let scroll = match self.model.focus {
+            Some(Control::Networks) if by_key => scroll(networks::LIST, self.model.wifi.position()),
+            Some(Control::Sessions) if by_key => scroll(home::CONTENT, 0.0),
+            Some(Control::Machines) if by_key => scroll(home::CONTENT, self.model.desk.position(self.model.machines())),
+            _ => Task::none(),
         };
         let now = (self.model.focus, self.model.field());
         let keyboard = match now {
@@ -211,6 +237,7 @@ impl State {
             time::every(Duration::from_secs(1)).map(|_| Message::Tick),
             Subscription::run_with(self.setup.clone(), worker::start).map(Message::Worker),
             Subscription::run(wifi::start).map(Message::Wifi),
+            Subscription::run(sessions::start).map(Message::Sessions),
             event::listen_with(input),
         ])
     }
@@ -226,14 +253,22 @@ fn input(event: Event, status: event::Status, _: window::Id) -> Option<Message> 
         Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Named(key), modifiers, repeat, .. }) => match key {
             Named::Tab => Some(Message::Move { back: modifiers.shift() }),
             Named::Enter | Named::Space if !repeat && !used => Some(Message::Activate),
-            Named::ArrowUp => Some(Message::Step(Step::Up)),
-            Named::ArrowDown => Some(Message::Step(Step::Down)),
-            Named::Home => Some(Message::Step(Step::First)),
-            Named::End => Some(Message::Step(Step::Last)),
+            Named::ArrowUp => Some(Message::Step(Towards::Up)),
+            Named::ArrowDown => Some(Message::Step(Towards::Down)),
+            Named::ArrowLeft => Some(Message::Step(Towards::Left)),
+            Named::ArrowRight => Some(Message::Step(Towards::Right)),
+            Named::Home => Some(Message::Step(Towards::First)),
+            Named::End => Some(Message::Step(Towards::Last)),
+            Named::Delete if !repeat && !used => Some(Message::Delete),
             Named::Escape if !repeat => Some(Message::Back),
             Named::CapsLock => Some(Message::CapsLock),
             _ => None,
         },
+        Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Character(_), text: Some(text), modifiers, .. })
+            if !used && !modifiers.command() && !modifiers.alt() =>
+        {
+            Some(Message::Letters(text.to_string()))
+        }
         Event::Mouse(mouse::Event::ButtonPressed(_)) => Some(Message::Clicked),
         _ => None,
     }
@@ -267,28 +302,34 @@ fn scale() -> f32 {
 
 fn main() -> iced::Result {
     env_logger::init();
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] => home(),
+        ["connect", slot] => {
+            session::connect::run(slot, access);
+            Ok(())
+        }
+        ["terminal"] => terminal::run(access()),
+        _ => panic!("what to run is nothing, `connect <slot>` or `terminal`, not {arguments:?}"),
+    }
+}
+
+fn access() -> Access {
+    let worker::Setup { server, state_directory } = setup();
+    Access { server, state_directory }
+}
+
+fn home() -> iced::Result {
     let scale = scale();
     log::info!("scale {scale}");
-
-    let mut app = iced::application(State::new, State::update, State::view)
+    iced::application(State::new, State::update, State::view)
         .title(|_: &State| String::from("Sunday"))
         .subscription(State::subscription)
         .theme(|_: &State| style::theme())
         .scale_factor(move |_| scale)
-        .default_font(style::DEFAULT_FONT)
-        .window(window::Settings {
-            fullscreen: true,
-            decorations: false,
-            platform_specific: window::settings::PlatformSpecific {
-                application_id: String::from("sunday-ui"),
-                ..Default::default()
-            },
-            ..Default::default()
-        });
-    for (_, _, bytes) in style::FONTS {
-        app = app.font(bytes);
-    }
-    app.run()
+        .settings(style::settings())
+        .window(style::window())
+        .run()
 }
 
 #[cfg(test)]

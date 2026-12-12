@@ -1,13 +1,16 @@
 //! What the screen shows, worked out from what the threads report and the person's
 //! presses. Nothing here draws, waits or looks at the clock by itself. The Wi-Fi
-//! screens, which can lie over any other, have their own part in join.rs.
+//! screens, which can lie over any other, have their own part in join.rs, and sessions have
+//! theirs in desk.rs.
 
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 
+use crate::desk::{self, Desk, Sheet, Stop, Terminal, Towards};
 use crate::join::{Row, Screen, Step as RowStep, Wifi};
 use crate::server::Machine;
+use crate::sessions;
 use crate::signin::Step;
 use crate::wifi;
 use crate::worker::{Command, Event, Handle};
@@ -34,6 +37,23 @@ pub enum Control {
     /// The list of networks is one control; the arrow keys move inside it.
     Networks,
     Close,
+    /// So are the strip of sessions and the list of machines.
+    Sessions,
+    Machines,
+    /// The session type in the picker. There is one so far.
+    Choice,
+    /// The picker's main button.
+    Open,
+    EndSession,
+}
+
+/// A press on something inside one of Home's two lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Press {
+    Stop(Stop),
+    Row(String),
+    /// The button in a machine's row.
+    Button(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -93,6 +113,9 @@ pub struct Model {
     /// The controls there were when the focus was last settled.
     settled: Vec<Control>,
     pub wifi: Wifi,
+    pub desk: Desk,
+    /// What had the keyboard before something opened over Home.
+    beneath: Option<Control>,
     /// A request is on its way.
     pub trying: bool,
     /// The host that has just started answering again.
@@ -112,6 +135,8 @@ impl Model {
             focus: None,
             settled: Vec::new(),
             wifi: Wifi::default(),
+            desk: Desk::default(),
+            beneath: None,
             trying: false,
             recovered: None,
             outage: None,
@@ -141,6 +166,15 @@ impl Model {
             Some(Screen::Password(_)) => return vec![Field, Show, Cancel, Continue],
             None => {}
         }
+        if let Some(sheet) = self.sheet() {
+            return match sheet {
+                Sheet::End(_) => vec![Cancel, EndSession],
+                // It is there already, so there is no account to choose.
+                Sheet::Open { machine, .. } if matches!(self.desk.terminal(machine), Terminal::Running(_)) => vec![Choice, Open],
+                Sheet::Open { .. } if self.refusal().is_none() => vec![Choice, Field, Open],
+                Sheet::Open { .. } => vec![Cancel],
+            };
+        }
         let no_network = self.wifi.no_network();
         let of_phase: &[Control] = match &self.phase {
             Phase::Starting => &[],
@@ -154,8 +188,51 @@ impl Model {
             Phase::Home { .. } if self.outage().is_some() => &[Retry],
             Phase::Home { .. } => &[],
         };
+        let lists: &[Control] = match &self.phase {
+            Phase::Home { .. } if self.machines().is_empty() => &[Sessions],
+            Phase::Home { .. } => &[Sessions, Machines],
+            _ => &[],
+        };
         // The top bar comes first.
-        self.wifi.known().then_some(Network).into_iter().chain(of_phase.iter().copied()).collect()
+        self.wifi.known().then_some(Network).into_iter().chain(of_phase.iter().chain(lists).copied()).collect()
+    }
+
+    pub fn machines(&self) -> &[Machine] {
+        match &self.phase {
+            Phase::Home { list: Some(list) } => &list.machines,
+            _ => &[],
+        }
+    }
+
+    fn machine(&self, id: &str) -> Option<&Machine> {
+        self.machines().iter().find(|machine| machine.id() == id)
+    }
+
+    /// What lies over Home, unless the Wi-Fi screens lie over both.
+    pub fn sheet(&self) -> Option<&Sheet> {
+        self.desk.sheet.as_ref().filter(|_| self.wifi.screen().is_none() && matches!(self.phase, Phase::Home { .. }))
+    }
+
+    /// The machine the picker is for.
+    pub fn picked(&self) -> Option<&Machine> {
+        match self.sheet()? {
+            Sheet::Open { machine, .. } => self.machine(machine),
+            Sheet::End(_) => None,
+        }
+    }
+
+    /// Why the picker can't open a session now.
+    pub fn refusal(&self) -> Option<String> {
+        let machine = self.picked()?;
+        let name = machine.name();
+        match machine.terminal() {
+            _ if !machine.connected => Some(format!("{name} is offline.")),
+            Err(why) => Some(format!("{name} has no terminals for Sunday: {why}.")),
+            Ok(()) if self.desk.free().is_none() && !self.desk.tiles().any(|(_, tile)| tile.open.machine == machine.id()) => {
+                Some("All 10 session slots are in use. End a session on Home to open another.".to_owned())
+            }
+            Ok(()) => None,
+        }
     }
 
     /// Which text field is on the screen.
@@ -165,7 +242,7 @@ impl Model {
             (Some(Screen::Name { .. }), _) => Some("network-name"),
             (Some(Screen::List), _) => None,
             (None, Phase::Email { .. }) => Some("email"),
-            (None, _) => None,
+            (None, _) => self.controls().contains(&Control::Field).then_some("account"),
         }
     }
 
@@ -182,7 +259,8 @@ impl Model {
                 _ if self.wifi.screen().is_some() => [Field, Networks, Cancel].into_iter().find(|c| controls.contains(c)),
                 Phase::Email { .. } => Some(Field),
                 Phase::Key(_) => [ChooseNetwork, Retry].into_iter().find(|c| controls.contains(c)),
-                _ => None,
+                Phase::Home { .. } => [Choice, Cancel, ChooseNetwork, Machines].into_iter().find(|c| controls.contains(c)),
+                Phase::Starting => None,
             };
         }
         self.settled = controls;
@@ -193,7 +271,31 @@ impl Model {
             outage.shown = outage.shown || now.steady.duration_since(outage.since) >= OUTAGE_AFTER;
         }
         self.wifi.tick(now.steady, OUTAGE_AFTER, !matches!(self.phase, Phase::Home { .. }));
+        self.settle();
+    }
+
+    /// Puts what the screen shows in order after a change.
+    fn settle(&mut self) {
+        // The machine or the account is gone that it was about.
+        if matches!(self.desk.sheet, Some(Sheet::Open { .. })) && self.wifi.screen().is_none() && self.picked().is_none() {
+            self.desk.sheet = None;
+        }
+        if self.desk.sheet.is_none() && self.beneath.is_some() {
+            self.focus = self.beneath.take();
+        }
+        // The rows stay where they are while the keyboard is among them.
+        if self.focus != Some(Control::Machines)
+            && self.sheet().is_none()
+            && let Phase::Home { list: Some(list) } = &mut self.phase
+        {
+            list.machines.sort_by_cached_key(|m| (self.desk.standing(m), m.name().to_lowercase()));
+        }
         self.settle_focus();
+    }
+
+    pub fn hear_sessions(&mut self, event: sessions::Event, now: Now) {
+        self.desk.hear(event);
+        self.tick(now);
     }
 
     pub fn hear_wifi(&mut self, event: wifi::Event, now: Now) {
@@ -223,6 +325,7 @@ impl Model {
     pub fn hear(&mut self, event: Event, now: Now) {
         match event {
             Event::Ready(handle) => self.worker = Some(handle),
+            Event::Logins(accounts) => self.desk.accounts = accounts,
             Event::Heard => self.unheard -= 1,
             event if self.unheard == 0 => self.apply(event, now),
             event => log::debug!("out of date: {event:?}"),
@@ -232,7 +335,7 @@ impl Model {
 
     fn apply(&mut self, event: Event, now: Now) {
         match event {
-            Event::Ready(_) | Event::Heard => unreachable!("handled by hear"),
+            Event::Ready(_) | Event::Logins(_) | Event::Heard => unreachable!("handled by hear"),
             Event::AskEmail { current, problem } => {
                 // Asked by the person: they may be typing already.
                 if problem.is_some() {
@@ -277,7 +380,9 @@ impl Model {
             Event::Machines(mut machines) => {
                 self.answered();
                 self.recovered = None;
-                machines.sort_by_cached_key(|m| (!m.connected, m.name().to_lowercase()));
+                // As they are on the screen, and new ones last, until settle() orders them.
+                let shown: Vec<&str> = self.machines().iter().map(Machine::id).collect();
+                machines.sort_by_cached_key(|m| shown.iter().position(|id| *id == m.id()).unwrap_or(shown.len()));
                 self.phase = Phase::Home { list: Some(List { machines, at: now.calendar }) };
             }
             Event::Trying => {
@@ -324,6 +429,9 @@ impl Model {
         } else if let Phase::Email { typed, problem } = &mut self.phase {
             *typed = text;
             *problem = None;
+        } else if let Some(Sheet::Open { account, problem, .. }) = &mut self.desk.sheet {
+            *account = text;
+            *problem = None;
         }
         self.focus = Some(Control::Field);
     }
@@ -340,20 +448,138 @@ impl Model {
     /// Enter on a row of the list of networks, or a click.
     pub fn choose(&mut self, row: Row) {
         self.wifi.choose(row);
-        self.settle_focus();
+        self.settle();
     }
 
-    /// The arrow keys, which only mean something in the list.
-    pub fn step(&mut self, step: RowStep) {
-        if self.focus == Some(Control::Networks) {
-            self.wifi.step(step);
+    /// The arrow keys, which only mean something in a list.
+    pub fn step(&mut self, towards: Towards) {
+        match self.focus {
+            Some(Control::Networks) => self.wifi.step(match towards {
+                Towards::Up => RowStep::Up,
+                Towards::Down => RowStep::Down,
+                Towards::First => RowStep::First,
+                Towards::Last => RowStep::Last,
+                Towards::Left | Towards::Right => return,
+            }),
+            Some(Control::Sessions) => self.desk.step_tiles(towards),
+            Some(Control::Machines) => {
+                if let Phase::Home { list: Some(list) } = &self.phase {
+                    self.desk.step_rows(towards, &list.machines);
+                }
+            }
+            _ => {}
         }
+    }
+
+    /// Letters and digits that no field took.
+    pub fn letters(&mut self, text: &str, now: Now) {
+        match self.focus {
+            Some(Control::Machines) => {
+                if let Phase::Home { list: Some(list) } = &self.phase {
+                    self.desk.letters(text, &list.machines, now.steady);
+                }
+            }
+            // The number of a session type opens it.
+            Some(Control::Choice | Control::Open) if text == "1" => self.press(Control::Open),
+            _ => {}
+        }
+    }
+
+    /// Del.
+    pub fn delete(&mut self) {
+        if self.focus == Some(Control::Sessions) && self.desk.delete() {
+            self.lay_over(Control::Cancel);
+        }
+        self.settle();
+    }
+
+    /// Something has opened over Home, and takes the keyboard there.
+    fn lay_over(&mut self, focus: Control) {
+        self.beneath = self.focus;
+        self.focus = Some(focus);
     }
 
     /// Esc.
     pub fn back(&mut self) {
-        self.wifi.back();
-        self.settle_focus();
+        if self.wifi.screen().is_some() {
+            self.wifi.back();
+        } else {
+            self.desk.sheet = None;
+        }
+        self.settle();
+    }
+
+    /// Enter on something in Home's lists, or a click.
+    pub fn press_in(&mut self, press: Press) {
+        if self.sheet().is_some() {
+            return;
+        }
+        match press {
+            Press::Stop(stop) => self.desk.choose(stop),
+            Press::Row(id) => {
+                self.desk.at_row(&id, false);
+                self.pick(&id);
+            }
+            Press::Button(id) => {
+                self.desk.at_row(&id, true);
+                match self.desk.terminal(&id) {
+                    Terminal::Opening(slot) => self.desk.cancel(slot),
+                    Terminal::Running(slot) => self.desk.show(slot),
+                    Terminal::None | Terminal::Failed(_) => match self.desk.accounts.get(&id).cloned() {
+                        Some(account) if self.desk.free().is_some() => self.open(&id, account),
+                        _ => self.pick(&id),
+                    },
+                }
+            }
+        }
+        self.settle();
+    }
+
+    /// Asks which session to open on a machine, if any can be.
+    fn pick(&mut self, id: &str) {
+        let Phase::Home { list: Some(list) } = &self.phase else { return };
+        let Some(machine) = list.machines.iter().find(|m| m.id() == id && m.connected) else { return };
+        if !self.desk.ready() || matches!(self.desk.terminal(id), Terminal::Opening(_)) {
+            return;
+        }
+        self.desk.ask(machine);
+        let controls = self.controls();
+        let known = self.desk.accounts.contains_key(id) || !controls.contains(&Control::Field);
+        self.lay_over(match controls[0] {
+            Control::Choice if !known => Control::Field,
+            first => first,
+        });
+    }
+
+    fn open(&mut self, id: &str, account: String) {
+        let Phase::Home { list: Some(list) } = &self.phase else { return };
+        let Some(machine) = list.machines.iter().find(|m| m.id() == id) else { return };
+        if !desk::can_open(machine) {
+            return;
+        }
+        self.desk.open(machine, account.clone());
+        if self.desk.accounts.insert(id.to_owned(), account.clone()).as_ref() != Some(&account) {
+            self.send(Command::Login { machine: id.to_owned(), account });
+        }
+    }
+
+    /// The picker's main button.
+    fn open_picked(&mut self) {
+        let Some(Sheet::Open { machine, account, .. }) = self.desk.sheet.clone() else { return };
+        if let Terminal::Running(slot) = self.desk.terminal(&machine) {
+            self.desk.sheet = None;
+            return self.desk.show(slot);
+        }
+        let account = account.trim().to_owned();
+        if account.is_empty() {
+            if let Some(Sheet::Open { problem, .. }) = &mut self.desk.sheet {
+                *problem = Some("Enter the account's name.".to_owned());
+            }
+            self.focus = Some(Control::Field);
+            return;
+        }
+        self.desk.sheet = None;
+        self.open(&machine, account);
     }
 
     /// A press moves the screen on at once; the worker may take a while to hear of it.
@@ -369,7 +595,20 @@ impl Model {
                     self.wifi.choose(row);
                 }
             }
-            Control::Cancel | Control::Close => self.wifi.back(),
+            Control::Sessions => self.press_in(Press::Stop(self.desk.stop())),
+            Control::Machines => {
+                if let Some((machine, button)) = self.desk.row(self.machines()) {
+                    let id = machine.id().to_owned();
+                    self.press_in(if button { Press::Button(id) } else { Press::Row(id) });
+                }
+            }
+            Control::Choice | Control::Open => self.open_picked(),
+            Control::EndSession => {
+                if let Some(Sheet::End(slot)) = self.desk.sheet.take() {
+                    self.desk.end(slot);
+                }
+            }
+            Control::Cancel | Control::Close => return self.back(),
             Control::Show => {
                 self.wifi.show_password();
                 // After a click, back to typing.
@@ -399,7 +638,7 @@ impl Model {
             }
             Control::Retry => self.retry(),
         }
-        self.settle_focus();
+        self.settle();
     }
 
     /// Tab, or Shift+Tab with `back`.
@@ -417,6 +656,7 @@ impl Model {
             (Some(0), true) => last,
             (Some(i), true) => i - 1,
         }]);
+        self.settle();
     }
 
     /// Enter or Space. The field handles its own keys.
@@ -668,5 +908,126 @@ mod tests {
         assert_eq!(m.wifi.screen(), Some(&Screen::List));
         m.back();
         assert_eq!((m.wifi.screen(), m.focus), (None, Some(Control::ChooseNetwork)));
+    }
+
+    fn home(ids: &[&str]) -> (Model, std::sync::mpsc::Receiver<Command>, std::sync::mpsc::Receiver<sessions::Command>) {
+        let (mut m, commands) = model();
+        let t = now();
+        m.hear(Event::SignedIn, t);
+        let (handle, sessions) = sessions::test_handle();
+        m.hear_sessions(sessions::Event::Ready { handle, running: vec![] }, t);
+        m.hear(Event::Machines(ids.iter().map(|id| desk::tests::machine(id)).collect()), t);
+        (m, commands, sessions)
+    }
+
+    fn names(m: &Model) -> Vec<&str> {
+        m.machines().iter().map(Machine::name).collect()
+    }
+
+    fn connected(m: &mut Model, slot: u8, id: &str) {
+        let report = desk::tests::report(id, Some(1), crate::session::State::Connected);
+        m.hear_sessions(sessions::Event::Report { slot, report }, now());
+    }
+
+    #[test]
+    fn asks_for_the_account_once() {
+        let (mut m, commands, sessions) = home(&["attic", "studio"]);
+        assert_eq!((m.controls(), m.focus), (vec![Control::Sessions, Control::Machines], Some(Control::Machines)));
+        m.step(Towards::Down);
+        m.activate();
+        assert_eq!((m.controls(), m.focus), (vec![Control::Choice, Control::Field, Control::Open], Some(Control::Field)));
+        assert_eq!(m.field(), Some("account"));
+
+        m.press(Control::Open);
+        assert!(matches!(m.sheet(), Some(Sheet::Open { problem: Some(_), .. })), "an empty one stays");
+        m.typed(" ada ".into());
+        m.press(Control::Open);
+        let Ok(sessions::Command::Open { slot: 2, open }) = sessions.try_recv() else { panic!("{:?}", m.sheet()) };
+        assert_eq!((open.machine.as_str(), open.user.as_str()), ("studio", "ada"));
+        assert!(matches!(commands.try_recv(), Ok(Command::Login { machine, account }) if machine == "studio" && account == "ada"));
+        assert_eq!((m.sheet(), m.focus), (None, Some(Control::Machines)), "the keyboard is back on the row");
+
+        // Its button cancels until it runs, then shows it.
+        m.step(Towards::Right);
+        m.activate();
+        assert!(matches!(sessions.try_recv(), Ok(sessions::Command::Tell { slot: 2, order: crate::session::Order::Close })));
+        connected(&mut m, 2, "studio");
+        m.activate();
+        assert_eq!(sessions.try_recv(), Ok(sessions::Command::Show(2)));
+
+        // Next time the button opens it at once, and the row still asks.
+        m.hear_sessions(sessions::Event::Report { slot: 2, report: desk::tests::report("studio", Some(1), crate::session::State::Finished) }, now());
+        m.hear_sessions(sessions::Event::Gone(2), now());
+        m.step(Towards::Left);
+        m.activate();
+        assert_eq!(m.focus, Some(Control::Choice));
+        assert!(matches!(m.sheet(), Some(Sheet::Open { account, .. }) if account == "ada"));
+        m.back();
+        assert_eq!((m.sheet(), m.focus), (None, Some(Control::Machines)));
+        m.step(Towards::Right);
+        m.activate();
+        assert!(matches!(sessions.try_recv(), Ok(sessions::Command::Open { slot: 2, .. })));
+        assert!(commands.try_recv().is_err(), "nothing new to remember");
+    }
+
+    #[test]
+    fn a_number_opens() {
+        let (mut m, _commands, sessions) = home(&["studio"]);
+        m.desk.accounts.insert("studio".into(), "ada".into());
+        m.activate();
+        m.letters("1", now());
+        assert!(matches!(sessions.try_recv(), Ok(sessions::Command::Open { .. })));
+    }
+
+    #[test]
+    fn rows_stay_while_the_keyboard_is_among_them() {
+        let (mut m, _commands, _sessions) = home(&["attic", "studio"]);
+        connected(&mut m, 2, "studio");
+        m.hear(Event::Machines(["annex", "studio", "attic"].map(desk::tests::machine).into()), now());
+        assert_eq!(names(&m), ["attic", "studio", "annex"]);
+        m.move_focus(false);
+        assert_eq!((m.focus, names(&m)), (Some(Control::Sessions), vec!["studio", "annex", "attic"]));
+    }
+
+    #[test]
+    fn asks_before_it_ends_one() {
+        let (mut m, _commands, sessions) = home(&["studio"]);
+        connected(&mut m, 2, "studio");
+        m.move_focus(true);
+        m.step(Towards::Right);
+        m.delete();
+        assert_eq!((m.controls(), m.focus), (vec![Control::Cancel, Control::EndSession], Some(Control::Cancel)));
+        m.activate();
+        assert_eq!((m.sheet(), m.focus), (None, Some(Control::Sessions)));
+        assert!(sessions.try_recv().is_err());
+
+        m.delete();
+        m.press(Control::EndSession);
+        assert!(matches!(sessions.try_recv(), Ok(sessions::Command::Tell { slot: 2, order: crate::session::Order::End })));
+        assert_eq!((m.sheet(), m.focus), (None, Some(Control::Sessions)));
+
+        // It ends by itself while the question is there.
+        m.delete();
+        m.hear_sessions(sessions::Event::Gone(2), now());
+        assert_eq!((m.sheet(), m.focus), (None, Some(Control::Sessions)));
+    }
+
+    #[test]
+    fn says_why_nothing_can_be_opened() {
+        let (mut m, _commands, _sessions) = home(&["studio"]);
+        for slot in 2..=11 {
+            connected(&mut m, slot, &slot.to_string());
+        }
+        m.activate();
+        assert!(m.refusal().unwrap().starts_with("All 10"));
+        assert_eq!((m.controls(), m.focus), (vec![Control::Cancel], Some(Control::Cancel)));
+        m.hear_sessions(sessions::Event::Gone(5), now());
+        m.hear_sessions(sessions::Event::Report { slot: 5, report: desk::tests::report("5", Some(1), crate::session::State::Finished) }, now());
+        assert_eq!(m.refusal(), None);
+        assert!(m.controls().contains(&Control::Open));
+
+        // The picker goes with its machine.
+        m.hear(Event::Machines(vec![]), now());
+        assert_eq!((m.sheet(), m.controls()), (None, vec![Control::Sessions]));
     }
 }

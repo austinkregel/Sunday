@@ -1,30 +1,36 @@
-//! Home (canvas artboards Home.dc.html and HomeEmpty.dc.html): the session strip and the
-//! person's machines.
+//! Home (canvas artboards Home.dc.html, HomeEmpty.dc.html, Sessions.dc.html and
+//! SessionPicker.dc.html): the strip of sessions, the person's machines, and what opens over
+//! them.
 //!
-//! Left out until something backs them: a machine's Terminal, Desktop and Game buttons,
-//! and the hints for moving between machines.
+//! Left out until something backs them: the Desktop and Game sessions.
 
 use iced::widget::text::Wrapping;
-use iced::widget::{column, container, row, scrollable, space};
-use iced::{Alignment, Element, Length};
+use iced::widget::{button, column, container, row, scrollable, space};
+use iced::{Alignment, Border, Element, Length};
 use jiff::Timestamp;
 
 use crate::Message;
 use crate::battery::Reading;
 use crate::clock::Clock;
+use crate::desk::{COLUMNS, Sheet, Stop, Terminal, Tile};
 use crate::icons::{Icon, icon};
-use crate::model::{Control, List, Model};
+use crate::model::{Control, List, Model, Press};
 use crate::server::Machine;
-use crate::style::tokens::{radius, size, space as sp, text_style as ts};
-use crate::style::{PALETTE, filled, kbd, pad, styled};
+use crate::session::{self, SLOTS, State};
+use crate::style::tokens::{radius, shadow, size, space as sp, text_style as ts};
+use crate::style::{PALETTE, filled, floating, kbd, pad, styled};
 use crate::topbar;
-use crate::widgets::{self, Kind, Mark, TIGHT};
+use crate::widgets::{self, Field, Kind, Mark, TIGHT};
 
-/// The Sessions strip is a four-column grid (F1 to F4).
-const SESSION_COLUMNS: usize = 4;
+/// The part that scrolls, if there are many machines.
+pub const CONTENT: &str = "home";
 const TILE_MIN_HEIGHT: f32 = 96.0;
+const TILE_ALERT: f32 = 14.0;
 const EMPTY_ICON: f32 = 40.0;
 const EMPTY_TEXT_MAX: f32 = 520.0;
+/// The picker, and a session type in it.
+const PICKER_WIDTH: f32 = 420.0;
+const CHOICE_HEIGHT: f32 = 64.0;
 
 pub struct View<'a> {
     pub clock: &'a Clock,
@@ -37,43 +43,70 @@ pub struct View<'a> {
 }
 
 pub fn view<'a>(v: View<'a>) -> Element<'a, Message> {
-    let here = row![kbd("F1", true), styled("Home", ts::LABEL)].spacing(sp::S2).align_y(Alignment::Center);
-    column![topbar::view(here.into(), v.clock_label, v.battery, v.model), main(&v)].into()
+    let here = row![kbd("F1", true), styled("Home", ts::LABEL), running(v.model.desk.running())].spacing(sp::S2).align_y(Alignment::Center);
+    let home = column![
+        topbar::view(here.into(), v.clock_label, v.battery, v.model),
+        main(&v),
+        space().height(sp::S6),
+        container(iced::widget::Row::from_vec(hints(v.model)).spacing(sp::S6)).center_x(Length::Fill),
+        space().height(sp::S8),
+    ]
+    .into();
+    match v.model.sheet() {
+        Some(Sheet::End(slot)) => match v.model.desk.tile(*slot) {
+            Some(tile) => widgets::over(home, end(&v, tile), true, Message::Back),
+            None => home,
+        },
+        Some(Sheet::Open { account, problem, .. }) => match v.model.picked() {
+            Some(machine) => widgets::over(home, picker(&v, machine, account, problem.as_deref()), false, Message::Back),
+            None => home,
+        },
+        None => home,
+    }
+}
+
+fn running<'a>(sessions: usize) -> Option<Element<'a, Message>> {
+    let words = match sessions {
+        0 => return None,
+        1 => "· 1 session running".to_owned(),
+        n => format!("· {n} sessions running"),
+    };
+    Some(muted(words))
+}
+
+fn muted<'a>(words: impl iced::widget::text::IntoFragment<'a>) -> Element<'a, Message> {
+    styled(words, ts::CAPTION).color(PALETTE.ink_muted).into()
+}
+
+/// Which keys to use where the keyboard is.
+fn hints<'a>(model: &Model) -> Vec<Element<'a, Message>> {
+    let tab = widgets::hint("Tab", "Next area");
+    match model.focus {
+        Some(Control::Sessions) => {
+            let ended = matches!(model.desk.stop(), Stop::Reconnect(_) | Stop::Close(_));
+            let delete = if ended { "Close" } else { "End session…" };
+            let mut hints = vec![row![widgets::hint("←", ""), widgets::hint("→", "Move")].into()];
+            if model.desk.stop() != Stop::Home {
+                hints.push(widgets::hint("Enter", if ended { "Choose" } else { "Switch to it" }));
+                hints.push(widgets::hint("Del", delete));
+            }
+            hints.push(tab);
+            hints
+        }
+        _ if model.machines().is_empty() => Vec::new(),
+        _ => vec![widgets::hint("Enter", "Choose a session type"), widgets::hint("→", "Session buttons"), tab],
+    }
 }
 
 fn main<'a>(v: &View<'a>) -> Element<'a, Message> {
-    let p = PALETTE;
-
-    let tile_pad_y = pad(sp::S3);
-    let tile = container(row![
-        // A zero-width strut holds the tile at its minimum height.
-        space().width(0).height(TILE_MIN_HEIGHT - 2.0 * tile_pad_y),
-        column![
-            row![kbd("F1", true), icon(Icon::Home, topbar::ICON, p.ink), styled("Home", ts::BODY_STRONG)]
-                .spacing(sp::S2)
-                .align_y(Alignment::Center),
-            styled("Showing", ts::CAPTION).color(p.ink_muted),
-            styled("No other sessions yet", ts::CAPTION).color(p.ink_muted),
-        ]
-        .spacing(sp::S2),
-    ])
-    .padding([tile_pad_y, pad(sp::S4)])
-    .width(Length::Fill)
-    .style(filled(p.surface_selected, Some(p.accent), radius::LG));
-
-    let mut sessions = row![tile].spacing(sp::S6);
-    for _ in 1..SESSION_COLUMNS {
-        sessions = sessions.push(space().width(Length::Fill));
-    }
-
     let mut content = column![].width(size::CONTENT_MAX);
     if v.model.wifi.no_network() || v.model.outage().is_some() {
         content = content.push(trouble(v)).push(space().height(sp::S6));
     }
     content = content.extend([
-        styled("Sessions", ts::HEADING).into(),
+        row![styled("Sessions", ts::HEADING), space().width(Length::Fill), how_to_switch()].align_y(Alignment::Center).into(),
         space().height(sp::S3).into(),
-        sessions.into(),
+        sessions(v),
         space().height(sp::S8).into(),
         styled("Your machines", ts::HEADING).into(),
         space().height(sp::S3).into(),
@@ -82,16 +115,110 @@ fn main<'a>(v: &View<'a>) -> Element<'a, Message> {
             Some(list) => machines(v, list),
             None => waiting(v),
         },
-        space().height(sp::S8).into(),
     ]);
 
-    scrollable(
-        container(content)
-            .padding(iced::Padding { top: sp::S8, ..iced::Padding::ZERO })
-            .center_x(Length::Fill),
-    )
-    .height(Length::Fill)
+    // The ring around what has the keyboard needs some room below the last row too.
+    let padding = iced::Padding { top: sp::S8, bottom: sp::S2, ..iced::Padding::ZERO };
+    scrollable(container(content).padding(padding).center_x(Length::Fill)).id(CONTENT).height(Length::Fill).into()
+}
+
+fn how_to_switch<'a>() -> Element<'a, Message> {
+    let plus = || muted("+");
+    row![
+        muted("Switch any time with"),
+        kbd("Ctrl", false),
+        plus(),
+        kbd("Alt", false),
+        plus(),
+        kbd(session::key(1), false),
+        muted("to"),
+        kbd(session::key(*SLOTS.end()), false),
+    ]
+    .spacing(sp::S1)
+    .align_y(Alignment::Center)
     .into()
+}
+
+/// The strip: Home's own tile, and one for each session.
+fn sessions<'a>(v: &View<'a>) -> Element<'a, Message> {
+    let p = PALETTE;
+    let at = (v.model.focus == Some(Control::Sessions)).then(|| v.model.desk.stop());
+    let here = column![
+        tile_top(kbd(session::key(1), true).into(), Icon::Home, "Home"),
+        muted("Showing"),
+        muted("Ctrl+Alt+F1 returns here"),
+    ];
+    let here = tile(here, p.surface_selected, p.accent);
+    let mut tiles = vec![widgets::focus_ring(here, radius::LG, at == Some(Stop::Home))];
+    tiles.extend(v.model.desk.tiles().map(|(slot, tile)| session_tile(v, slot, tile, at)));
+
+    let mut strip = column![].spacing(sp::S6);
+    let mut tiles = tiles.into_iter().peekable();
+    while tiles.peek().is_some() {
+        let mut line = row![].spacing(sp::S6);
+        for _ in 0..COLUMNS {
+            line = line.push(tiles.next().unwrap_or_else(|| space().width(Length::Fill).into()));
+        }
+        strip = strip.push(line);
+    }
+    strip.into()
+}
+
+fn tile_top<'a>(key: Element<'a, Message>, glyph: Icon, name: &'a str) -> Element<'a, Message> {
+    row![key, icon(glyph, topbar::ICON, PALETTE.ink), styled(name, ts::BODY_STRONG).wrapping(Wrapping::None)]
+        .spacing(sp::S2)
+        .align_y(Alignment::Center)
+        .into()
+}
+
+fn tile_inside<'a>(lines: iced::widget::Column<'a, Message>) -> Element<'a, Message> {
+    // A zero-width strut holds the tile at its minimum height.
+    let strut = space().width(0).height(TILE_MIN_HEIGHT - 2.0 * pad(sp::S3));
+    row![strut, lines.spacing(sp::S2).width(Length::Fill).clip(true)].into()
+}
+
+fn tile<'a>(lines: iced::widget::Column<'a, Message>, fill: iced::Color, line: iced::Color) -> Element<'a, Message> {
+    container(tile_inside(lines)).padding([pad(sp::S3), pad(sp::S4)]).width(Length::Fill).style(filled(fill, Some(line), radius::LG)).into()
+}
+
+fn session_tile<'a>(v: &View<'a>, slot: u8, session: &'a Tile, at: Option<Stop>) -> Element<'a, Message> {
+    let p = PALETTE;
+    let top = tile_top(kbd(session::key(slot), false).into(), Icon::Terminal, &session.open.name);
+    let time = |at: i64| v.clock.last_seen(Timestamp::from_millisecond(at).unwrap_or(v.now), v.now);
+    let now = |which, words| row![muted("Terminal ·"), widgets::mark(which), muted(words)].spacing(TIGHT).align_y(Alignment::Center);
+    let (state, more) = match &session.state {
+        State::Connected => (now(Mark::Online, "Connected"), session.started.map(|at| format!("Started {}", time(at)))),
+        State::Reconnecting { since, .. } | State::SignedOut { since } => {
+            (now(Mark::Connecting, "Reconnecting…"), Some(format!("Lost the connection at {}", time(*since))))
+        }
+        State::Connecting | State::Finished | State::Failed { .. } => (now(Mark::Connecting, "Connecting…"), None),
+        State::Ended { why } => {
+            let mark = container(icon(Icon::Alert, TILE_ALERT, p.status_error)).center_y(ts::CAPTION.line_height);
+            let why = row![mark, styled(format!("Ended: {why}"), ts::CAPTION).color(p.status_error)].spacing(TIGHT);
+            let press = |label, kind, stop| widgets::push(label, kind, at == Some(stop), Message::PressIn(Press::Stop(stop)));
+            let buttons = row![
+                press("Reconnect", Kind::Secondary, Stop::Reconnect(slot)),
+                press("Close", Kind::Quiet, Stop::Close(slot)),
+            ];
+            return tile(column![top, muted("Terminal"), why, buttons.spacing(sp::S2)], p.surface, p.line);
+        }
+    };
+    let lines = column![top, state, more.map(muted)];
+    let stop = Stop::Session(slot);
+    let control = button(tile_inside(lines))
+        .padding([pad(sp::S3), pad(sp::S4)])
+        .width(Length::Fill)
+        .style(move |_, status| {
+            let over = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            button::Style {
+                background: Some(if over { p.surface_hover } else { p.surface }.into()),
+                text_color: p.ink,
+                border: Border { color: p.line, width: size::BORDER_WIDTH, radius: radius::LG.into() },
+                ..button::Style::default()
+            }
+        })
+        .on_press(Message::PressIn(Press::Stop(stop)));
+    widgets::focus_ring(control, radius::LG, at == Some(stop))
 }
 
 /// There is no network, or the server has stopped answering.
@@ -146,24 +273,68 @@ fn empty<'a>() -> Element<'a, Message> {
 
 /// The machine list (MachineRow).
 fn machines<'a>(v: &View<'a>, list: &'a List) -> Element<'a, Message> {
-    let rows = widgets::list(list.machines.iter().map(|machine| machine_row(v, machine)));
-    container(rows).width(Length::Fill).style(filled(PALETTE.surface, None, radius::LG)).into()
+    let at = v.model.desk.row(&list.machines).filter(|_| v.model.focus == Some(Control::Machines));
+    let rows = list.machines.len();
+    let rows = list.machines.iter().enumerate().map(|(i, machine)| {
+        let focus = at.filter(|(here, _)| here.id() == machine.id()).map(|(_, button)| button);
+        machine_row(v, machine, widgets::row_corners(i, rows), focus)
+    });
+    container(widgets::list(rows)).width(Length::Fill).style(filled(PALETTE.surface, None, radius::LG)).into()
 }
 
-fn machine_row<'a>(v: &View<'a>, machine: &'a Machine) -> Element<'a, Message> {
+/// `focus`: the keyboard is on the row, or on its button.
+fn machine_row<'a>(v: &View<'a>, machine: &'a Machine, corners: iced::border::Radius, focus: Option<bool>) -> Element<'a, Message> {
     let p = PALETTE;
-    let (lead, mark) = if machine.connected { (p.ink, Mark::Online) } else { (p.ink_muted, Mark::Offline) };
-    let status = styled(status_words(machine, v.clock, v.now), ts::CAPTION).color(p.ink_muted);
-    let text = column![
-        styled(machine.name(), ts::BODY_STRONG).wrapping(Wrapping::None),
-        row![widgets::mark(mark), status].spacing(TIGHT).align_y(Alignment::Center),
-    ]
-    .width(Length::Fill)
-    .clip(true);
-    container(row![icon(Icon::Machine, size::ICON_SIZE, lead), text].spacing(sp::S4).align_y(Alignment::Center))
-        .padding([sp::S3, sp::S4])
-        .center_y(size::ROW_HEIGHT_TALL)
-        .into()
+    let terminal = v.model.desk.terminal(machine.id());
+    let lead = if machine.connected { p.ink } else { p.ink_muted };
+    let text = column![styled(machine.name(), ts::BODY_STRONG).wrapping(Wrapping::None), status_line(v, machine, &terminal)]
+        .width(Length::Fill)
+        .clip(true);
+    let press = Message::PressIn(Press::Button(machine.id().to_owned()));
+    let on_button = focus == Some(true);
+    let action = match terminal {
+        Terminal::Opening(_) => widgets::push("Cancel", Kind::Secondary, on_button, press),
+        _ => {
+            let does = v.model.desk.has_button(machine).then_some(press);
+            widgets::push_icon(Icon::Terminal, "Terminal", Kind::Secondary, on_button, does)
+        }
+    };
+    let content = row![icon(Icon::Machine, size::ICON_SIZE, lead), text, action].spacing(sp::S4).align_y(Alignment::Center);
+    let choose = machine.connected.then(|| Message::PressIn(Press::Row(machine.id().to_owned())));
+    let row = widgets::list_row(content, size::ROW_HEIGHT_TALL, corners, focus == Some(false), choose);
+    if v.model.picked().is_some_and(|picked| picked.id() == machine.id()) {
+        let fill = move |_: &iced::Theme| container::Style {
+            background: Some(p.surface_selected.into()),
+            border: Border { radius: corners, ..Border::default() },
+            ..container::Style::default()
+        };
+        return container(row).style(fill).into();
+    }
+    row
+}
+
+/// What is going on with a machine, under its name.
+fn status_line<'a>(v: &View<'a>, machine: &'a Machine, terminal: &Terminal<'a>) -> Element<'a, Message> {
+    let system = system(&machine.platform);
+    let after = |words: &str| system.map_or(words.to_owned(), |system| format!("{words} · {system}"));
+    let line = match terminal {
+        Terminal::Opening(_) => row![widgets::mark(Mark::Connecting), muted(format!("{} · Terminal", after("Connecting…")))],
+        Terminal::Failed(why) => {
+            let what = styled("Can't open a terminal", ts::CAPTION).color(PALETTE.status_error);
+            row![icon(Icon::Alert, widgets::SMALL_ICON, PALETTE.status_error), what, muted(format!("· {}", after(why)))]
+        }
+        Terminal::Running(_) | Terminal::None => {
+            let mark = widgets::mark(if machine.connected { Mark::Online } else { Mark::Offline });
+            let words = status_words(machine, v.clock, v.now);
+            match terminal {
+                Terminal::Running(slot) => {
+                    row![mark, muted(format!("{words} · Running on")), kbd(session::key(*slot), false), muted("Terminal")]
+                }
+                _ => row![mark, muted(words)],
+            }
+        }
+    };
+    line.spacing(TIGHT).align_y(Alignment::Center).into()
 }
 
 /// "Online · macOS", "Offline · Windows · last seen 3 days ago".
@@ -175,8 +346,88 @@ fn status_words(machine: &Machine, clock: &Clock, now: Timestamp) -> String {
             Some(at) => format!("last seen {}", clock.last_seen(at, now)),
             None => "never seen".to_owned(),
         });
+    } else if let Err(why) = machine.terminal() {
+        words.push(format!("no terminals: {why}"));
     }
     words.join(" · ")
+}
+
+/// Opens a session on a machine (SessionPicker). It asks for the account too, which the
+/// design has no place for yet.
+fn picker<'a>(v: &View<'a>, machine: &'a Machine, account: &'a str, problem: Option<&'a str>) -> Element<'a, Message> {
+    let p = PALETTE;
+    let name = machine.name();
+    let terminal = v.model.desk.terminal(machine.id());
+    let controls = v.model.controls();
+    let focused = |control| v.model.focus == Some(control);
+    let press = |label, kind, control| widgets::push(label, kind, focused(control), Message::Press(control));
+
+    let mark = widgets::mark(if machine.connected { Mark::Online } else { Mark::Offline });
+    let status = row![mark, muted(status_words(machine, v.clock, v.now))].spacing(TIGHT).align_y(Alignment::Center);
+    let mut panel = column![column![styled(format!("Open a session on {name}"), ts::TITLE), status]].spacing(sp::S4);
+
+    if let Some(refusal) = v.model.refusal().filter(|_| !matches!(terminal, Terminal::Running(_))) {
+        panel = panel.push(styled(refusal, ts::BODY));
+        panel = panel.push(container(press("Cancel", Kind::Secondary, Control::Cancel)).align_right(Length::Fill));
+    } else {
+        let what: Element<'a, Message> = match terminal {
+            Terminal::Running(slot) => row![muted("Running on"), kbd(session::key(slot), false), muted("· Enter switches to it.")]
+                .spacing(sp::S1)
+                .align_y(Alignment::Center)
+                .into(),
+            _ => muted(format!("A command line on {name}.")),
+        };
+        let choice = row![
+            kbd("1", false),
+            icon(Icon::Terminal, size::ICON_SIZE, p.ink),
+            column![styled("Terminal", ts::BODY_STRONG), what].width(Length::Fill),
+            icon(Icon::Check, size::ICON_SIZE, p.accent),
+        ];
+        let choice = button(container(choice.spacing(sp::S3).align_y(Alignment::Center)).center_y(Length::Fill))
+            .width(Length::Fill)
+            .height(CHOICE_HEIGHT)
+            .padding([0.0, pad(sp::S3)])
+            .style(move |_, _| button::Style {
+                background: Some(p.surface_selected.into()),
+                text_color: p.ink,
+                border: Border { color: p.accent, width: size::BORDER_WIDTH, radius: radius::MD.into() },
+                ..button::Style::default()
+            })
+            .on_press(Message::Press(Control::Choice));
+        panel = panel.push(widgets::focus_ring(choice, radius::MD, focused(Control::Choice)));
+        if controls.contains(&Control::Field) {
+            let field = Field {
+                id: v.model.field().expect("it is one of the controls"),
+                label: format!("Account on {name}").into(),
+                value: account,
+                help: Some("The name you sign in to it with. Its password is asked for there."),
+                error: problem,
+                focused: focused(Control::Field),
+                locked: false,
+                secret: None,
+            };
+            panel = panel.push(widgets::field(field, Message::Typed, Message::Press(Control::Open)));
+        }
+        let open = press("Open", Kind::Primary, Control::Open);
+        panel = panel.push(row![widgets::hint("Esc", "Close"), space().width(Length::Fill), open].align_y(Alignment::Center));
+    }
+    container(panel).width(PICKER_WIDTH).padding(sp::S6).style(floating(p.surface_raised, None, radius::XL, shadow::RAISED)).into()
+}
+
+/// Asks before a session is ended.
+fn end<'a>(v: &View<'a>, session: &Tile) -> Element<'a, Message> {
+    let name = &session.open.name;
+    let body = if session.state == State::Connected {
+        vec![format!("The terminal closes, and what runs in it on {name} stops."), format!("Nothing else on {name} changes.")]
+    } else {
+        vec![
+            format!("Sunday can't reach {name} now, so this only closes the session here."),
+            format!("What runs in the terminal on {name} goes on. Opening a terminal there later brings it back."),
+        ]
+    };
+    let press = |label, control| widgets::push(label, Kind::Secondary, v.model.focus == Some(control), Message::Press(control));
+    let main = widgets::push("End session", Kind::Primary, v.model.focus == Some(Control::EndSession), Message::Press(Control::EndSession));
+    widgets::dialog(format!("End the Terminal session on {name}?"), body, vec![press("Cancel", Control::Cancel), main])
 }
 
 /// The system in words. Agents send "darwin" on a Mac, the full product name on Windows
@@ -199,9 +450,12 @@ mod tests {
         let clock = Clock::utc();
         let now: Timestamp = "2026-12-12T15:00:00Z".parse().unwrap();
         for (json, words) in [
-            (r#"{"clientId":"a","connected":true,"platform":"darwin","lastPong":0}"#, "Online · macOS"),
-            (r#"{"clientId":"a","connected":true,"platform":"Microsoft Windows 11 Pro","lastPong":0}"#, "Online · Windows"),
-            (r#"{"clientId":"a","connected":true,"lastPong":0}"#, "Online"),
+            (r#"{"clientId":"a","connected":true,"platform":"darwin","lastPong":0,"capabilities":{"login":{"state":"enabled"}}}"#, "Online · macOS"),
+            (
+                r#"{"clientId":"a","connected":true,"platform":"Microsoft Windows 11 Pro","lastPong":0,"capabilities":{"login":{"state":"unavailable","detail":"not on Windows"}}}"#,
+                "Online · Windows · no terminals: not on Windows",
+            ),
+            (r#"{"clientId":"a","connected":true,"lastPong":0}"#, "Online · no terminals: its agent doesn't offer them yet"),
             (r#"{"clientId":"a","connected":false,"platform":"ubuntu","lastPong":1797084120000}"#, "Offline · ubuntu · last seen 14:02"),
             (r#"{"clientId":"a","connected":false,"lastPong":0}"#, "Offline · never seen"),
         ] {

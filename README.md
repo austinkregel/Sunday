@@ -69,8 +69,14 @@ The disk image is `output/images/sunday.img`. After changing only the address, r
    rest of the stick's free space.
 
 On boot, tty1 shows Sunday's sign-in screen (`sunday-ui`, decisions D23). The Phase 0
-image is a development image: press Ctrl+Alt+F2 for the console and log in as `root`
+image is a development image: press Ctrl+Alt+F12 for the console and log in as `root`
 with no password (see decisions D16). Ctrl+Alt+F1 goes back to Sunday.
+
+**A terminal** on one of your machines opens from Home, with the account to use there; the
+machine then asks for its password. Each has a key of its own, Ctrl+Alt+F2 to F11
+(decisions D28). Your server and the machine's agent must offer login terminals. Copy
+with Ctrl+Shift+C, paste with Ctrl+Shift+V, and scroll back with the wheel or
+Shift+Page Up. Shift and the mouse select text where a program uses the mouse itself.
 
 **Signing in** takes your email, asked once, and a touch on a security key, once a day
 (decisions D24). Before the first time, in [aut.hair](https://github.com/austinkregel/aut.hair)

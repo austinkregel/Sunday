@@ -1,0 +1,17 @@
+[Unit]
+Description=Sunday session on console %i (starts when Home connects)
+
+[Socket]
+ListenStream=/run/sunday-sessions/%i
+# Home runs as this user; nobody else may start a session or talk to one.
+SocketUser=sunday-ui
+SocketGroup=sunday-ui
+SocketMode=0600
+DirectoryMode=0755
+Accept=no
+# A session that ends without accepting would otherwise be started again for the same
+# connection, for ever. Closing it lets Home see that the session is gone.
+FlushPending=yes
+# The default (20 starts in 2s) puts the socket in a failed state until restarted; Home may
+# start sessions as often as the person asks.
+TriggerLimitIntervalSec=0

@@ -1,3 +1,6 @@
 # Start sunday-ui at boot. Buildroot runs `systemctl preset-all`; a unit no rule
 # names is enabled anyway, but this keeps the intent from depending on that.
 enable sunday-ui.service
+# The sockets for terminal sessions, F2 to F11. A preset can't name instances of the
+# template (preset-all skips it), so this target wants each.
+enable sunday-sessions.target

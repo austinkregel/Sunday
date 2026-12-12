@@ -1,7 +1,8 @@
-//! What Sunday remembers about the person between starts: their email, and the
-//! server's session cookie until it expires. One file in the service's state
+//! What Sunday remembers about the person between starts: their email, the server's
+//! session cookie until it expires, and the account they use on each of their machines. One file in the service's state
 //! directory, readable only by sunday-ui.
 
+use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::OpenOptionsExt;
@@ -19,6 +20,9 @@ pub const DAMAGED: i32 = 65;
 struct Saved {
     email: Option<String>,
     session: Option<Session>,
+    /// The account by machine, as the server knows the machine.
+    #[serde(default)]
+    logins: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -65,6 +69,15 @@ impl Account {
         self.save();
     }
 
+    pub fn logins(&self) -> &BTreeMap<String, String> {
+        &self.saved.logins
+    }
+
+    pub fn set_login(&mut self, machine: String, account: String) {
+        self.saved.logins.insert(machine, account);
+        self.save();
+    }
+
     /// Replaces the file in one step, so a power cut leaves the old or the new one.
     fn save(&self) {
         let path = self.dir.join(FILE);
@@ -101,7 +114,18 @@ mod tests {
         assert_eq!(Account::load(&dir, "https://b.example").unwrap().session(), None);
 
         again.set_session(None);
+        again.set_login("a1".into(), "ada".into());
+        assert_eq!(Account::load(&dir, "https://a.example").unwrap().logins()["a1"], "ada");
         assert_eq!(Account::load(&dir, "https://a.example").unwrap().session(), None);
+    }
+
+    /// Before there were terminals.
+    #[test]
+    fn reads_an_older_file() {
+        let dir = crate::testing::temporary_directory("older");
+        fs::write(dir.join(FILE), r#"{"email":"person@example.com","session":null}"#).unwrap();
+        let account = Account::load(&dir, "https://a.example").unwrap();
+        assert_eq!((account.email(), account.logins().len()), (Some("person@example.com"), 0));
     }
 
     #[test]

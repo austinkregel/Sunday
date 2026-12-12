@@ -1,6 +1,7 @@
 //! The thread that signs in and keeps the machine list current, so the screen never
 //! waits for the network or for a key. It reports with `Event`s and takes `Command`s.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,6 +19,8 @@ use crate::signin::{self, SignInError, Step};
 
 /// How long a fetched machine list stands before the next one.
 const REFRESH: Duration = Duration::from_secs(5);
+/// The longest wait between tries that fail, in seconds.
+const LONGEST_WAIT: u64 = 30;
 
 /// Where the worker runs: the server it talks to and where the account is kept.
 #[derive(Debug, Clone)]
@@ -41,11 +44,15 @@ pub enum Command {
     ChangeEmail,
     /// Try again now, instead of when the wait is over.
     Retry,
+    /// Remember the account used on this machine.
+    Login { machine: String, account: String },
 }
 
 #[derive(Debug, Clone)]
 pub enum Event {
     Ready(Handle),
+    /// The accounts used before, by machine.
+    Logins(BTreeMap<String, String>),
     /// Sunday needs the person's email; `problem` says why the last one was refused.
     AskEmail { current: String, problem: Option<String> },
     /// Signing in as this email.
@@ -114,21 +121,27 @@ impl Drop for AbortOnPanic {
     }
 }
 
-/// The waits between failed tries: 2, 4, 8, 16, then 30 seconds.
-struct Backoff(u64);
+/// The waits between failed tries: 2, 4, 8 seconds and so on, up to the longest.
+pub struct Backoff {
+    next: u64,
+    longest: u64,
+}
 
 impl Backoff {
     const FIRST: u64 = 2;
-    const LONGEST: u64 = 30;
 
-    fn next(&mut self) -> Duration {
-        let wait = self.0;
-        self.0 = (wait * 2).min(Self::LONGEST);
+    pub fn up_to(longest: u64) -> Backoff {
+        Backoff { next: Self::FIRST, longest }
+    }
+
+    pub fn next(&mut self) -> Duration {
+        let wait = self.next;
+        self.next = (wait * 2).min(self.longest);
         Duration::from_secs(wait)
     }
 
-    fn reset(&mut self) {
-        self.0 = Self::FIRST;
+    pub fn reset(&mut self) {
+        self.next = Self::FIRST;
     }
 }
 
@@ -156,10 +169,11 @@ impl<K: SecurityKey> Worker<K> {
             events,
             commands,
             interrupt: interrupt.clone(),
-            backoff: Backoff(Backoff::FIRST),
+            backoff: Backoff::up_to(LONGEST_WAIT),
             asking: None,
         };
         worker.tell(Event::Ready(Handle { commands: sender, interrupt }));
+        worker.tell(Event::Logins(worker.account.logins().clone()));
         worker
     }
 
@@ -202,6 +216,7 @@ impl<K: SecurityKey> Worker<K> {
             }
             Command::ChangeEmail => self.asking = Some(None),
             Command::Retry => {}
+            Command::Login { machine, account } => self.account.set_login(machine, account),
         }
     }
 
@@ -279,7 +294,7 @@ mod tests {
 
     #[test]
     fn retries_slow_down() {
-        let mut backoff = Backoff(Backoff::FIRST);
+        let mut backoff = Backoff::up_to(LONGEST_WAIT);
         let waits: Vec<u64> = (0..6).map(|_| backoff.next().as_secs()).collect();
         assert_eq!(waits, [2, 4, 8, 16, 30, 30]);
         backoff.reset();

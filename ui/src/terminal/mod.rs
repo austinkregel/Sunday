@@ -1,0 +1,185 @@
+//! `sunday-ui terminal`: the window of a session, and what the session is from then on.
+//! `sunday-ui connect` has opened the terminal and given its place to Cage, with this inside
+//! (session/connect.rs).
+
+mod boxes;
+mod emulator;
+mod glyphs;
+mod keys;
+mod screen;
+
+use std::cell::Cell;
+use std::os::fd::RawFd;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use alacritty_terminal::term::ClipboardType;
+use iced::futures::channel::mpsc::{UnboundedReceiver, unbounded};
+use iced::widget::{column, container, row, stack};
+use iced::{Alignment, Element, Length, Task, clipboard};
+
+use crate::icons::{Icon, icon};
+use crate::session::connect::{HOME_VAR, REPORT_VAR};
+use crate::session::control::{self, Control};
+use crate::session::link::{Mailbox, Sender, mailbox};
+use crate::session::remote::{Access, Follower, Wish};
+use crate::session::{Order, Report, State};
+use crate::style::tokens::{radius, shadow, size, space as sp, text_style as ts};
+use crate::style::{self, PALETTE, floating, kbd, pad, styled};
+use crate::widgets::{self, Mark};
+use crate::worker::AbortOnPanic;
+use emulator::{Happening, Shared, Size};
+use screen::Screen;
+
+/// How long the screen lights up for the bell.
+const FLASH: Duration = Duration::from_millis(120);
+/// Between notices and the edge of the screen.
+const NOTICE_TOP: f32 = sp::S4;
+
+#[derive(Debug, Clone)]
+enum Message {
+    Happened(Happening),
+    Type(String),
+    Size(Size),
+    FlashOver,
+}
+
+struct Session {
+    terminal: Shared,
+    wishes: Sender<Wish>,
+    name: String,
+    state: State,
+    flash: bool,
+    scale: f32,
+}
+
+pub fn run(access: Access) -> iced::Result {
+    let report: Report = serde_json::from_str(&crate::required(REPORT_VAR)).unwrap_or_else(|e| panic!("{REPORT_VAR}: {e}"));
+    // Both come from the program before this one, as they are.
+    let listener = control::socket();
+    let home = std::env::var(HOME_VAR).ok().map(|fd| {
+        let fd: RawFd = fd.parse().unwrap_or_else(|e| panic!("{HOME_VAR}={fd:?}: {e}"));
+        control::take(fd).into()
+    });
+
+    let (happenings, happened) = unbounded();
+    let terminal = Shared::new(happenings);
+    let (wishes, mailbox) = mailbox();
+    let scale = crate::scale();
+    let session = Session {
+        terminal: terminal.clone(),
+        wishes: wishes.clone(),
+        name: report.open.name.clone(),
+        state: report.state.clone(),
+        flash: false,
+        scale,
+    };
+    let watched = terminal.clone();
+    let control = Control::start(
+        listener,
+        home,
+        report,
+        move |order| wishes.send(Wish::Order(order)),
+        move |state| watched.tell(Happening::State(state.clone())),
+    );
+    thread::Builder::new()
+        .name("session".into())
+        .spawn(move || {
+            let _guard = AbortOnPanic;
+            follow(&access, &control, &mailbox, &terminal);
+            terminal.tell(Happening::Over);
+        })
+        .expect("cannot start the session's thread");
+
+    let start = Cell::new(Some((session, happened)));
+    iced::application(move || begin(&start), update, view)
+        .title(|session: &Session| session.name.clone())
+        .theme(|_: &Session| style::theme())
+        .scale_factor(move |_| scale)
+        .settings(style::settings())
+        .window(style::window())
+        .run()
+}
+
+fn begin(start: &Cell<Option<(Session, UnboundedReceiver<Happening>)>>) -> (Session, Task<Message>) {
+    let (session, happened) = start.take().expect("a program begins once");
+    (session, Task::run(happened, Message::Happened))
+}
+
+/// Stays with the terminal to its end, and then until the person has seen that.
+fn follow(access: &Access, control: &Control, mailbox: &Mailbox<Wish>, terminal: &Shared) {
+    let open = control.now().open;
+    let id = open.resume.clone().expect("the terminal was opened before this");
+    let state = Follower::new(access, control, mailbox, terminal.clone(), &open, id).run();
+    let ended = matches!(state, State::Ended { .. });
+    control.state(state);
+    if ended {
+        while !matches!(mailbox.wait(Instant::now() + Duration::from_secs(3600)), Some(Wish::Order(_))) {}
+        control.state(State::Finished);
+    }
+}
+
+fn update(session: &mut Session, message: Message) -> Task<Message> {
+    match message {
+        Message::Happened(Happening::Changed) => session.terminal.noticed(),
+        Message::Happened(Happening::Bell) if !session.flash => {
+            session.flash = true;
+            return Task::future(async {
+                async_io::Timer::after(FLASH).await;
+                Message::FlashOver
+            });
+        }
+        Message::Happened(Happening::Bell) => {}
+        Message::Happened(Happening::Copied(ClipboardType::Clipboard, text)) => return clipboard::write(text),
+        Message::Happened(Happening::Copied(ClipboardType::Selection, text)) => return clipboard::write_primary(text),
+        Message::Happened(Happening::State(state)) => session.state = state,
+        Message::Happened(Happening::Over) => return iced::exit(),
+        Message::FlashOver => session.flash = false,
+        // The terminal is over, and the notice says what Enter does.
+        Message::Type(text) if matches!(session.state, State::Ended { .. }) => {
+            if text == "\r" {
+                session.wishes.send(Wish::Order(Order::Close));
+            }
+        }
+        Message::Type(text) => session.wishes.send(Wish::Type(text)),
+        Message::Size(Size { cols, rows }) => session.wishes.send(Wish::Size { cols, rows }),
+    }
+    Task::none()
+}
+
+fn view(session: &Session) -> Element<'_, Message> {
+    let screen = Screen { terminal: &session.terminal, scale: session.scale, flash: session.flash, on_type: Message::Type, on_size: Message::Size };
+    stack![screen].extend(notice(session)).into()
+}
+
+/// What a person needs to know over the terminal, in the form of BatteryNotice.
+fn notice(session: &Session) -> Option<Element<'_, Message>> {
+    let p = PALETTE;
+    let name = &session.name;
+    let muted = |words| styled(words, ts::BODY).color(p.ink_muted);
+    let connecting = || container(widgets::mark(Mark::Connecting)).center(size::ICON_SIZE).into();
+    let alert = |color| icon(Icon::Alert, size::ICON_SIZE, color).into();
+    let (mark, strong, more): (Element<'_, Message>, _, Element<'_, Message>) = match &session.state {
+        State::Connecting | State::Connected | State::Finished | State::Failed { .. } => return None,
+        State::Reconnecting { why, .. } => {
+            log::debug!("{why}");
+            let more = column![muted("What runs there goes on. Nothing you type now is sent.")];
+            (connecting(), format!("Reconnecting to {name}…"), more.into())
+        }
+        State::SignedOut { .. } => {
+            let way = row![muted("Press"), kbd("Ctrl", false), muted("+"), kbd("Alt", false), muted("+"), kbd("F1", false), muted("for Home.")];
+            let more = column![way.spacing(sp::S1).align_y(Alignment::Center), muted("What runs there goes on.")];
+            (alert(p.ink), "Sign in again to go on.".to_owned(), more.into())
+        }
+        State::Ended { why } => {
+            let way = row![muted("Press"), kbd("Enter", false), muted("to go back to Home.")];
+            (alert(p.status_error), format!("Ended: {why}"), way.spacing(sp::S1).align_y(Alignment::Center).into())
+        }
+    };
+    let words = column![styled(strong, ts::BODY_STRONG), more];
+    let notice = container(row![container(mark).center_y(ts::BODY.line_height), words].spacing(sp::S3))
+        .padding([pad(sp::S3), pad(sp::S4)])
+        .max_width(size::TOAST_MAX)
+        .style(floating(p.surface_raised, Some(p.line_strong), radius::LG, shadow::OVERLAY));
+    Some(container(notice).padding(iced::Padding { top: NOTICE_TOP, ..iced::Padding::ZERO }).center_x(Length::Fill).into())
+}

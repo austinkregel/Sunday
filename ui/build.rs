@@ -24,6 +24,7 @@ fn main() {
     lengths(&tokens, "spacing", "space", &mut out);
     lengths(&tokens, "radius", "radius", &mut out);
     lengths(&tokens, "size", "size", &mut out);
+    shadows(&tokens, &mut out);
     type_styles(&tokens, &mut out);
 
     let dest = PathBuf::from(env::var("OUT_DIR").unwrap()).join("tokens.rs");
@@ -130,6 +131,37 @@ fn lengths(tokens: &Value, section: &str, module: &str, out: &mut String) {
         let constant = constant.strip_prefix(&format!("{}_", module.to_uppercase())).unwrap_or(&constant).to_owned();
         let constant = if constant.starts_with(|c: char| c.is_ascii_digit()) { format!("S{constant}") } else { constant };
         writeln!(out, "    pub const {constant}: f32 = {:?};", px(value, name)).unwrap();
+    }
+    writeln!(out, "}}").unwrap();
+}
+
+/// A module of `iced::Shadow` constants, for the dark theme: the light one has shadows of
+/// two layers, which iced can't draw.
+fn shadows(tokens: &Value, out: &mut String) {
+    let list = as_array(get(get(tokens, "shadow", "root"), "tokens", "shadow"), "shadow");
+    writeln!(out, "\npub mod shadow {{\n    use iced::{{Color, Shadow, Vector}};").unwrap();
+    for t in list {
+        let name = as_str(get(t, "name", "shadow"), "shadow");
+        let value = as_str(get(get(t, "value", name), "dark", name), name);
+        // "0 12px 32px rgba(0,0,0,0.55)"
+        let unreadable = || -> ! { fail(&format!("{name}: \"{value}\" is not a shadow of one layer")) };
+        let Some((lengths, color)) = value.split_once(" rgba(") else { unreadable() };
+        let [x, y, blur] = lengths.split(' ').collect::<Vec<_>>()[..] else { unreadable() };
+        let length = |v: &str| if v == "0" { 0.0 } else { px(v, name) };
+        let Some(color) = color.strip_suffix(')') else { unreadable() };
+        let [r, g, b, a] = color.split(',').map(|n| n.trim().parse::<f32>().unwrap_or_else(|_| unreadable())).collect::<Vec<_>>()[..] else {
+            unreadable()
+        };
+        let constant = ident(name).to_uppercase();
+        let constant = constant.strip_prefix("SHADOW_").unwrap_or(&constant);
+        writeln!(
+            out,
+            "    pub const {constant}: Shadow = Shadow {{ color: Color::from_rgba8({r}, {g}, {b}, {a:?}), offset: Vector::new({:?}, {:?}), blur_radius: {:?} }};",
+            length(x),
+            length(y),
+            length(blur),
+        )
+        .unwrap();
     }
     writeln!(out, "}}").unwrap();
 }

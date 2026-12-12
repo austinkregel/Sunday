@@ -9,30 +9,51 @@ machines there. Its screens, with their place in the design:
 | Screen | Code | Design |
 |---|---|---|
 | Sign in: the email, then the key | `src/panel.rs` | SignIn, `SignInServer.dc.html` |
-| Home: sessions and machines | `src/home.rs` | `Home.dc.html`, `HomeEmpty.dc.html` |
+| Home: sessions and machines, and opening or ending a session | `src/home.rs` | `Home.dc.html`, `HomeEmpty.dc.html`, `Sessions.dc.html`, `SessionPicker.dc.html`, Dialog |
+| A terminal on a machine | `src/terminal/` | the `term-*` colours and `mono-body` |
 | Wi-Fi: the networks, then a password | `src/networks.rs` | `Main.dc.html`, `WiFiJoin.dc.html` |
 | The top bar on all of them | `src/topbar.rs` | TopBar |
 
 The Wi-Fi list opens by itself before sign-in when there is no network. Later, the
 network item in the top bar opens it (decisions D26).
 
-Left out until something backs them: Settings, and a machine's Terminal, Desktop and
-Game buttons.
+Left out until something backs them: Settings, and a machine's Desktop and Game buttons.
 
 Controls are in `src/widgets.rs` and take every size and colour from the design's
 tokens. Use them for new screens, so that all of them look and behave alike.
 
 ## How it fits together
 
-Two threads do everything that waits. They send events to `src/model.rs`, which decides
+Three threads do everything that waits. They send events to `src/model.rs`, which decides
 what the screen shows. The screens only draw the model.
 
 | Thread | What it does |
 |---|---|
 | `src/worker.rs` | Signs in: the server (`src/signin.rs`, `src/server.rs`) and the key (`src/key.rs`) |
 | `src/wifi.rs` | Talks to iwd over the system D-Bus: scans, joins, and answers iwd when it asks for a password |
+| `src/sessions.rs` | Starts sessions and hears from them |
 
-`src/join.rs` is the part of the model behind the Wi-Fi screens.
+`src/join.rs` is the part of the model behind the Wi-Fi screens, and `src/desk.rs` the part
+behind sessions and the list of machines.
+
+### Sessions
+
+A session is a program apart from Home, on a virtual console of its own (decisions D28).
+The package's `sunday-session@` units start it, through a socket that Home connects to.
+
+| Command | What it is |
+|---|---|
+| `sunday-ui` | Home, and the screens before it |
+| `sunday-ui connect <console>` | a session until its terminal is open; Home has the screen (`src/session/connect.rs`) |
+| `sunday-ui terminal` | its window, in a Cage that has taken that process over (`src/terminal/`) |
+
+| In `src/session/` | |
+|---|---|
+| `mod.rs` | what Home and a session say to each other |
+| `control.rs` | the session's end of that |
+| `link.rs` | the connection to the server, a WebSocket |
+| `remote.rs` | the terminal on the machine: following its output, and coming back to it after every interruption |
+| `trials.rs` | tests of the last two, against a stand-in server |
 
 iwd answers only root and members of the groups `wheel` and `netdev`, so the package
 puts the user `sunday-ui` in `netdev`.
@@ -58,6 +79,7 @@ Build with exactly one renderer. The build fails with neither or both.
 | `SUNDAY_SERVER_URL` | yes | The compute-agent-server to sign in to: `https://` and a host, nothing after it. `http://` works for `localhost` only. |
 | `STATE_DIRECTORY` | yes | Where the email and the session are kept. systemd sets it on the device. |
 | `SUNDAY_UI_SCALE` | yes | Logical-to-physical scale. `1.5` on the Framework 13's 2256×1504 panel gives the design's 1504×1003 artboards. |
+| `SUNDAY_RUN` | yes | The directory with the sessions' sockets, `sunday-sessions/<console>`, and a directory `sunday-session-<console>` for each that runs. `/run` on the device. |
 | `RUST_LOG` | no | Log filter for env_logger, for example `info`. |
 | `TZ` | no | Overrides `/etc/localtime` for the clock. The program stops if neither gives a time zone. |
 
@@ -76,13 +98,16 @@ on 127.0.0.1:5900. It prints the `WAYLAND_DISPLAY` to use:
 
 ```bash
 tools/dev-display              # leave running; Ctrl+C stops it
-cd ui && mkdir -p target/state
+cd ui && mkdir -p target/state target/run
 WAYLAND_DISPLAY=wayland-1 SUNDAY_UI_SCALE=1.5 RUST_LOG=info STATE_DIRECTORY=$PWD/target/state \
-    SUNDAY_SERVER_URL=https://machines.example.com cargo run --features software
+    SUNDAY_RUN=$PWD/target/run SUNDAY_SERVER_URL=https://machines.example.com cargo run --features software
 ```
 
 The program ends with status 65 if the saved sign-in (`account.json`) is damaged. On the
 device, the screen then offers to delete it (decisions D27).
+
+With an empty `SUNDAY_RUN`, opening a session says that it can't be started: that takes the
+sockets and a logind that may switch consoles.
 
 Screenshot with `WAYLAND_DISPLAY=wayland-1 grim shot.png`.
 
@@ -116,7 +141,7 @@ They need `dbus-daemon`: each Wi-Fi test starts one of its own, with the stand-i
 `build.rs` turns `design/tokens.json` into Rust constants (colours for both themes,
 spacing, radii, sizes and type styles), and the build fails on any value it cannot read.
 
-`fonts/` holds Atkinson Hyperlegible Next and Mono under the SIL Open Font License
-(see `fonts/SOURCE`). They are compiled into the binary. If text asks for a family
+`fonts/` holds Atkinson Hyperlegible Next and Mono under the SIL Open Font License, and
+DejaVu Sans Mono for the terminal (see `fonts/SOURCE`). They are compiled into the binary. If text asks for a family
 and weight that isn't embedded, or for letter spacing, the program stops; the text
 renderer would otherwise quietly substitute the nearest face or ignore the spacing.

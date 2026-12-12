@@ -109,8 +109,14 @@ export SYSTEMD_PAGER=cat SYSTEMD_COLORS=0
 	files '/sys/class/graphics/fb*/name' '/sys/class/graphics/fb*/virtual_size' '/sys/class/graphics/fb*/modes'
 	files '/sys/class/vtconsole/vtcon*/name' '/sys/class/vtconsole/vtcon*/bind'
 	run fgconsole
-	run stty -F /dev/tty2 size
-	run showconsolefont -i -C /dev/tty2
+	run stty -F /dev/tty12 size
+	run showconsolefont -i -C /dev/tty12
+
+	# Sessions are on tty2 to tty11 (D28); the console login is on tty12.
+	session_tags=()
+	for slot in 2 3 4 5 6 7 8 9 10 11; do
+		session_tags+=(-t "sunday-session-$slot")
+	done
 
 	# sunday-ui: Cage on tty1 with a logind session (D23). What both print is
 	# under the name sunday-ui (-t), not the unit (D27). It has iced's adapter
@@ -124,11 +130,15 @@ export SYSTEMD_PAGER=cat SYSTEMD_COLORS=0
 	run loginctl show-seat seat0 --no-pager
 	run loginctl show-user sunday-ui --no-pager
 	run systemctl status --no-pager --full sunday-ui.service sunday-ui-stopped.service \
-		systemd-logind.service getty@tty2.service
+		systemd-logind.service getty@tty12.service
+	run systemctl status --no-pager --full sunday-sessions.target \
+		'sunday-session@*.socket' 'sunday-session@*.service'
 	run journalctl -b -t sunday-ui --no-pager
 	run journalctl -b -1 -t sunday-ui --no-pager
-	run journalctl -b -u sunday-ui -u sunday-ui-stopped -u systemd-logind --no-pager
-	run journalctl -b -1 -u sunday-ui -u sunday-ui-stopped -u systemd-logind --no-pager
+	run journalctl -b "${session_tags[@]}" --no-pager
+	run journalctl -b -1 "${session_tags[@]}" --no-pager
+	run journalctl -b -u sunday-ui -u sunday-ui-stopped -u 'sunday-session@*' -u systemd-logind --no-pager
+	run journalctl -b -1 -u sunday-ui -u sunday-ui-stopped -u 'sunday-session@*' -u systemd-logind --no-pager
 
 	section "audio"
 	files /proc/asound/version /proc/asound/cards /proc/asound/devices /proc/asound/pcm /proc/asound/modules

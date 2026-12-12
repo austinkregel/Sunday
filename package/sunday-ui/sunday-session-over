@@ -1,0 +1,31 @@
+#!/bin/bash -p
+# sunday-session-over: ExecStopPost of sunday-session@.service. The session on console
+# <slot> has ended. If its console is the one on the screen, show Home's (tty1) instead,
+# so that the screen is not left on a console with nothing on it. See docs/decisions.md D28.
+set -euo pipefail
+
+readonly ACTIVE=/sys/class/tty/tty0/active
+readonly CHVT=/usr/bin/chvt
+readonly HOME_CONSOLE=1
+# ui/src/session/mod.rs: SLOTS
+readonly FIRST_SLOT=2
+readonly LAST_SLOT=11
+
+log() { echo "sunday-session-over: $*" >&2; }
+
+if [ "$#" -ne 1 ] || ! [[ $1 =~ ^[0-9]+$ ]] || [ "$1" -lt "$FIRST_SLOT" ] || [ "$1" -gt "$LAST_SLOT" ]; then
+	log "usage: sunday-session-over <console $FIRST_SLOT to $LAST_SLOT>"
+	exit 2
+fi
+slot=$1
+
+if ! read -r shown <"$ACTIVE"; then
+	log "cannot read which console is shown ($ACTIVE)"
+	exit 1
+fi
+if [ "$shown" != "tty$slot" ]; then
+	log "session $slot ended; tty$slot is not shown ($shown), nothing to do"
+	exit 0
+fi
+log "session $slot ended on the screen; showing tty$HOME_CONSOLE"
+exec "$CHVT" "$HOME_CONSOLE"

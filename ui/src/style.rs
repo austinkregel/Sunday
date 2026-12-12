@@ -15,17 +15,49 @@ pub mod tokens {
 use tokens::{Palette, TextStyle, radius, size};
 
 const SANS: &str = "Atkinson Hyperlegible Next";
-const MONO: &str = "Atkinson Hyperlegible Mono";
+pub const MONO: &str = "Atkinson Hyperlegible Mono";
+/// For what a terminal shows and `MONO` has no shape for: arrows, Greek, Cyrillic and many
+/// symbols. Sunday's own words never need it.
+pub const FALLBACK: &str = "DejaVu Sans Mono";
 
 /// Every font face the program carries, with the family and weight it registers as.
 /// Text asking for any other pairing stops the program instead of being drawn in
 /// whatever face the text system picks as the nearest.
-pub const FONTS: [(&str, Weight, &[u8]); 4] = [
+pub const FONTS: [(&str, Weight, &[u8]); 5] = [
     (SANS, Weight::Normal, include_bytes!("../fonts/AtkinsonHyperlegibleNext-Regular.ttf")),
     (SANS, Weight::Semibold, include_bytes!("../fonts/AtkinsonHyperlegibleNext-SemiBold.ttf")),
     (MONO, Weight::Normal, include_bytes!("../fonts/AtkinsonHyperlegibleMono-Regular.ttf")),
     (MONO, Weight::Medium, include_bytes!("../fonts/AtkinsonHyperlegibleMono-Medium.ttf")),
+    (FALLBACK, Weight::Normal, include_bytes!("../fonts/DejaVuSansMono.ttf")),
 ];
+
+/// The regular face of a family, for asking what is in it.
+pub fn face(family: &str) -> ttf_parser::Face<'static> {
+    let (_, _, bytes) = FONTS.iter().find(|(f, w, _)| *f == family && *w == Weight::Normal).expect("an embedded family");
+    ttf_parser::Face::parse(bytes, 0).expect("the embedded fonts are whole")
+}
+
+/// What iced needs to know before there is a window.
+pub fn settings() -> iced::Settings {
+    iced::Settings {
+        fonts: FONTS.iter().map(|(_, _, bytes)| (*bytes).into()).collect(),
+        default_font: DEFAULT_FONT,
+        ..iced::Settings::default()
+    }
+}
+
+/// A window of Sunday's: the whole screen.
+pub fn window() -> iced::window::Settings {
+    iced::window::Settings {
+        fullscreen: true,
+        decorations: false,
+        platform_specific: iced::window::settings::PlatformSpecific {
+            application_id: String::from("sunday-ui"),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
 
 pub const DEFAULT_FONT: Font = Font::with_name(SANS);
 
@@ -109,4 +141,10 @@ pub fn filled(bg: Color, line: Option<Color>, r: f32) -> impl Fn(&Theme) -> cont
         },
         ..container::Style::default()
     }
+}
+
+/// A surface that floats above the screen, with one of the design's shadows.
+pub fn floating(bg: Color, line: Option<Color>, r: f32, shadow: iced::Shadow) -> impl Fn(&Theme) -> container::Style {
+    let plain = filled(bg, line, r);
+    move |theme| container::Style { shadow, ..plain(theme) }
 }

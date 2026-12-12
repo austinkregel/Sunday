@@ -60,6 +60,12 @@ pub fn is_secure(url: &Url) -> bool {
     }
 }
 
+/// How Sunday names itself to servers. aut.hair lists a person's sign-ins by the system and
+/// browser it finds in here, and knows "Linux". Nothing in it tells one device from another.
+fn user_agent() -> String {
+    format!("Sunday/{} (Linux {})", env!("CARGO_PKG_VERSION"), std::env::consts::ARCH)
+}
+
 /// An HTTPS client with its own, empty cookie jar. It hands redirects back instead of
 /// following them, so that a failure can be put down to the right host.
 pub fn agent(timeout: Duration) -> Agent {
@@ -72,7 +78,7 @@ pub fn agent(timeout: Duration) -> Agent {
         .timeout_global(Some(timeout))
         .http_status_as_error(false)
         .max_redirects(0)
-        .user_agent(concat!("sunday-ui/", env!("CARGO_PKG_VERSION")))
+        .user_agent(user_agent())
         .build()
         .into()
 }

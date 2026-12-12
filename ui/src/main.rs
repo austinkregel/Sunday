@@ -41,7 +41,7 @@ mod widgets;
 mod wifi;
 mod worker;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use iced::keyboard::{self, key::Named};
@@ -49,6 +49,7 @@ use iced::widget::operation::{self, RelativeOffset};
 use iced::widget::column;
 use iced::{Element, Event, Subscription, Task, event, mouse, time, window};
 
+use account::Account;
 use battery::{Battery, Reading};
 use clock::Clock;
 use join::{Row, Screen, Step};
@@ -244,7 +245,13 @@ fn required(name: &str) -> String {
 
 fn setup() -> worker::Setup {
     let server = Server::parse(&required(SERVER_VAR)).unwrap_or_else(|e| panic!("{SERVER_VAR}: {e}"));
-    worker::Setup { server, state_directory: required(STATE_VAR).into() }
+    let state_directory: PathBuf = required(STATE_VAR).into();
+    // Before there is a window, so that nothing is in the way of this exit status.
+    if let Err(why) = Account::load(&state_directory, &server.origin()) {
+        log::error!("{why}");
+        std::process::exit(account::DAMAGED);
+    }
+    worker::Setup { server, state_directory }
 }
 
 fn scale() -> f32 {

@@ -86,6 +86,9 @@ cannot run without someone at the keyboard (decisions D15).
 network item in the top bar (decisions D26). On the console, the same is
 `iwctl station wlan0 connect <SSID>`. networkd then picks up an address over DHCP.
 
+**If Sunday's screen stops**, it says "SUNDAY STOPPED" with the end of its log. Press Enter
+to start it again (decisions D27).
+
 **Pointer:** press the touchpad to click; tapping it does nothing (decisions D25). Every
 screen also works with Tab, the arrow keys, Enter and Esc.
 

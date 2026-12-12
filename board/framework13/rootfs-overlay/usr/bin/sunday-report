@@ -85,6 +85,8 @@ export SYSTEMD_PAGER=cat SYSTEMD_COLORS=0
 	run lsusb -t
 	run lsusb -v
 	files /proc/bus/input/devices
+	# What each pointer can do, and how it clicks (D25).
+	run timeout 10 libinput list-devices
 	run lsmod
 	run udevadm info --export-db
 
@@ -121,9 +123,10 @@ export SYSTEMD_PAGER=cat SYSTEMD_COLORS=0
 	run loginctl list-sessions --no-pager
 	run loginctl show-seat seat0 --no-pager
 	run loginctl show-user sunday-ui --no-pager
-	run systemctl status --no-pager --full sunday-ui.service systemd-logind.service getty@tty2.service
-	run journalctl -b -u sunday-ui -u systemd-logind --no-pager
-	run journalctl -b -1 -u sunday-ui -u systemd-logind --no-pager
+	run systemctl status --no-pager --full sunday-ui.service sunday-ui-stopped.service \
+		systemd-logind.service getty@tty2.service
+	run journalctl -b -u sunday-ui -u sunday-ui-stopped -u systemd-logind --no-pager
+	run journalctl -b -1 -u sunday-ui -u sunday-ui-stopped -u systemd-logind --no-pager
 
 	section "audio"
 	files /proc/asound/version /proc/asound/cards /proc/asound/devices /proc/asound/pcm /proc/asound/modules

@@ -11,6 +11,10 @@ use serde::{Deserialize, Serialize};
 
 const FILE: &str = "account.json";
 
+/// The program's exit status when the file is damaged: sysexits' EX_DATAERR. The screen
+/// that follows then offers to delete the file (package/sunday-ui/sunday-ui-stopped).
+pub const DAMAGED: i32 = 65;
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Saved {
     email: Option<String>,
@@ -31,16 +35,16 @@ pub struct Account {
 }
 
 impl Account {
-    /// Reads the saved account. A file that cannot be read stops the program: going
-    /// on would overwrite it.
-    pub fn load(dir: &Path, server: &str) -> Account {
+    /// Reads the saved account. Going on with a file that cannot be read would overwrite
+    /// it, so that stops the program. A damaged one is the caller's to report.
+    pub fn load(dir: &Path, server: &str) -> Result<Account, String> {
         let path = dir.join(FILE);
         let saved = match fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("{} is damaged: {e}", path.display())),
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("{} is damaged: {e}", path.display()))?,
             Err(e) if e.kind() == ErrorKind::NotFound => Saved::default(),
             Err(e) => panic!("cannot read {}: {e}", path.display()),
         };
-        Account { dir: dir.to_owned(), server: server.to_owned(), saved }
+        Ok(Account { dir: dir.to_owned(), server: server.to_owned(), saved })
     }
 
     pub fn email(&self) -> Option<&str> {
@@ -84,27 +88,28 @@ mod tests {
     #[test]
     fn remembers_email_and_session() {
         let dir = crate::testing::temporary_directory("account");
-        let mut account = Account::load(&dir, "https://a.example");
+        let mut account = Account::load(&dir, "https://a.example").unwrap();
         assert_eq!((account.email(), account.session()), (None, None));
         account.set_email("person@example.com".into());
         account.set_session(Some("cookie".into()));
 
-        let mut again = Account::load(&dir, "https://a.example");
+        let mut again = Account::load(&dir, "https://a.example").unwrap();
         assert_eq!((again.email(), again.session()), (Some("person@example.com"), Some("cookie")));
         assert_eq!(fs::metadata(dir.join(FILE)).unwrap().permissions().mode() & 0o777, 0o600);
 
         // A session is only ever used with the server that gave it.
-        assert_eq!(Account::load(&dir, "https://b.example").session(), None);
+        assert_eq!(Account::load(&dir, "https://b.example").unwrap().session(), None);
 
         again.set_session(None);
-        assert_eq!(Account::load(&dir, "https://a.example").session(), None);
+        assert_eq!(Account::load(&dir, "https://a.example").unwrap().session(), None);
     }
 
     #[test]
-    #[should_panic(expected = "is damaged")]
-    fn a_damaged_file_stops_the_program() {
+    fn says_when_the_file_is_damaged() {
         let dir = crate::testing::temporary_directory("damaged");
         fs::write(dir.join(FILE), "{").unwrap();
-        Account::load(&dir, "https://a.example");
+        let Err(why) = Account::load(&dir, "https://a.example") else { panic!("it was read") };
+        assert!(why.contains("account.json is damaged"), "{why}");
+        assert_eq!(fs::read(dir.join(FILE)).unwrap(), b"{", "and left alone");
     }
 }

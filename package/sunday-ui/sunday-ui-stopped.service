@@ -1,0 +1,21 @@
+[Unit]
+Description=Say that Sunday's screen stopped, and offer to start it again
+# tty1 belongs to one of the two at a time: starting sunday-ui ends this one first.
+Conflicts=sunday-ui.service getty@tty1.service
+After=sunday-ui.service getty@tty1.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/sunday/sunday-ui-stopped
+Environment=PATH=/usr/bin
+UnsetEnvironment=BASH_ENV ENV SHELLOPTS BASHOPTS
+StandardInput=tty
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVTDisallocate=yes
+StandardOutput=journal
+StandardError=journal
+# Without an answer there would be nothing on the screen to go on from.
+Restart=on-failure
+RestartSec=2

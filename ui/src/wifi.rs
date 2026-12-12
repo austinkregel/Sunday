@@ -10,7 +10,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use iced::futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender, unbounded};
 use iced::futures::future::{BoxFuture, join};
@@ -29,6 +29,7 @@ const AGENT_MANAGER: &str = "net.connman.iwd.AgentManager";
 const DEVICE: &str = "net.connman.iwd.Device";
 const STATION: &str = "net.connman.iwd.Station";
 const NETWORK: &str = "net.connman.iwd.Network";
+const KNOWN_NETWORK: &str = "net.connman.iwd.KnownNetwork";
 const BUS: &str = "org.freedesktop.DBus";
 
 /// Where iwd finds the part of this program that answers with passwords.
@@ -36,6 +37,9 @@ const AGENT_PATH: &str = "/sunday/wifi";
 
 /// While the person is choosing, networks are looked for this often.
 const LOOK_EVERY: Duration = Duration::from_secs(10);
+
+/// iwd drops a network it was told to forget a moment after it says so.
+const FORGETS_WITHIN: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
@@ -291,11 +295,13 @@ impl Watcher {
                     let result = Err(JoinError::Other("Wi-Fi went away".to_owned()));
                     return self.tell(Event::Answer { number, result });
                 };
+                let new_password = password.is_some();
                 self.question.ask(number, password);
-                let bus = self.bus.clone();
+                let (bus, question) = (self.bus.clone(), self.question.clone());
                 calls.push(
                     async move {
                         let result = match target {
+                            Target::Listed(id) if new_password => join_anew(&bus, &station, &id, &question, number).await,
                             Target::Listed(id) => call(&bus, &id, NETWORK, "Connect", &()).await,
                             Target::Hidden(name) => call(&bus, &station, STATION, "ConnectHiddenNetwork", &name).await,
                         };
@@ -305,6 +311,7 @@ impl Watcher {
                 );
             }
             Command::Cancel => {
+                self.question.withdraw();
                 if let Some(station) = &self.station
                     && let Err(e) = call(&self.bus, station, STATION, "Disconnect", &()).await
                 {
@@ -350,8 +357,7 @@ impl Watcher {
             self.registered = Some(owner);
         }
 
-        let answer = call(&self.bus, "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects", &()).await?;
-        let objects: Objects = answer.body().deserialize()?;
+        let objects = objects(&self.bus).await?;
         let station = objects.iter().filter_map(|(path, of)| Some((path, of.get(STATION)?))).min_by_key(|(path, _)| path.as_str());
         let Some((path, station)) = station else {
             self.station = None;
@@ -400,6 +406,56 @@ impl Watcher {
         });
         Ok(State::On(Station { link, networks }))
     }
+}
+
+/// Joins with a password the person just typed. iwd doesn't ask for it while it has a
+/// saved one, and after a failed WPA3 join it goes on using that, so a changed password
+/// could never be put right. It has to forget the network first.
+async fn join_anew(bus: &Connection, station: &str, id: &str, question: &Question, number: u32) -> zbus::Result<Message> {
+    let mut hidden = None;
+    if let Some((path, known)) = known(bus, id).await? {
+        if flag(&known, "Hidden")? {
+            hidden = Some(text(&known, "Name")?.to_owned());
+        }
+        call(bus, &path, KNOWN_NETWORK, "Forget", &()).await?;
+        let since = Instant::now();
+        while known_still(bus, id).await? {
+            if since.elapsed() > FORGETS_WITHIN {
+                return Err(zbus::Error::Failure("iwd didn't forget the old password".to_owned()));
+            }
+            async_io::Timer::after(Duration::from_millis(50)).await;
+        }
+        if !question.stands(number) {
+            return Err(zbus::Error::Failure("stopped".to_owned()));
+        }
+    }
+    match hidden {
+        // It left the list, and joined any other way iwd wouldn't save that it's hidden.
+        Some(name) => call(bus, station, STATION, "ConnectHiddenNetwork", &name).await,
+        None => call(bus, id, NETWORK, "Connect", &()).await,
+    }
+}
+
+async fn objects(bus: &Connection) -> zbus::Result<Objects> {
+    call(bus, "/", "org.freedesktop.DBus.ObjectManager", "GetManagedObjects", &()).await?.body().deserialize()
+}
+
+/// What iwd has saved about this network.
+async fn known(bus: &Connection, id: &str) -> zbus::Result<Option<(OwnedObjectPath, Properties)>> {
+    let mut objects = objects(bus).await?;
+    let Some(path) = known_path(&objects, id) else { return Ok(None) };
+    let path = OwnedObjectPath::try_from(path.clone())?;
+    let saved = objects.remove(&path).and_then(|mut of| of.remove(KNOWN_NETWORK));
+    let saved = saved.ok_or_else(|| zbus::Error::Failure(format!("iwd left out {path}")))?;
+    Ok(Some((path, saved)))
+}
+
+async fn known_still(bus: &Connection, id: &str) -> zbus::Result<bool> {
+    Ok(known_path(&objects(bus).await?, id).is_some())
+}
+
+fn known_path<'a>(objects: &'a Objects, id: &str) -> Option<&'a OwnedVariant> {
+    objects.iter().find(|(path, _)| path.as_str() == id)?.1.get(NETWORK)?.get("KnownNetwork")
 }
 
 type Properties = HashMap<String, OwnedVariant>;
@@ -480,6 +536,17 @@ impl Question {
         asked.number = number;
         asked.password = password;
         asked.unanswered = false;
+    }
+
+    /// The person stopped the join.
+    fn withdraw(&self) {
+        let mut asked = self.lock();
+        asked.number = 0;
+        asked.password = None;
+    }
+
+    fn stands(&self, number: u32) -> bool {
+        self.lock().number == number
     }
 
     /// The join is over: forgets its password, and says whether one was missing.
@@ -690,6 +757,22 @@ mod tests {
             assert_eq!(scene.join(hidden("Known"), None).await, Err(JoinError::AlreadyKnown));
             assert_eq!(scene.join(hidden("Attic"), None).await, Err(JoinError::NeedsPassword));
             assert_eq!(scene.join(hidden("Attic"), Some("correct horse")).await, Ok(()));
+        });
+    }
+
+    /// iwd never asks for a WPA3 password again by itself.
+    #[test]
+    fn a_new_password_replaces_the_saved_one() {
+        async_io::block_on(async {
+            let known = |name| FakeNetwork { known: true, stale: true, wpa3: true, ..FakeNetwork::new(name, "psk", -5000, "correct horse") };
+            let networks = vec![known("Home"), FakeNetwork { hidden: true, ..known("Attic") }];
+            let mut scene = Scene::new("changed", networks, true).await;
+            let station = scene.until(|_| true).await;
+            for name in ["Home", "Attic"] {
+                assert_eq!(scene.join(listed(&station, name), None).await, Err(JoinError::Failed), "{name}");
+                assert_eq!(scene.join(listed(&station, name), Some("correct horse")).await, Ok(()), "{name}");
+                scene.until(|s| s.networks.iter().any(|n| n.name == name && n.known && n.link == Link::Online)).await;
+            }
         });
     }
 

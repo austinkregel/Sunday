@@ -408,6 +408,9 @@ mod tests {
                         let Some((name, value)) = header.trim().split_once(": ") else { break };
                         headers.insert(name.to_lowercase(), value.to_owned());
                     }
+                    // aut.hair shows this name in a person's list of sign-ins.
+                    let name = format!("Sunday/{} (Linux {})", env!("CARGO_PKG_VERSION"), std::env::consts::ARCH);
+                    assert_eq!(headers["user-agent"], name);
                     let length = headers.get("content-length").map_or(0, |l| l.parse().unwrap());
                     let mut body = vec![0; length];
                     reader.read_exact(&mut body).unwrap();

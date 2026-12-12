@@ -81,6 +81,9 @@ WAYLAND_DISPLAY=wayland-1 SUNDAY_UI_SCALE=1.5 RUST_LOG=info STATE_DIRECTORY=$PWD
     SUNDAY_SERVER_URL=https://machines.example.com cargo run --features software
 ```
 
+The program ends with status 65 if the saved sign-in (`account.json`) is damaged. On the
+device, the screen then offers to delete it (decisions D27).
+
 Screenshot with `WAYLAND_DISPLAY=wayland-1 grim shot.png`.
 
 The program uses the build host's own iwd if there is one. To try the Wi-Fi screens

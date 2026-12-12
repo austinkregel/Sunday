@@ -1034,8 +1034,8 @@ the seatd daemon and over libseat's builtin backend (which would run the UI as r
   with a tty and no type gets the class `user-light`; with `XDG_SESSION_TYPE=wayland`
   it stays `user`. The unit sets that type.
 - The unit also sets `SUNDAY_UI_SCALE=1.5`, `WGPU_BACKEND=vulkan` and `RUST_LOG=info`.
-  It does **not restart**: a crash leaves the unit failed and visible in
-  `systemctl status` and `sunday-report`, and the console login on tty2 still works.
+  It does **not restart** by itself: the screen says that it stopped and offers to start
+  it again (D27). The console login on tty2 still works.
 - **logind's other defaults are switched off** (`/etc/systemd/logind.conf.d/50-sunday.conf`)
   so nothing else changes: no on-demand gettys on other VTs (`NAutoVTs=0`,
   `ReserveVT=0`), and the power, reboot, suspend and hibernate keys and the lid switch
@@ -1123,7 +1123,13 @@ replaces the pairing code and the password form that were still candidates.
 - **PROVEN (2026-12-12), with a software key** in place of the USB one, against aut.hair
   v1.9.0 and compute-agent-server v0.2.0 in containers: sign-in, the session surviving
   a restart, an unregistered key, an app that isn't trusted, and a server outage.
-- **Not shown yet:** a real key, and everything on the device itself.
+- **Shown on the device (2026-12-12, user report):** signing in through aut.hair, and the
+  list of machines.
+- **Sunday's name:** it calls itself `Sunday/<version> (Linux <architecture>)` in the
+  `User-Agent` of every request. aut.hair's list of sign-ins shows the system and the
+  browser it recognises in that name. It knows "Linux" but not "Sunday", so it shows
+  "Linux - Unknown" (PROVEN with aut.hair's own code, run locally). Showing "Sunday"
+  needs a change in aut.hair.
 
 ## D25: The built-in touchpad needs its I²C chain in the kernel (2026-12-12)
 
@@ -1140,7 +1146,14 @@ The user found no working pointer on the device. No image so far could have had 
   on (`tp_tap_default`, `src/evdev-mt-touchpad-tap.c`), and Cage 0.3.1 sets no libinput
   options. Pressing the touchpad clicks. Changing that needs a patch to Cage
   (Open questions).
-- **Not shown yet:** the touchpad working on the device.
+- **On the device (2026-12-12, user report):** the pointer moves, but nothing clicks,
+  "no matter the tap style". **The cause is not known.**
+  - PROVEN on a build host: with the image's own Cage, clicks on sunday-ui's buttons work.
+    So the fault is below Cage, or in how the touchpad was pressed.
+  - Not a click by design: a tap, a press in the bottom right corner (a right click, which
+    no button takes), and Home's machines, which can't be opened yet.
+  - To find out: `libinput debug-events` on the console shows a `POINTER_BUTTON` line for
+    every press that arrives. `sunday-report` now includes `libinput list-devices`.
 
 ## D26: Wi-Fi is chosen on Sunday's own screens, through iwd (2026-12-12)
 
@@ -1157,6 +1170,12 @@ help. Sunday now has the design's Wi-Fi screens (`ui/src/networks.rs`).
   `sunday-ui` is in `netdev`, which has no other use in the image.
 - **Cable:** a connected network cable counts as a network. The top bar then says
   "Wired network".
+- **A saved password that no longer works (PROVEN, iwd 3.12 `src/station.c`):** iwd asks
+  again for a WPA2 network. For WPA3 it keeps using the saved password and never asks, so
+  nothing on the screen could ever join that network. Sunday therefore asks for the
+  password itself when a known network was refused, and has iwd forget the network before
+  it joins with the new one. If that join fails too, the network stays forgotten, and
+  choosing it asks for the password.
 - **When the network returns** during an outage, sign-in and the machine list try again at
   once (D21).
 - **Different from the design:**
@@ -1170,14 +1189,40 @@ help. Sunday now has the design's Wi-Fi screens (`ui/src/networks.rs`).
   - Enterprise and WEP networks are listed but can't be chosen, and say why.
 - **Checked on a build host (2026-12-12)** against a stand-in iwd
   (`ui/examples/fake-iwd.rs`), with keyboard and mouse: joining, a wrong password, a hidden
-  network, a known network, a list longer than the screen, no adapter, and no iwd.
+  network, a known network, a known WPA3 network whose password changed, a list longer
+  than the screen, no adapter, and no iwd.
 - **Not shown yet:** the Caps Lock line lit by a real keyboard, and everything on the
   device with the real iwd.
 
+## D27: When sunday-ui ends, the screen says so and offers to start it again (2026-12-12)
+
+sunday-ui doesn't restart by itself (D23), so when it ended, tty1 stayed empty, with
+nothing to press. The user's requirement is that no dead end can be reached (2026-12-12).
+- **`sunday-ui-stopped.service`** starts however sunday-ui ends (`OnFailure=` and
+  `OnSuccess=`). It shows "SUNDAY STOPPED" on tty1 with the end of the log, and Enter
+  starts sunday-ui again. Like the powerwash question (D15), it is plain console text, so
+  it doesn't depend on the graphics that may have failed.
+- **Why it asks** instead of restarting: a fault that comes back at once would otherwise
+  loop, with nothing to read. Neither unit has a start limit, so asking again always works.
+- **A damaged `account.json`** would stop every start. sunday-ui ends with status 65 for
+  that (`DAMAGED`, `ui/src/account.rs`), and the screen then also offers to delete the
+  file, by typing `forget`. Nothing is deleted without that.
+- **How it knows:** Cage ends with its client's exit status, and the script asks
+  `systemctl show`. systemd has `$MONITOR_*` variables for this, but leaves them out when
+  one unit is both `OnFailure=` and `OnSuccess=` of another
+  (`service_get_triggering_service`, systemd 262).
+- **Checked on a build host (2026-12-12)** with the same script and units under a user's
+  systemd 255 and a pseudo-terminal: a crash, nine crashes in a row, Ctrl+C and Ctrl+Z, a
+  wrong answer, a clean end, a damaged file kept and forgotten, and a start from elsewhere.
+  Status 65 was checked with the image's own Cage.
+- **Not shown yet:** the same on the device, on tty1 with logind's session.
+- **What it doesn't cover:** a sunday-ui that hangs without ending. The console on tty2 is
+  the way out of that.
+
 ## Open questions
 
+- **Clicks (D25):** why does nothing click on the device?
 - **Tapping the touchpad (D25):** should a tap click? It needs a small patch to Cage.
-
 - **Rust GUI toolkit:** decided, iced (D7). Still to show: displaying `on_rgba` frames
   at 60 fps at the panel's native resolution.
 - **Hardware inventory:** see D2 and D14.

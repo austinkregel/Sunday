@@ -6,6 +6,7 @@
 //!
 //!   many         twenty more networks
 //!   known        Larkspur is known already, and joined after 3 seconds
+//!   changed      Larkspur is known already and uses WPA3, but its password has changed
 //!   no-adapter   there is no Wi-Fi adapter
 
 #[path = "../src/fake_iwd.rs"]
@@ -18,18 +19,19 @@ use fake_iwd::{FakeIwd, FakeNetwork};
 fn main() {
     let mut arguments = std::env::args().skip(1);
     let address = arguments.next().expect("the first argument is the address of the bus");
-    let (mut many, mut known, mut adapter) = (false, false, true);
+    let (mut many, mut known, mut changed, mut adapter) = (false, false, false, true);
     for option in arguments {
         match option.as_str() {
             "many" => many = true,
             "known" => known = true,
+            "changed" => changed = true,
             "no-adapter" => adapter = false,
             other => panic!("unknown option {other}"),
         }
     }
     const PASSWORD: &str = "correct horse";
     let mut networks = vec![
-        FakeNetwork { known, ..FakeNetwork::new("Larkspur", "psk", -4800, PASSWORD) },
+        FakeNetwork { known: known || changed, stale: changed, wpa3: changed, ..FakeNetwork::new("Larkspur", "psk", -4800, PASSWORD) },
         FakeNetwork::new("Bramble", "psk", -6300, PASSWORD),
         FakeNetwork::new("Larkspur Guest", "psk", -7100, PASSWORD),
         FakeNetwork::new("Fernway", "open", -8200, ""),

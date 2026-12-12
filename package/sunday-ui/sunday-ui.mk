@@ -62,6 +62,10 @@ define SUNDAY_UI_INSTALL_INIT_SYSTEMD
 		$(TARGET_DIR)/usr/lib/systemd/system/sunday-ui.service
 	$(INSTALL) -D -m 0644 $(SUNDAY_UI_PKGDIR)/50-sunday-ui.preset \
 		$(TARGET_DIR)/usr/lib/systemd/system-preset/50-sunday-ui.preset
+	$(INSTALL) -D -m 0644 $(SUNDAY_UI_PKGDIR)/sunday-ui-stopped.service \
+		$(TARGET_DIR)/usr/lib/systemd/system/sunday-ui-stopped.service
+	$(INSTALL) -D -m 0755 $(SUNDAY_UI_PKGDIR)/sunday-ui-stopped \
+		$(TARGET_DIR)/usr/lib/sunday/sunday-ui-stopped
 endef
 
 $(eval $(cargo-package))

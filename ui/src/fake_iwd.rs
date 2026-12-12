@@ -12,6 +12,7 @@ use zbus::{Connection, DBusError, OwnedObjectPath, Variant, interface};
 const SERVICE: &str = "net.connman.iwd";
 const STATION: &str = "net.connman.iwd.Station";
 const NETWORK: &str = "net.connman.iwd.Network";
+const KNOWN_NETWORK: &str = "net.connman.iwd.KnownNetwork";
 const STATION_PATH: &str = "/net/connman/iwd/0/3";
 
 #[derive(Debug, Clone)]
@@ -23,18 +24,35 @@ pub struct FakeNetwork {
     pub level: i16,
     pub password: &'static str,
     pub known: bool,
-    /// Broadcasts no name, so it isn't listed until somebody asks for it.
+    /// The password has changed since iwd saved it.
+    pub stale: bool,
+    /// Uses WPA3. When a saved password fails there, iwd doesn't ask for another
+    /// (station_connect_cb in src/station.c).
+    pub wpa3: bool,
+    /// Broadcasts no name, so it is listed only while it's known.
     pub hidden: bool,
 }
 
 impl FakeNetwork {
     pub fn new(name: &str, kind: &'static str, level: i16, password: &'static str) -> FakeNetwork {
-        FakeNetwork { name: name.to_owned(), kind, level, password, known: false, hidden: false }
+        FakeNetwork { name: name.to_owned(), kind, level, password, known: false, stale: false, wpa3: false, hidden: false }
+    }
+
+    fn id(&self) -> String {
+        let hex: String = self.name.bytes().map(|b| format!("{b:02x}")).collect();
+        format!("{hex}_{}", self.kind)
     }
 
     fn path(&self) -> OwnedObjectPath {
-        let hex: String = self.name.bytes().map(|b| format!("{b:02x}")).collect();
-        OwnedObjectPath::try_from(format!("{STATION_PATH}/{hex}_{}", self.kind)).unwrap()
+        OwnedObjectPath::try_from(format!("{STATION_PATH}/{}", self.id())).unwrap()
+    }
+
+    fn known_path(&self) -> OwnedObjectPath {
+        OwnedObjectPath::try_from(format!("/net/connman/iwd/{}", self.id())).unwrap()
+    }
+
+    fn listed(&self) -> bool {
+        self.known || !self.hidden
     }
 }
 
@@ -101,6 +119,7 @@ impl FakeIwd {
         let networks = fake.lock().networks.clone();
         for network in networks {
             server.at(network.path(), Network(fake.clone(), network.path())).await?;
+            server.at(network.known_path(), KnownNetwork(fake.clone(), network.path())).await?;
         }
         bus.request_name(SERVICE).await?;
         Ok(fake)
@@ -162,7 +181,7 @@ impl FakeIwd {
                 }
                 right = password == network.password;
             }
-            "psk" => {}
+            "psk" => right = !network.stale,
             "8021x" => return say(FakeError::NotConfigured),
             _ => return say(FakeError::NotSupported),
         }
@@ -182,12 +201,15 @@ impl FakeIwd {
             let mut world = self.lock();
             if right {
                 world.state = "connected";
-                world.networks.iter_mut().find(|n| n.path() == *path).unwrap().known = true;
+                let network = world.networks.iter_mut().find(|n| n.path() == *path).unwrap();
+                (network.known, network.stale) = (true, false);
                 world.ask_again.retain(|p| p != path);
             } else {
                 world.state = "disconnected";
                 world.current = None;
-                world.ask_again.push(path.clone());
+                if !network.wpa3 {
+                    world.ask_again.push(path.clone());
+                }
             }
         }
         self.changed().await?;
@@ -213,6 +235,23 @@ impl Network {
     }
 }
 
+struct KnownNetwork(FakeIwd, OwnedObjectPath);
+
+#[interface(name = "net.connman.iwd.KnownNetwork")]
+impl KnownNetwork {
+    /// iwd answers first. It drops the network once it sees that the file is gone.
+    async fn forget(&self) {
+        let KnownNetwork(iwd, path) = self;
+        let (iwd, path) = (iwd.clone(), path.clone());
+        let later = async move {
+            async_io::Timer::after(iwd.delay).await;
+            iwd.lock().networks.iter_mut().find(|n| n.path() == path).unwrap().known = false;
+            iwd.changed().await.unwrap();
+        };
+        std::thread::spawn(move || async_io::block_on(later));
+    }
+}
+
 struct Station(FakeIwd);
 
 #[interface(name = "net.connman.iwd.Station")]
@@ -232,7 +271,7 @@ impl Station {
     }
 
     fn get_ordered_networks(&self) -> Vec<(OwnedObjectPath, i16)> {
-        self.0.lock().networks.iter().filter(|n| !n.hidden).map(|n| (n.path(), n.level)).collect()
+        self.0.lock().networks.iter().filter(|n| n.listed()).map(|n| (n.path(), n.level)).collect()
     }
 
     async fn connect_hidden_network(&self, name: String) -> Result<(), FakeError> {
@@ -244,12 +283,7 @@ impl Station {
             }
             Some(n) if n.known => say(FakeError::AlreadyProvisioned),
             Some(n) if !n.hidden => say(FakeError::NotHidden),
-            Some(n) => {
-                self.0.join(&n.path()).await?;
-                // Listed from now on.
-                self.0.lock().networks.iter_mut().find(|other| other.name == name).unwrap().hidden = false;
-                Ok(self.0.changed().await?)
-            }
+            Some(n) => self.0.join(&n.path()).await,
         }
     }
 }
@@ -272,11 +306,13 @@ impl Objects {
         let device = Properties::from([("Name", "wlan0".into()), ("Powered", true.into())]);
         let path = OwnedObjectPath::try_from(STATION_PATH).unwrap();
         let mut objects = HashMap::from([(path, HashMap::from([(STATION, station), ("net.connman.iwd.Device", device)]))]);
-        for network in world.networks.iter().filter(|n| !n.hidden) {
+        for network in world.networks.iter().filter(|n| n.listed()) {
             let mut of = Properties::from([("Name", network.name.clone().into()), ("Type", network.kind.into())]);
             if network.known {
-                let known = OwnedObjectPath::try_from(format!("/net/connman/iwd/known_{}", network.kind)).unwrap();
-                of.insert("KnownNetwork", known.into_inner().into());
+                let known = network.known_path();
+                of.insert("KnownNetwork", known.clone().into_inner().into());
+                let about = Properties::from([("Name", network.name.clone().into()), ("Hidden", network.hidden.into())]);
+                objects.insert(known, HashMap::from([(KNOWN_NETWORK, about)]));
             }
             objects.insert(network.path(), HashMap::from([(NETWORK, of)]));
         }

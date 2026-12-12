@@ -148,7 +148,7 @@ impl<K: SecurityKey> Worker<K> {
     fn new(setup: Setup, key: K, events: UnboundedSender<Event>) -> Worker<K> {
         let (sender, commands) = mpsc::channel();
         let interrupt = Arc::new(AtomicBool::new(false));
-        let account = Account::load(&setup.state_directory, &setup.server.origin());
+        let account = Account::load(&setup.state_directory, &setup.server.origin()).unwrap_or_else(|e| panic!("{e}"));
         let worker = Worker {
             server: setup.server,
             account,

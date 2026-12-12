@@ -1,0 +1,11 @@
+config BR2_PACKAGE_ADWAITA_CURSORS
+	bool "adwaita-cursors"
+	help
+	  The mouse pointers of GNOME's Adwaita icon theme, as the
+	  default theme, without its icons. Programs look them up by
+	  name ("default", "pointer", "text"). Without a theme there
+	  is only an arrow, drawn by the compositor.
+
+	  Buildroot's own adwaita-icon-theme needs GTK 3.
+
+	  https://gitlab.gnome.org/GNOME/adwaita-icon-theme

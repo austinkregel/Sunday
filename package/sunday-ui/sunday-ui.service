@@ -35,6 +35,8 @@ UtmpMode=user
 # "user-light" class; "wayland" keeps it "user" (pam_systemd.c in systemd 262).
 Environment=XDG_SESSION_TYPE=wayland
 Environment=SUNDAY_UI_SCALE=1.5
+# The mouse pointer: 24 at that scale. Both Cage and sunday-ui read it (D25).
+Environment=XCURSOR_SIZE=36
 Environment=WGPU_BACKEND=vulkan
 Environment=RUST_LOG=info
 # The server to sign in to (SUNDAY_SERVER_URL)

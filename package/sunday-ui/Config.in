@@ -25,6 +25,8 @@ config BR2_PACKAGE_SUNDAY_UI
 	# time; without it Cage logs an error and adds no keyboard at all, so no key
 	# reaches sunday-ui and Ctrl+Alt+Fn does nothing (cage 0.3.1 seat.c:402-406).
 	select BR2_PACKAGE_XKEYBOARD_CONFIG
+	# The hand over buttons and the text pointer over fields (D25)
+	select BR2_PACKAGE_ADWAITA_CURSORS
 	help
 	  Sunday's own screens (ui/ in this tree), built with the gpu
 	  renderer and started full screen under Cage on tty1.

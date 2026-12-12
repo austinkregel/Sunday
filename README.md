@@ -19,6 +19,8 @@ and why, and it overrides anything else in the repo.
 | `external.desc`, `Config.in`, `external.mk` | The files Buildroot requires for an external tree; `external.mk` also builds kbd's optional programs for `setlogcons` |
 | `configs/sunday_framework13_defconfig` | The build configuration for the Framework 13 (12th-gen Intel) |
 | `board/framework13/` | Kernel fragment, disk layout, boot entries, root filesystem overlay, post-build and post-image scripts |
+| `package/` | Buildroot packages of our own: `sunday-ui`, and the mouse pointers it uses |
+| `patches/` | Our patches to Buildroot's packages, by package name |
 | `ui/` | `sunday-ui`, Sunday's own screens in Rust and iced (see [ui/README.md](ui/README.md)) |
 | `tools/import-design-system` | Copies the design system's tokens and icons into `ui/design/` |
 | `tools/dev-display` | A headless Wayland display, viewed over VNC, for running `sunday-ui` on a build host |
@@ -89,8 +91,8 @@ network item in the top bar (decisions D26). On the console, the same is
 **If Sunday's screen stops**, it says "SUNDAY STOPPED" with the end of its log. Press Enter
 to start it again (decisions D27).
 
-**Pointer:** press the touchpad to click; tapping it does nothing (decisions D25). Every
-screen also works with Tab, the arrow keys, Enter and Esc.
+**Pointer:** tap or press the touchpad to click (decisions D25). Every screen also works
+with Tab, the arrow keys, Enter and Esc.
 
 **Getting diagnostics off the device:** run `sunday-report` as root. It writes
 `sunday-report-<date>-<time>.txt` to the stick's EFI partition (see decisions D19).

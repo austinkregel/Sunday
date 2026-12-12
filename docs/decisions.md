@@ -1142,21 +1142,26 @@ The user found no working pointer on the device. No image so far could have had 
   `I2C_DESIGNWARE_CORE`, `I2C_DESIGNWARE_PLATFORM`, `PINCTRL_TIGERLAKE`, `I2C_HID_ACPI`
   and `HID_MULTITOUCH`. The PCI and ACPI IDs above are in those drivers' tables
   (`drivers/mfd/intel-lpss-pci.c`, `drivers/pinctrl/intel/pinctrl-tigerlake.c`).
-- **Tapping is not a click.** libinput leaves tapping off unless the compositor turns it
-  on (`tp_tap_default`, `src/evdev-mt-touchpad-tap.c`), and Cage 0.3.1 sets no libinput
-  options. Pressing the touchpad clicks. Changing that needs a patch to Cage
-  (Open questions).
-- **On the device (2026-12-12, user report):** the pointer moves, but nothing clicks,
-  "no matter the tap style". **The cause is not known.**
-  - PROVEN on a build host: with the image's own Cage, clicks on sunday-ui's buttons work.
-    So the fault is below Cage, or in how the touchpad was pressed.
-  - Not a click by design: a tap, a press in the bottom right corner (a right click, which
-    no button takes), and Home's machines, which can't be opened yet.
-  - PROVEN, from `sunday-report-20261212-035807.txt`: libinput sees a clickpad that can
-    be pressed ("button-areas"), with tapping off. Moving the pointer reaches sunday-ui,
-    which asks for the hand over buttons and the text pointer over the password field.
-  - Nothing in the log records a press, so it can't show whether one arrived.
-    `libinput debug-events` on the console does, with a `POINTER_BUTTON` line.
+- **Shown on the device (2026-12-12, user report):** the pointer moves and pressing the
+  touchpad clicks. `sunday-report-20261212-035807.txt` shows a clickpad with libinput's
+  "button-areas": a press in the bottom right corner is a right click, which no button
+  takes.
+- **Tapping clicks too (user decision, 2026-12-12).** libinput leaves tapping off unless
+  the compositor turns it on (`tp_tap_default`, `src/evdev-mt-touchpad-tap.c`), and Cage
+  has no setting for it. Two pull requests for it were closed (cage-kiosk/cage 188 and
+  534), so Sunday patches Cage (`patches/cage/0001-*`). One finger is the left button, two
+  the right one, three the middle one. Cage logs "Enabled tap-to-click on" with the name
+  of the touchpad.
+- **Pointer shapes:** the image had no pointer theme, so there was only Cage's arrow. The
+  package `adwaita-cursors` installs the pointers of GNOME's Adwaita theme 51.0, without
+  its icons, as the default theme. Buildroot's own `adwaita-icon-theme` needs GTK 3.
+- **Pointer size:** 36 pixels, which is 24 at Sunday's scale of 1.5, from `XCURSOR_SIZE` in
+  `sunday-ui.service`. Cage ignored that variable and drew its own arrow at 24 until
+  sunday-ui took over, so it has a second patch (`patches/cage/0002-*`).
+- **Checked on a build host (2026-12-12)** with the image's own Cage: the arrow, the hand
+  over networks and buttons, the text pointer over the password field, both sizes, and
+  joining a network with presses and releases sent at once, as a tap makes them.
+- **Not shown yet:** a tap on the real touchpad. The build host has no touchpad.
 
 ## D26: Wi-Fi is chosen on Sunday's own screens, through iwd (2026-12-12)
 
@@ -1232,8 +1237,6 @@ nothing to press. The user's requirement is that no dead end can be reached (202
 
 ## Open questions
 
-- **Clicks (D25):** why does nothing click on the device?
-- **Tapping the touchpad (D25):** should a tap click? It needs a small patch to Cage.
 - **Rust GUI toolkit:** decided, iced (D7). Still to show: displaying `on_rgba` frames
   at 60 fps at the panel's native resolution.
 - **Hardware inventory:** see D2 and D14.

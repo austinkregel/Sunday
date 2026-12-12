@@ -9,6 +9,8 @@ BR2_TOOLCHAIN_BUILDROOT_CXX=y
 
 # Build: per-project download directory (D5)
 BR2_DL_DIR="$(BR2_EXTERNAL_SUNDAY_PATH)/dl"
+# Our patches to Buildroot's packages: patches/<package>/ (cage: D25)
+BR2_GLOBAL_PATCH_DIR="$(BR2_EXTERNAL_SUNDAY_PATH)/patches"
 
 # System
 BR2_TARGET_GENERIC_HOSTNAME="sunday"

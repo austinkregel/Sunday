@@ -1,0 +1,6 @@
+# From https://download.gnome.org/sources/adwaita-icon-theme/51/adwaita-icon-theme-51.0.sha256sum
+sha256  ba561cf3c96305a47179fa5605856ad695c9238ea07f7093aebd9ba80c4e323b  adwaita-icon-theme-51.0.tar.xz
+# Locally computed
+sha256  51f83b2b4e9ed2beebc9b8eed2ecad29314a58ed8c5184b22ad8f9df703d3ce5  COPYING
+sha256  da7eabb7bafdf7d3ae5e9f223aa5bdc1eece45ac569dc21b3b037520b4464768  COPYING_LGPL
+sha256  207fe75c396c0ae197c57d42c727163428b6667d98cef3644e41c6f1afe1895f  COPYING_CCBYSA3

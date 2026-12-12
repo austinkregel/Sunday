@@ -1,0 +1,77 @@
+Subject: [PATCH] seat: enable tap-to-click on touchpads
+
+libinput turns tapping off by default and leaves it to the compositor. Cage has
+no setting for it, so a tap on a touchpad did nothing. One finger is the left
+button, two the right one, and three the middle one (libinput's default map).
+
+Upstream: not sent. Two pull requests like it were closed:
+https://github.com/cage-kiosk/cage/pull/188
+https://github.com/cage-kiosk/cage/pull/534
+---
+--- a/meson.build
++++ b/meson.build
+@@ -40,6 +40,7 @@ endif
+ wlroots        = dependency('wlroots-0.20', fallback: ['wlroots', 'wlroots'])
+ wayland_server = dependency('wayland-server')
+ xkbcommon      = dependency('xkbcommon')
++libinput       = dependency('libinput')
+ math           = cc.find_library('m')
+ 
+ have_xwayland = wlroots.get_variable(pkgconfig: 'have_xwayland', internal: 'have_xwayland') == 'true'
+@@ -113,6 +114,7 @@ executable(
+     wayland_server,
+     wlroots,
+     xkbcommon,
++    libinput,
+     math,
+   ],
+   install: true,
+--- a/seat.c
++++ b/seat.c
+@@ -16,6 +16,7 @@
+ #include <string.h>
+ #include <wayland-server-core.h>
+ #include <wlr/backend.h>
++#include <wlr/backend/libinput.h>
+ #include <wlr/backend/multi.h>
+ #include <wlr/backend/session.h>
+ #include <wlr/types/wlr_cursor.h>
+@@ -203,6 +204,30 @@ handle_pointer_destroy(struct wl_listene
+ 	update_capabilities(seat);
+ }
+ 
++/* libinput leaves tapping off unless it is told otherwise. */
++static void
++enable_tap_to_click(struct wlr_input_device *device)
++{
++	if (!wlr_input_device_is_libinput(device)) {
++		return;
++	}
++
++	struct libinput_device *handle = wlr_libinput_get_device_handle(device);
++	if (libinput_device_config_tap_get_finger_count(handle) == 0) {
++		/* Not a touchpad */
++		return;
++	}
++
++	enum libinput_config_status status =
++		libinput_device_config_tap_set_enabled(handle, LIBINPUT_CONFIG_TAP_ENABLED);
++	if (status != LIBINPUT_CONFIG_STATUS_SUCCESS) {
++		wlr_log(WLR_ERROR, "Cannot enable tap-to-click on %s: %s", device->name,
++			libinput_config_status_to_str(status));
++		return;
++	}
++	wlr_log(WLR_INFO, "Enabled tap-to-click on %s", device->name);
++}
++
+ static void
+ handle_new_pointer(struct cg_seat *seat, struct wlr_pointer *wlr_pointer)
+ {
+@@ -214,6 +239,7 @@ handle_new_pointer(struct cg_seat *seat,
+ 
+ 	pointer->seat = seat;
+ 	pointer->pointer = wlr_pointer;
++	enable_tap_to_click(&wlr_pointer->base);
+ 	wlr_cursor_attach_input_device(seat->cursor, &wlr_pointer->base);
+ 
+ 	wl_list_insert(&seat->pointers, &pointer->link);

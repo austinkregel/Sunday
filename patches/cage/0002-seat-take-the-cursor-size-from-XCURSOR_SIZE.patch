@@ -1,0 +1,54 @@
+Subject: [PATCH] seat: take the cursor size from XCURSOR_SIZE
+
+Cage always drew its own cursor at 24 pixels, while clients read XCURSOR_SIZE.
+With another size set, the cursor changed its size whenever a client took it
+over.
+
+Upstream: not sent.
+---
+--- a/seat.c
++++ b/seat.c
+@@ -833,9 +833,34 @@ handle_destroy(struct wl_listener *liste
+ 	free(seat);
+ }
+ 
++/* Reads the variable that clients take the size of their cursor from. */
++static bool
++read_cursor_size(uint32_t *size)
++{
++	*size = XCURSOR_SIZE;
++	const char *value = getenv("XCURSOR_SIZE");
++	if (!value) {
++		return true;
++	}
++
++	char *end;
++	long parsed = strtol(value, &end, 10);
++	if (end == value || *end != '\0' || parsed < 1 || parsed > 1024) {
++		wlr_log(WLR_ERROR, "XCURSOR_SIZE is not a size from 1 to 1024: %s", value);
++		return false;
++	}
++	*size = parsed;
++	return true;
++}
++
+ struct cg_seat *
+ seat_create(struct cg_server *server, struct wlr_backend *backend)
+ {
++	uint32_t cursor_size;
++	if (!read_cursor_size(&cursor_size)) {
++		return NULL;
++	}
++
+ 	struct cg_seat *seat = calloc(1, sizeof(struct cg_seat));
+ 	if (!seat) {
+ 		wlr_log(WLR_ERROR, "Cannot allocate seat");
+@@ -862,7 +887,7 @@ seat_create(struct cg_server *server, st
+ 	wlr_cursor_attach_output_layout(seat->cursor, server->output_layout);
+ 
+ 	if (!seat->xcursor_manager) {
+-		seat->xcursor_manager = wlr_xcursor_manager_create(NULL, XCURSOR_SIZE);
++		seat->xcursor_manager = wlr_xcursor_manager_create(NULL, cursor_size);
+ 		if (!seat->xcursor_manager) {
+ 			wlr_log(WLR_ERROR, "Cannot create XCursor manager");
+ 			wlr_cursor_destroy(seat->cursor);

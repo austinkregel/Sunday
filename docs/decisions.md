@@ -1077,20 +1077,58 @@ the seatd daemon and over libseat's builtin backend (which would run the UI as r
 - **The clock shows UTC:** `/etc/localtime` is `Etc/UTC` (`BR2_TARGET_LOCALTIME`).
   Choosing the time zone is an open question.
 
+## D24: Sign-in is a touch on a security key, through aut.hair (2026-12-12)
+
+**Decisions (user, 2026-12-11):** sign in to compute-agent-server with a hardware
+security key. The key alone is enough: no PIN, so that older U2F-only keys work, and
+no password. One touch a day. Sunday asks for the email once and remembers it. This
+replaces the pairing code and the password form that were still candidates.
+
+- **The server's part** is in aut.hair v1.9.0: people register keys in their profile,
+  `GET /passkeys/login/options` and `POST /passkeys/login` sign them in, and an
+  administrator can mark an app as trusted, which skips its consent page.
+  compute-agent-server needed no change.
+- **What Sunday does** (`ui/src/signin.rs`): the same requests a browser makes. It
+  opens the server's `/auth/login`, follows it to the provider's login page, has the
+  key sign the challenge, posts the answer, and follows the way back, which ends with
+  the server's `session` cookie. It makes the checks a browser makes: HTTPS only
+  (plain HTTP on `localhost`), and a page can only use keys registered for its own
+  domain.
+- **What is kept:** the email and the server's session cookie, in
+  `/var/lib/sunday-ui/account.json` (mode 0600 in a 0700 directory). The session lasts
+  24 hours, set by compute-agent-server. The provider's own cookies are thrown away
+  after each sign-in, so the next one needs a touch again. A powerwash removes all of it.
+- **The key** is driven by Firefox's `authenticator` crate (`ui/src/key.rs`), which
+  speaks both FIDO2 and U2F over USB. A key whose owner set it to always ask for a PIN
+  is refused with a message.
+- **Access to the key:** udev marks FIDO devices (`60-fido-id.rules`), and its
+  `uaccess` rule gives the user of the active seat session access to them. systemd
+  installs that rule only when built with libacl, so the image now has
+  `BR2_PACKAGE_ACL`. While another virtual terminal is showing, sunday-ui has no
+  access.
+- **The server's address** is in `local/server.env`, outside git, and is installed as
+  `/etc/sunday/server.env`. The build stops without it.
+- **Machines** come from `GET /api/status`, asked every 5 seconds. No WebSocket is
+  needed until there are sessions to open.
+- **Failures:** after 15 s without an answer the screen says which host can't be
+  reached (D21), and retries go on at 2, 4, 8, 16 and then every 30 s. Anything that
+  trying again can't fix stops with the reason and a button.
+- **Different from the design system's SignIn page:** no PIN step and no pairing code;
+  an email field; no device name, since a device has no name of its own yet. The
+  connecting ring stands still, as the design has it for reduced motion: turning it
+  would redraw the screen all the time while waiting for a key. `title-lg` is drawn
+  without its -0.01 em letter spacing, which the text renderer can't do.
+- **"Use a different email" never has the focus unasked.** A YubiKey can also act as a
+  keyboard that types a code and Enter when it is touched, which would press it.
+- **PROVEN (2026-12-12), with a software key** in place of the USB one, against aut.hair
+  v1.9.0 and compute-agent-server v0.2.0 in containers: sign-in, the session surviving
+  a restart, an unregistered key, an app that isn't trusted, and a server outage.
+- **Not shown yet:** a real key, and everything on the device itself.
+
 ## Open questions
 
 - **Rust GUI toolkit:** decided, iced (D7). Still to show: displaying `on_rgba` frames
   at 60 fps at the panel's native resolution.
-- **Sign-in without a browser:** aut.hair (Laravel Passport **v11.10.6**, **PROVEN**
-  via `composer.lock`) has no device-code grant and no WebAuthn; its only second factor
-  is Fortify TOTP (**PROVEN** by searching the aut.hair repo). The candidates are:
-  - a QR/pairing flow (recommended), built as a custom aut.hair endpoint or a Passport
-    upgrade
-  - a native password form (bypasses TOTP; not recommended)
-  - FIDO2/YubiKey directly from Rust
-
-  compute-agent-server checks bearer tokens against its own client ID as audience
-  (`internal/ws/dashboard.go:258-266`), so it will likely need a change too.
 - **Hardware inventory:** see D2 and D14.
 - **Installing to the internal NVMe:** will Sunday replace the Framework's internal
   disk, which would make an installer step necessary? Phase 0 is USB-only.

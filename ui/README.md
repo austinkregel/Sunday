@@ -3,11 +3,26 @@
 Sunday's own screens, written with [iced](https://iced.rs) 0.14 (decisions D7). On
 the device it runs full screen under the Cage compositor.
 
-It currently draws one screen: Home with no machines yet (the canvas artboard
-`HomeEmpty.dc.html`). Its top bar shows a live clock and, when the device has a
-battery, the battery level. The design's network item, Settings button and
-"Tab Settings" footer are left out until there is Wi-Fi code and a Settings page
-behind them.
+It signs in to a compute-agent-server with a security key (decisions D24) and lists the
+machines there. Its screens, with their place in the design:
+
+| Screen | Code | Design |
+|---|---|---|
+| Sign in: the email, then the key | `src/panel.rs` | SignIn, `SignInServer.dc.html` |
+| Home: sessions and machines | `src/home.rs` | `Home.dc.html`, `HomeEmpty.dc.html` |
+| The top bar on both | `src/topbar.rs` | TopBar |
+
+Left out until something backs them: the network item, Settings, and a machine's
+Terminal, Desktop and Game buttons.
+
+Controls are in `src/widgets.rs` and take every size and colour from the design's
+tokens. Use them for new screens, so that all of them look and behave alike.
+
+## How it fits together
+
+`src/worker.rs` is a thread that does everything that waits: the network
+(`src/signin.rs`, `src/server.rs`) and the key (`src/key.rs`). It sends events to
+`src/model.rs`, which decides what the screen shows. The screens only draw the model.
 
 ## Toolchain
 
@@ -27,6 +42,8 @@ Build with exactly one renderer. The build fails with neither or both.
 
 | Variable | Required | Meaning |
 |---|---|---|
+| `SUNDAY_SERVER_URL` | yes | The compute-agent-server to sign in to: `https://` and a host, nothing after it. `http://` works for `localhost` only. |
+| `STATE_DIRECTORY` | yes | Where the email and the session are kept. systemd sets it on the device. |
 | `SUNDAY_UI_SCALE` | yes | Logical-to-physical scale. `1.5` on the Framework 13's 2256×1504 panel gives the design's 1504×1003 artboards. |
 | `RUST_LOG` | no | Log filter for env_logger, for example `info`. |
 | `TZ` | no | Overrides `/etc/localtime` for the clock. The program stops if neither gives a time zone. |
@@ -38,12 +55,17 @@ Not charging or Full.
 
 ### On a build host
 
+Building needs libudev's development files (`libudev-dev` on Debian and Ubuntu). A key
+plugged in to the build host works if udev lets your user open it.
+
 `tools/dev-display` starts a headless sway at the panel's size and serves it over VNC
 on 127.0.0.1:5900. It prints the `WAYLAND_DISPLAY` to use:
 
 ```bash
 tools/dev-display              # leave running; Ctrl+C stops it
-cd ui && WAYLAND_DISPLAY=wayland-1 SUNDAY_UI_SCALE=1.5 RUST_LOG=info cargo run --features software
+cd ui && mkdir -p target/state
+WAYLAND_DISPLAY=wayland-1 SUNDAY_UI_SCALE=1.5 RUST_LOG=info STATE_DIRECTORY=$PWD/target/state \
+    SUNDAY_SERVER_URL=https://machines.example.com cargo run --features software
 ```
 
 Screenshot with `WAYLAND_DISPLAY=wayland-1 grim shot.png`.

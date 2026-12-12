@@ -30,6 +30,11 @@ Environment=XDG_SESSION_TYPE=wayland
 Environment=SUNDAY_UI_SCALE=1.5
 Environment=WGPU_BACKEND=vulkan
 Environment=RUST_LOG=info
+# The server to sign in to (SUNDAY_SERVER_URL)
+EnvironmentFile=/etc/sunday/server.env
+# The person's email and session, on the data partition
+StateDirectory=sunday-ui
+StateDirectoryMode=0700
 # -s: let Ctrl+Alt+Fn switch VTs (Cage refuses it otherwise; cage.c).
 ExecStart=/usr/bin/cage -s -- /usr/bin/sunday-ui
 # No restart: a crash stays failed and visible (systemctl status, sunday-report)

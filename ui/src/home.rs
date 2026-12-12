@@ -1,111 +1,47 @@
-//! Home with no machines yet (canvas artboard HomeEmpty.dc.html), with the top bar
-//! from the TopBar component.
+//! Home (canvas artboards Home.dc.html and HomeEmpty.dc.html): the session strip and the
+//! person's machines.
 //!
-//! Left out until something backs them: the network item (no Wi-Fi code yet),
-//! the Settings button and the "Tab Settings" footer (no Settings page yet).
+//! Left out until something backs them: a machine's Terminal, Desktop and Game buttons,
+//! and the hints for moving between machines.
 
-use iced::font::Weight;
-use iced::widget::{column, container, row, space};
+use iced::widget::text::Wrapping;
+use iced::widget::{column, container, row, scrollable, space};
 use iced::{Alignment, Element, Length};
+use jiff::Timestamp;
 
 use crate::Message;
-use crate::battery::{Charge, Reading};
+use crate::battery::Reading;
+use crate::clock::Clock;
 use crate::icons::{Icon, icon};
+use crate::model::{Control, List, Model};
+use crate::server::Machine;
 use crate::style::tokens::{radius, size, space as sp, text_style as ts};
-use crate::style::{PALETTE, filled, kbd, pad, styled, styled_weight};
+use crate::style::{PALETTE, filled, kbd, pad, styled};
+use crate::topbar;
+use crate::widgets::{self, Kind, Mark, TIGHT};
 
 /// The Sessions strip is a four-column grid (F1 to F4).
 const SESSION_COLUMNS: usize = 4;
-const TOPBAR_ITEM_HEIGHT: f32 = 28.0;
-const TOPBAR_ITEM_GAP: f32 = 6.0;
-const TOPBAR_ICON: f32 = 18.0;
 const TILE_MIN_HEIGHT: f32 = 96.0;
 const EMPTY_ICON: f32 = 40.0;
 const EMPTY_TEXT_MAX: f32 = 520.0;
 
 pub struct View<'a> {
-    pub clock: &'a str,
+    pub clock: &'a Clock,
+    pub clock_label: &'a str,
     pub battery: Option<Reading>,
+    pub model: &'a Model,
+    /// The machines, once the server has sent them.
+    pub list: Option<&'a List>,
+    pub now: Timestamp,
 }
 
 pub fn view<'a>(v: View<'a>) -> Element<'a, Message> {
-    column![top_bar(&v), main()].into()
+    let here = row![kbd("F1", true), styled("Home", ts::LABEL)].spacing(sp::S2).align_y(Alignment::Center);
+    column![topbar::view(here.into(), v.clock_label, v.battery), main(&v)].into()
 }
 
-fn top_bar<'a>(v: &View<'a>) -> Element<'a, Message> {
-    let here = row![kbd("F1", true), styled("Home", ts::LABEL)]
-        .spacing(sp::S2)
-        .align_y(Alignment::Center);
-    let mut bar = row![here, space().width(Length::Fill)]
-        .spacing(sp::S4)
-        .align_y(Alignment::Center);
-    if let Some(reading) = v.battery {
-        bar = bar.push(battery_item(reading));
-    }
-    bar = bar.push(item(None, styled_weight(v.clock, ts::CAPTION, Weight::Semibold)));
-    container(bar)
-        .height(size::TOPBAR_HEIGHT)
-        .padding([0.0, sp::S4])
-        .center_y(size::TOPBAR_HEIGHT)
-        .width(Length::Fill)
-        .into()
-}
-
-/// A top bar item: optional icon and a label, 28 high.
-fn item<'a>(glyph: Option<iced::widget::Svg<'a>>, label: iced::widget::Text<'a>) -> Element<'a, Message> {
-    let mut r = row![].spacing(TOPBAR_ITEM_GAP).align_y(Alignment::Center);
-    if let Some(g) = glyph {
-        r = r.push(g);
-    }
-    container(r.push(label))
-        .height(TOPBAR_ITEM_HEIGHT)
-        .padding([0.0, sp::S2])
-        .center_y(TOPBAR_ITEM_HEIGHT)
-        .into()
-}
-
-/// Icon for a level, from the TopBar steps.
-fn level_icon(percent: u8) -> Icon {
-    match percent {
-        90..=100 => Icon::BatteryFull,
-        60..=89 => Icon::BatteryHigh,
-        21..=59 => Icon::BatteryHalf,
-        11..=20 => Icon::BatteryLow,
-        0..=10 => Icon::BatteryEmpty,
-        _ => unreachable!("battery::read rejects capacities above 100"),
-    }
-}
-
-/// The battery item's icon, label and whether it takes the critical style.
-fn battery_state(r: Reading) -> (Icon, String, bool) {
-    let p = r.percent;
-    // `critical` is the TopBar's low style: status-error colour at weight 600.
-    // At 3% and below the design shows "Shutting down" with a countdown; nothing
-    // shuts the device down yet, so that state is not shown.
-    match r.charge {
-        Charge::Charging => (Icon::BatteryCharging, format!("{p}% · Charging"), false),
-        Charge::Full => (Icon::BatteryCharging, format!("{p}% · Charged"), false),
-        // The TopBar preview's "Battery 82%, not charging" shows the level alone.
-        Charge::NotCharging => (level_icon(p), format!("{p}%"), false),
-        Charge::Discharging => match p {
-            0..=10 => (Icon::BatteryEmpty, format!("{p}% · Almost empty, plug in now"), true),
-            11..=20 => (Icon::BatteryLow, format!("{p}% · Low"), false),
-            _ => (level_icon(p), format!("{p}%"), false),
-        },
-    }
-}
-
-fn battery_item<'a>(r: Reading) -> Element<'a, Message> {
-    let (glyph, label, critical) = battery_state(r);
-    let color = if critical { PALETTE.status_error } else { PALETTE.ink };
-    let weight = if critical { Weight::Semibold } else { ts::CAPTION.weight };
-    item(
-        Some(icon(glyph, TOPBAR_ICON, color)),
-        styled_weight(label, ts::CAPTION, weight).color(color),
-    )
-}
-
-fn main<'a>() -> Element<'a, Message> {
+fn main<'a>(v: &View<'a>) -> Element<'a, Message> {
     let p = PALETTE;
 
     let tile_pad_y = pad(sp::S3);
@@ -113,7 +49,7 @@ fn main<'a>() -> Element<'a, Message> {
         // A zero-width strut holds the tile at its minimum height.
         space().width(0).height(TILE_MIN_HEIGHT - 2.0 * tile_pad_y),
         column![
-            row![kbd("F1", true), icon(Icon::Home, TOPBAR_ICON, p.ink), styled("Home", ts::BODY_STRONG)]
+            row![kbd("F1", true), icon(Icon::Home, topbar::ICON, p.ink), styled("Home", ts::BODY_STRONG)]
                 .spacing(sp::S2)
                 .align_y(Alignment::Center),
             styled("Showing", ts::CAPTION).color(p.ink_muted),
@@ -130,7 +66,56 @@ fn main<'a>() -> Element<'a, Message> {
         sessions = sessions.push(space().width(Length::Fill));
     }
 
-    let empty = container(
+    let mut content = column![].width(size::CONTENT_MAX);
+    if v.model.outage().is_some() {
+        content = content.push(outage(v)).push(space().height(sp::S6));
+    }
+    content = content.extend([
+        styled("Sessions", ts::HEADING).into(),
+        space().height(sp::S3).into(),
+        sessions.into(),
+        space().height(sp::S8).into(),
+        styled("Your machines", ts::HEADING).into(),
+        space().height(sp::S3).into(),
+        match v.list {
+            Some(list) if list.machines.is_empty() => empty(),
+            Some(list) => machines(v, list),
+            None => waiting(v),
+        },
+        space().height(sp::S8).into(),
+    ]);
+
+    scrollable(
+        container(content)
+            .padding(iced::Padding { top: sp::S8, ..iced::Padding::ZERO })
+            .center_x(Length::Fill),
+    )
+    .height(Length::Fill)
+    .into()
+}
+
+/// The server has stopped answering.
+fn outage<'a>(v: &View<'a>) -> Element<'a, Message> {
+    let showing = match v.list {
+        Some(list) => format!("Showing the list from {}. Sunday keeps trying.", v.clock.time(list.at)),
+        None => "Sunday keeps trying.".to_owned(),
+    };
+    let focused = v.model.focus == Some(Control::Retry);
+    let retry = widgets::push("Try now", Kind::Secondary, focused, Message::Press(Control::Retry));
+    widgets::banner("Can't reach your machine list.".to_owned(), showing, Some(retry))
+}
+
+/// No list yet. Once the banner says why, there is nothing to add.
+fn waiting<'a>(v: &View<'a>) -> Element<'a, Message> {
+    match v.model.outage() {
+        Some(_) => space().into(),
+        None => widgets::working("Getting your machines…"),
+    }
+}
+
+fn empty<'a>() -> Element<'a, Message> {
+    let p = PALETTE;
+    container(
         column![
             icon(Icon::Machine, EMPTY_ICON, p.ink_muted),
             styled("No machines yet", ts::TITLE),
@@ -146,65 +131,79 @@ fn main<'a>() -> Element<'a, Message> {
     )
     .padding([sp::S16, sp::S8])
     .center_x(Length::Fill)
-    .style(filled(p.surface, None, radius::LG));
+    .style(filled(p.surface, None, radius::LG))
+    .into()
+}
 
-    let content = column![
-        styled("Sessions", ts::HEADING),
-        space().height(sp::S3),
-        sessions,
-        space().height(sp::S8),
-        styled("Your machines", ts::HEADING),
-        space().height(sp::S3),
-        empty,
+/// The machine list (MachineRow).
+fn machines<'a>(v: &View<'a>, list: &'a List) -> Element<'a, Message> {
+    let mut rows = column![];
+    for (i, machine) in list.machines.iter().enumerate() {
+        if i > 0 {
+            rows = rows.push(widgets::hairline());
+        }
+        rows = rows.push(machine_row(v, machine));
+    }
+    container(rows).width(Length::Fill).style(filled(PALETTE.surface, None, radius::LG)).into()
+}
+
+fn machine_row<'a>(v: &View<'a>, machine: &'a Machine) -> Element<'a, Message> {
+    let p = PALETTE;
+    let (lead, mark) = if machine.connected { (p.ink, Mark::Online) } else { (p.ink_muted, Mark::Offline) };
+    let status = styled(status_words(machine, v.clock, v.now), ts::CAPTION).color(p.ink_muted);
+    let text = column![
+        styled(machine.name(), ts::BODY_STRONG).wrapping(Wrapping::None),
+        row![widgets::mark(mark), status].spacing(TIGHT).align_y(Alignment::Center),
     ]
-    .width(size::CONTENT_MAX);
-
-    container(content)
-        .padding(iced::Padding { top: sp::S8, ..iced::Padding::ZERO })
-        .center_x(Length::Fill)
-        .height(Length::Fill)
+    .width(Length::Fill)
+    .clip(true);
+    container(row![icon(Icon::Machine, size::ICON_SIZE, lead), text].spacing(sp::S4).align_y(Alignment::Center))
+        .padding([sp::S3, sp::S4])
+        .center_y(size::ROW_HEIGHT_TALL)
         .into()
+}
+
+/// "Online · macOS", "Offline · Windows · last seen 3 days ago".
+fn status_words(machine: &Machine, clock: &Clock, now: Timestamp) -> String {
+    let mut words = vec![if machine.connected { "Online" } else { "Offline" }.to_owned()];
+    words.extend(system(&machine.platform).map(str::to_owned));
+    if !machine.connected {
+        words.push(match machine.last_seen() {
+            Some(at) => format!("last seen {}", clock.last_seen(at, now)),
+            None => "never seen".to_owned(),
+        });
+    }
+    words.join(" · ")
+}
+
+/// The system in words. Agents send "darwin" on a Mac, the full product name on Windows
+/// ("Microsoft Windows 11 Pro") and the distribution's id on Linux ("ubuntu").
+fn system(platform: &str) -> Option<&str> {
+    match platform {
+        "" => None,
+        "darwin" => Some("macOS"),
+        p if p.starts_with("Microsoft Windows") => Some("Windows"),
+        p => Some(p),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn state(percent: u8, charge: Charge) -> (Icon, String, bool) {
-        battery_state(Reading { percent, charge })
-    }
-
-    /// The TopBar component's level steps and labels, on battery.
     #[test]
-    fn discharging_steps() {
-        use Icon::*;
-        for (p, icon, label, critical) in [
-            (100, BatteryFull, "100%", false),
-            (96, BatteryFull, "96%", false),
-            (90, BatteryFull, "90%", false),
-            (89, BatteryHigh, "89%", false),
-            (82, BatteryHigh, "82%", false),
-            (60, BatteryHigh, "60%", false),
-            (59, BatteryHalf, "59%", false),
-            (41, BatteryHalf, "41%", false),
-            (21, BatteryHalf, "21%", false),
-            (20, BatteryLow, "20% · Low", false),
-            (18, BatteryLow, "18% · Low", false),
-            (11, BatteryLow, "11% · Low", false),
-            (10, BatteryEmpty, "10% · Almost empty, plug in now", true),
-            (9, BatteryEmpty, "9% · Almost empty, plug in now", true),
-            (3, BatteryEmpty, "3% · Almost empty, plug in now", true),
-            (0, BatteryEmpty, "0% · Almost empty, plug in now", true),
+    fn machine_status() {
+        let clock = Clock::utc();
+        let now: Timestamp = "2026-12-12T15:00:00Z".parse().unwrap();
+        for (json, words) in [
+            (r#"{"clientId":"a","connected":true,"platform":"darwin","lastPong":0}"#, "Online · macOS"),
+            (r#"{"clientId":"a","connected":true,"platform":"Microsoft Windows 11 Pro","lastPong":0}"#, "Online · Windows"),
+            (r#"{"clientId":"a","connected":true,"lastPong":0}"#, "Online"),
+            (r#"{"clientId":"a","connected":false,"platform":"ubuntu","lastPong":1797084120000}"#, "Offline · ubuntu · last seen 14:02"),
+            (r#"{"clientId":"a","connected":false,"lastPong":0}"#, "Offline · never seen"),
         ] {
-            assert_eq!(state(p, Charge::Discharging), (icon, label.to_owned(), critical), "{p}%");
+            let machine: Machine = serde_json::from_str(json).unwrap();
+            assert_eq!(status_words(&machine, &clock, now), words);
         }
-    }
-
-    #[test]
-    fn on_the_charger() {
-        assert_eq!(state(64, Charge::Charging), (Icon::BatteryCharging, "64% · Charging".to_owned(), false));
-        assert_eq!(state(100, Charge::Full), (Icon::BatteryCharging, "100% · Charged".to_owned(), false));
-        assert_eq!(state(82, Charge::NotCharging), (Icon::BatteryHigh, "82%".to_owned(), false));
-        assert_eq!(state(9, Charge::NotCharging), (Icon::BatteryEmpty, "9%".to_owned(), false));
     }
 }

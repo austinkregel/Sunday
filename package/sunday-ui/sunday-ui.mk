@@ -9,6 +9,7 @@ SUNDAY_UI_SITE = $(BR2_EXTERNAL_SUNDAY_PATH)/ui
 SUNDAY_UI_SITE_METHOD = local
 SUNDAY_UI_LICENSE = UNLICENSED (ui/Cargo.toml), OFL-1.1 (fonts)
 SUNDAY_UI_LICENSE_FILES = fonts/OFL-Next.txt fonts/OFL-Mono.txt
+SUNDAY_UI_DEPENDENCIES = host-pkgconf udev
 # A development build tree on this machine is not part of the source
 SUNDAY_UI_OVERRIDE_SRCDIR_RSYNC_EXCLUSIONS = --exclude=/target
 
@@ -25,6 +26,25 @@ define SUNDAY_UI_VENDOR_CRATES
 		cargo vendor --locked VENDOR > $(@D)/.cargo/config.toml
 endef
 SUNDAY_UI_POST_RSYNC_HOOKS += SUNDAY_UI_VENDOR_CRATES
+
+# The server this image signs in to. It names somebody's own network, so it is a
+# local file and not part of the source (ui/README.md).
+SUNDAY_UI_SERVER_ENV = $(BR2_EXTERNAL_SUNDAY_PATH)/local/server.env
+
+define SUNDAY_UI_CHECK_SERVER
+	@grep -qs '^SUNDAY_SERVER_URL=https://.' $(SUNDAY_UI_SERVER_ENV) || { \
+		echo "sunday-ui: $(SUNDAY_UI_SERVER_ENV) must have a line" >&2; \
+		echo "sunday-ui: SUNDAY_SERVER_URL=https://<your compute-agent-server>" >&2; \
+		exit 1; \
+	}
+endef
+SUNDAY_UI_PRE_CONFIGURE_HOOKS += SUNDAY_UI_CHECK_SERVER
+SUNDAY_UI_PRE_INSTALL_TARGET_HOOKS += SUNDAY_UI_CHECK_SERVER
+
+define SUNDAY_UI_INSTALL_SERVER_ENV
+	$(INSTALL) -D -m 0644 $(SUNDAY_UI_SERVER_ENV) $(TARGET_DIR)/etc/sunday/server.env
+endef
+SUNDAY_UI_POST_INSTALL_TARGET_HOOKS += SUNDAY_UI_INSTALL_SERVER_ENV
 
 define SUNDAY_UI_USERS
 	sunday-ui -1 sunday-ui -1 * - - - Sunday UI

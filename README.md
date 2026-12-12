@@ -22,11 +22,21 @@ and why, and it overrides anything else in the repo.
 | `ui/` | `sunday-ui`, Sunday's own screens in Rust and iced (see [ui/README.md](ui/README.md)) |
 | `tools/import-design-system` | Copies the design system's tokens and icons into `ui/design/` |
 | `tools/dev-display` | A headless Wayland display, viewed over VNC, for running `sunday-ui` on a build host |
+| `local/server.env` | The address of your compute-agent-server (gitignored; you create it) |
 | `docs/decisions.md` | Decisions and research findings |
 | `dl/` | Source downloads for this project only (gitignored) |
 | `output/` | Build output (gitignored) |
 
 ## Building
+
+First say which server the image signs in to. The address is kept out of git:
+
+```bash
+mkdir -p local
+echo 'SUNDAY_SERVER_URL=https://machines.example.com' > local/server.env
+```
+
+Then:
 
 ```bash
 git submodule update --init --depth 1
@@ -34,7 +44,8 @@ make -C buildroot O=$PWD/output BR2_EXTERNAL=$PWD sunday_framework13_defconfig
 make -C output
 ```
 
-The disk image is `output/images/sunday.img`.
+The disk image is `output/images/sunday.img`. After changing only the address, run
+`make -C output sunday-ui-reinstall all`.
 
 ## Flashing and booting (Framework 13)
 
@@ -55,9 +66,15 @@ The disk image is `output/images/sunday.img`.
 3. Boot from the USB stick. On the first boot, Sunday creates its data partition in the
    rest of the stick's free space.
 
-On boot, tty1 shows Sunday's Home screen (`sunday-ui`, decisions D23). The Phase 0
+On boot, tty1 shows Sunday's sign-in screen (`sunday-ui`, decisions D23). The Phase 0
 image is a development image: press Ctrl+Alt+F2 for the console and log in as `root`
-with no password (see decisions D16). Ctrl+Alt+F1 goes back to Home.
+with no password (see decisions D16). Ctrl+Alt+F1 goes back to Sunday.
+
+**Signing in** takes your email, asked once, and a touch on a security key, once a day
+(decisions D24). Before the first time, in [aut.hair](https://github.com/austinkregel/aut.hair)
+v1.9.0 or later:
+1. Add your key under Profile → Security Keys.
+2. As an administrator, trust compute-agent-server under Trusted Apps.
 
 **Powerwash** erases the data partition and re-creates it empty. Request it by picking
 "Sunday: Powerwash" in the boot menu, or by running `systemctl start factory-reset.target`

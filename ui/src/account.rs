@@ -1,0 +1,110 @@
+//! What Sunday remembers about the person between starts: their email, and the
+//! server's session cookie until it expires. One file in the service's state
+//! directory, readable only by sunday-ui.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+const FILE: &str = "account.json";
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Saved {
+    email: Option<String>,
+    session: Option<Session>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Session {
+    /// The server that issued the cookie. It is never sent to another one.
+    server: String,
+    cookie: String,
+}
+
+pub struct Account {
+    dir: PathBuf,
+    server: String,
+    saved: Saved,
+}
+
+impl Account {
+    /// Reads the saved account. A file that cannot be read stops the program: going
+    /// on would overwrite it.
+    pub fn load(dir: &Path, server: &str) -> Account {
+        let path = dir.join(FILE);
+        let saved = match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("{} is damaged: {e}", path.display())),
+            Err(e) if e.kind() == ErrorKind::NotFound => Saved::default(),
+            Err(e) => panic!("cannot read {}: {e}", path.display()),
+        };
+        Account { dir: dir.to_owned(), server: server.to_owned(), saved }
+    }
+
+    pub fn email(&self) -> Option<&str> {
+        self.saved.email.as_deref()
+    }
+
+    pub fn set_email(&mut self, email: String) {
+        self.saved.email = Some(email);
+        self.save();
+    }
+
+    pub fn session(&self) -> Option<&str> {
+        self.saved.session.as_ref().filter(|s| s.server == self.server).map(|s| s.cookie.as_str())
+    }
+
+    pub fn set_session(&mut self, cookie: Option<String>) {
+        self.saved.session = cookie.map(|cookie| Session { server: self.server.clone(), cookie });
+        self.save();
+    }
+
+    /// Replaces the file in one step, so a power cut leaves the old or the new one.
+    fn save(&self) {
+        let path = self.dir.join(FILE);
+        let temporary = self.dir.join(format!("{FILE}.new"));
+        let write = || -> std::io::Result<()> {
+            let mut file = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&temporary)?;
+            file.write_all(&serde_json::to_vec(&self.saved)?)?;
+            file.sync_all()?;
+            fs::rename(&temporary, &path)?;
+            File::open(&self.dir)?.sync_all()
+        };
+        write().unwrap_or_else(|e| panic!("cannot save {}: {e}", path.display()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn remembers_email_and_session() {
+        let dir = crate::testing::temporary_directory("account");
+        let mut account = Account::load(&dir, "https://a.example");
+        assert_eq!((account.email(), account.session()), (None, None));
+        account.set_email("person@example.com".into());
+        account.set_session(Some("cookie".into()));
+
+        let mut again = Account::load(&dir, "https://a.example");
+        assert_eq!((again.email(), again.session()), (Some("person@example.com"), Some("cookie")));
+        assert_eq!(fs::metadata(dir.join(FILE)).unwrap().permissions().mode() & 0o777, 0o600);
+
+        // A session is only ever used with the server that gave it.
+        assert_eq!(Account::load(&dir, "https://b.example").session(), None);
+
+        again.set_session(None);
+        assert_eq!(Account::load(&dir, "https://a.example").session(), None);
+    }
+
+    #[test]
+    #[should_panic(expected = "is damaged")]
+    fn a_damaged_file_stops_the_program() {
+        let dir = crate::testing::temporary_directory("damaged");
+        fs::write(dir.join(FILE), "{").unwrap();
+        Account::load(&dir, "https://a.example");
+    }
+}

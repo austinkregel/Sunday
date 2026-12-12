@@ -29,6 +29,8 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 /// much it isn't.
 const ASK_AFTER: Duration = Duration::from_secs(10);
 const LOST_AFTER: Duration = Duration::from_secs(25);
+/// How long the server has to hear a goodbye.
+const CLOSE_WITHIN: Duration = Duration::from_millis(500);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum ConnectError {
@@ -171,6 +173,16 @@ impl Link {
     /// Whether everything is on its way.
     fn flush(&mut self) -> Result<bool, String> {
         unless_waiting(self.socket.flush()).map(|done| done.is_some())
+    }
+
+    /// Says goodbye, and waits until the server has heard that and all before it. Just letting
+    /// go of a connection can lose what was sent last.
+    pub fn close(mut self) {
+        let until = Instant::now() + CLOSE_WITHIN;
+        let (_, nobody) = mailbox::<()>();
+        if unless_waiting(self.socket.close(None)).is_ok() {
+            while matches!(self.next(&nobody, Some(until)), Ok(Next::Said(_))) {}
+        }
     }
 
     /// Waits for the server to say something, for something in the mailbox, or for the time.

@@ -655,8 +655,59 @@ fn closes_what_it_started_when_home_gives_up() {
     let (connecting, mut peer) = Connecting::start("home_after_start");
     peer.say("shell_list_result", listing(json!([])));
     peer.expect("shell_start");
-    peer.say("shell_started", json!({ "session": "new", "clientId": MACHINE, "user": "ada" }));
+    // It has asked for a terminal, and the server hasn't named it yet.
     connecting.orders.send(Order::End);
+    peer.expect_quiet();
+    peer.say("shell_started", json!({ "session": "new", "clientId": MACHINE, "user": "ada" }));
     assert_eq!(peer.expect("shell_close"), json!({ "session": "new" }));
     assert_eq!(connecting.result(), Ok(None));
+}
+
+/// Gives one the terminal it wants to go back to, and says that it has ended.
+fn ended(peer: &mut Peer, session: &str) {
+    assert_eq!(peer.expect("shell_attach"), json!({ "clientId": MACHINE, "session": session, "offset": 0 }));
+    peer.say("shell_attached", json!({ "session": session, "user": "ada", "offset": 0, "end": 40 }));
+    peer.say("shell_output", json!({ "session": session, "data": "Login timed out after 60 seconds.", "offset": 40 }));
+    peer.say("shell_closed", json!({ "session": session, "reason": "exit status 1" }));
+    // The server has no answer to this: it knows of no such terminal any more.
+    assert_eq!(peer.expect("shell_detach"), json!({ "session": session }));
+}
+
+#[test]
+fn passes_over_terminals_that_have_ended() {
+    let (connecting, mut peer) = Connecting::start("have_ended");
+    peer.say("shell_list_result", listing(json!([
+        { "session": "older", "user": "ada", "started": 4 },
+        { "session": "old", "user": "ada", "started": 5 },
+    ])));
+    ended(&mut peer, "old");
+    ended(&mut peer, "older");
+    assert_eq!(peer.expect("shell_start"), json!({ "clientId": MACHINE, "user": "ada" }));
+    peer.say("shell_started", json!({ "session": "new", "clientId": MACHINE, "user": "ada" }));
+    peer.say("shell_attached", json!({ "session": "new", "user": "ada", "offset": 0, "end": 0 }));
+    assert_eq!(peer.expect("shell_detach"), json!({ "session": "new" }));
+    peer.say("shell_detached", json!({ "session": "new", "reason": "detached" }));
+    assert_eq!(connecting.result().unwrap().expect("a terminal").session, "new");
+}
+
+#[test]
+fn says_why_a_login_ended_at_once() {
+    let (connecting, mut peer) = Connecting::start("at_once");
+    peer.say("shell_list_result", listing(json!([])));
+    peer.expect("shell_start");
+    peer.say("shell_started", json!({ "session": "new", "clientId": MACHINE, "user": "ada" }));
+    peer.say("shell_attached", json!({ "session": "new", "user": "ada", "offset": 0, "end": 0 }));
+    peer.say("shell_output", json!({ "session": "new", "data": "login: no such terminal\r\n", "offset": 25 }));
+    peer.say("shell_closed", json!({ "session": "new", "reason": "exit status 1" }));
+    assert_eq!(connecting.result().unwrap_err(), "studio ended the login at once: login: no such terminal");
+}
+
+#[test]
+fn passes_on_that_the_machine_was_lost() {
+    let (connecting, mut peer) = Connecting::start("machine_lost");
+    peer.say("shell_list_result", listing(json!([])));
+    peer.expect("shell_start");
+    peer.say("shell_started", json!({ "session": "new", "clientId": MACHINE, "user": "ada" }));
+    peer.say("shell_detached", json!({ "session": "new", "reason": "the agent's connection was lost" }));
+    assert_eq!(connecting.result().unwrap_err(), "the agent's connection was lost");
 }

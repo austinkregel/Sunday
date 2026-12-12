@@ -1122,8 +1122,8 @@ replaces the pairing code and the password form that were still candidates.
   trying again can't fix stops with the reason and a button.
 - **Different from the design system's SignIn page:** no PIN step and no pairing code;
   an email field; no device name, since a device has no name of its own yet. The
-  connecting ring stands still, as the design has it for reduced motion: turning it
-  would redraw the screen all the time while waiting for a key. `title-lg` is drawn
+  connecting ring turns in 30 steps a second, each a drawing of its own (2026-12-12; until
+  then it stood still, and the user took that for a screen that hangs). `title-lg` is drawn
   without its -0.01 em letter spacing, which the text renderer can't do.
 - **"Use a different email" never has the focus unasked.** A YubiKey can also act as a
   keyboard that types a code and Enter when it is touched, which would press it.
@@ -1259,9 +1259,9 @@ The first kind of session. The user's decisions behind it:
 
 **What it needs from the server and the agents:** login terminals and the `end` field of
 `shell_attached`, which says how much of the output came before. Sunday uses it to leave old
-questions from programs unanswered, such as which colours the screen has. compute-agent
-0.0.56 and compute-agent-server 0.3.0 have the terminals but not that field, and Sunday
-doesn't connect without it.
+questions from programs unanswered, such as which colours the screen has. Both are there
+from compute-agent 0.0.57 and compute-agent-server 0.3.1 (released 2026-12-12). The versions
+just before have the terminals but not that field, and Sunday doesn't connect without it.
 
 **How a session runs:**
 - systemd holds a socket for each console (`sunday-session@2.socket` to `@11`). Home
@@ -1291,7 +1291,22 @@ Atkinson Hyperlegible Mono has no arrows, Greek, Cyrillic or symbols, so DejaVu 
 has those. **A machine can't read Sunday's clipboard**, but can write to it (OSC 52).
 
 **What Sunday keeps:** the account used on each machine, in `account.json` with the email.
-Never a password.
+Never a password. A machine's row has "Account…" beside "Terminal" once there is one, to
+change it before opening.
+
+**A terminal that has ended is no answer (2026-12-12).** On the device, opening a terminal
+waited 20 seconds and then said "the server doesn't answer". PROVEN in the sandbox, with the
+same words and the same 20 seconds: the terminal had already ended when Sunday attached. The
+server says so with `shell_closed`, forgets the terminal, and leaves the `shell_detach` that
+follows unanswered; Sunday listened only for that answer. Now:
+- One that was left open and has ended is passed over: Sunday takes the next one, or starts a
+  new one. An agent keeps ended ones for an hour, and `login` ends by itself after 60 seconds
+  without a password, so an attempt that fails leaves one behind.
+- When a new one ends at once, Home shows the last line it printed.
+- A terminal that was started for nothing is closed, also when the person cancels before the
+  server has named it.
+
+INFERRED, not seen: which of the first two it was on the user's machines.
 
 **Where it differs from the design:** the picker asks for the account as well. It opens in
 the middle of the screen. Over a session there are three notices the design doesn't have:

@@ -12,7 +12,7 @@ use jiff::Timestamp;
 use crate::Message;
 use crate::battery::Reading;
 use crate::clock::Clock;
-use crate::desk::{COLUMNS, Sheet, Stop, Terminal, Tile};
+use crate::desk::{COLUMNS, RowButton, Sheet, Stop, Terminal, Tile};
 use crate::icons::{Icon, icon};
 use crate::model::{Control, List, Model, Press};
 use crate::server::Machine;
@@ -282,26 +282,31 @@ fn machines<'a>(v: &View<'a>, list: &'a List) -> Element<'a, Message> {
     container(widgets::list(rows)).width(Length::Fill).style(filled(PALETTE.surface, None, radius::LG)).into()
 }
 
-/// `focus`: the keyboard is on the row, or on its button.
-fn machine_row<'a>(v: &View<'a>, machine: &'a Machine, corners: iced::border::Radius, focus: Option<bool>) -> Element<'a, Message> {
+/// `focus`: the keyboard is on the row, or on one of its buttons.
+fn machine_row<'a>(v: &View<'a>, machine: &'a Machine, corners: iced::border::Radius, focus: Option<Option<RowButton>>) -> Element<'a, Message> {
     let p = PALETTE;
     let terminal = v.model.desk.terminal(machine.id());
     let lead = if machine.connected { p.ink } else { p.ink_muted };
     let text = column![styled(machine.name(), ts::BODY_STRONG).wrapping(Wrapping::None), status_line(v, machine, &terminal)]
         .width(Length::Fill)
         .clip(true);
-    let press = Message::PressIn(Press::Button(machine.id().to_owned()));
-    let on_button = focus == Some(true);
+    let buttons = v.model.desk.buttons(machine);
+    let press = |button| Message::PressIn(Press::Button(machine.id().to_owned(), button));
+    let on = |button| focus == Some(Some(button));
+    let account = buttons
+        .contains(&RowButton::Account)
+        .then(|| widgets::push("Account…", Kind::Quiet, on(RowButton::Account), press(RowButton::Account)));
     let action = match terminal {
-        Terminal::Opening(_) => widgets::push("Cancel", Kind::Secondary, on_button, press),
+        Terminal::Opening(_) => widgets::push("Cancel", Kind::Secondary, on(RowButton::Terminal), press(RowButton::Terminal)),
         _ => {
-            let does = v.model.desk.has_button(machine).then_some(press);
-            widgets::push_icon(Icon::Terminal, "Terminal", Kind::Secondary, on_button, does)
+            let does = buttons.contains(&RowButton::Terminal).then(|| press(RowButton::Terminal));
+            widgets::push_icon(Icon::Terminal, "Terminal", Kind::Secondary, on(RowButton::Terminal), does)
         }
     };
-    let content = row![icon(Icon::Machine, size::ICON_SIZE, lead), text, action].spacing(sp::S4).align_y(Alignment::Center);
+    let actions = row![account, action].spacing(sp::S2);
+    let content = row![icon(Icon::Machine, size::ICON_SIZE, lead), text, actions].spacing(sp::S4).align_y(Alignment::Center);
     let choose = machine.connected.then(|| Message::PressIn(Press::Row(machine.id().to_owned())));
-    let row = widgets::list_row(content, size::ROW_HEIGHT_TALL, corners, focus == Some(false), choose);
+    let row = widgets::list_row(content, size::ROW_HEIGHT_TALL, corners, focus == Some(None), choose);
     if v.model.picked().is_some_and(|picked| picked.id() == machine.id()) {
         let fill = move |_: &iced::Theme| container::Style {
             background: Some(p.surface_selected.into()),

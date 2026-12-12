@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 
-use crate::desk::{self, Desk, Sheet, Stop, Terminal, Towards};
+use crate::desk::{self, Desk, RowButton, Sheet, Stop, Terminal, Towards};
 use crate::join::{Row, Screen, Step as RowStep, Wifi};
 use crate::server::Machine;
 use crate::sessions;
@@ -52,8 +52,8 @@ pub enum Control {
 pub enum Press {
     Stop(Stop),
     Row(String),
-    /// The button in a machine's row.
-    Button(String),
+    /// A button in a machine's row.
+    Button(String, RowButton),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -517,17 +517,21 @@ impl Model {
         match press {
             Press::Stop(stop) => self.desk.choose(stop),
             Press::Row(id) => {
-                self.desk.at_row(&id, false);
-                self.pick(&id);
+                self.desk.at_row(&id, None);
+                self.pick(&id, Control::Choice);
             }
-            Press::Button(id) => {
-                self.desk.at_row(&id, true);
+            Press::Button(id, RowButton::Account) => {
+                self.desk.at_row(&id, Some(RowButton::Account));
+                self.pick(&id, Control::Field);
+            }
+            Press::Button(id, RowButton::Terminal) => {
+                self.desk.at_row(&id, Some(RowButton::Terminal));
                 match self.desk.terminal(&id) {
                     Terminal::Opening(slot) => self.desk.cancel(slot),
                     Terminal::Running(slot) => self.desk.show(slot),
                     Terminal::None | Terminal::Failed(_) => match self.desk.accounts.get(&id).cloned() {
                         Some(account) if self.desk.free().is_some() => self.open(&id, account),
-                        _ => self.pick(&id),
+                        _ => self.pick(&id, Control::Choice),
                     },
                 }
             }
@@ -535,8 +539,9 @@ impl Model {
         self.settle();
     }
 
-    /// Asks which session to open on a machine, if any can be.
-    fn pick(&mut self, id: &str) {
+    /// Asks which session to open on a machine, if any can be. The keyboard starts on `at`,
+    /// or where something is missing.
+    fn pick(&mut self, id: &str, at: Control) {
         let Phase::Home { list: Some(list) } = &self.phase else { return };
         let Some(machine) = list.machines.iter().find(|m| m.id() == id && m.connected) else { return };
         if !self.desk.ready() || matches!(self.desk.terminal(id), Terminal::Opening(_)) {
@@ -544,11 +549,8 @@ impl Model {
         }
         self.desk.ask(machine);
         let controls = self.controls();
-        let known = self.desk.accounts.contains_key(id) || !controls.contains(&Control::Field);
-        self.lay_over(match controls[0] {
-            Control::Choice if !known => Control::Field,
-            first => first,
-        });
+        let at = if self.desk.accounts.contains_key(id) { at } else { Control::Field };
+        self.lay_over(if controls.contains(&at) { at } else { controls[0] });
     }
 
     fn open(&mut self, id: &str, account: String) {
@@ -599,7 +601,10 @@ impl Model {
             Control::Machines => {
                 if let Some((machine, button)) = self.desk.row(self.machines()) {
                     let id = machine.id().to_owned();
-                    self.press_in(if button { Press::Button(id) } else { Press::Row(id) });
+                    self.press_in(match button {
+                        Some(button) => Press::Button(id, button),
+                        None => Press::Row(id),
+                    });
                 }
             }
             Control::Choice | Control::Open => self.open_picked(),
@@ -959,15 +964,36 @@ mod tests {
         m.hear_sessions(sessions::Event::Report { slot: 2, report: desk::tests::report("studio", Some(1), crate::session::State::Finished) }, now());
         m.hear_sessions(sessions::Event::Gone(2), now());
         m.step(Towards::Left);
+        m.step(Towards::Left);
         m.activate();
         assert_eq!(m.focus, Some(Control::Choice));
         assert!(matches!(m.sheet(), Some(Sheet::Open { account, .. }) if account == "ada"));
         m.back();
         assert_eq!((m.sheet(), m.focus), (None, Some(Control::Machines)));
         m.step(Towards::Right);
+        m.step(Towards::Right);
         m.activate();
         assert!(matches!(sessions.try_recv(), Ok(sessions::Command::Open { slot: 2, .. })));
         assert!(commands.try_recv().is_err(), "nothing new to remember");
+    }
+
+    #[test]
+    fn the_account_can_be_changed_after_a_failure() {
+        let (mut m, commands, sessions) = home(&["studio"]);
+        m.desk.accounts.insert("studio".into(), "ada".into());
+        m.press_in(Press::Button("studio".into(), RowButton::Terminal));
+        assert!(matches!(sessions.try_recv(), Ok(sessions::Command::Open { open, .. }) if open.user == "ada"));
+        let failed = crate::session::State::Failed { why: "no answer".into() };
+        m.hear_sessions(sessions::Event::Report { slot: 2, report: desk::tests::report("studio", None, failed) }, now());
+        m.hear_sessions(sessions::Event::Gone(2), now());
+
+        m.press_in(Press::Button("studio".into(), RowButton::Account));
+        assert_eq!(m.focus, Some(Control::Field));
+        assert!(matches!(m.sheet(), Some(Sheet::Open { account, .. }) if account == "ada"), "it is there to change");
+        m.typed("root".into());
+        m.press(Control::Open);
+        assert!(matches!(sessions.try_recv(), Ok(sessions::Command::Open { open, .. }) if open.user == "root"));
+        assert!(matches!(commands.try_recv(), Ok(Command::Login { account, .. }) if account == "root"));
     }
 
     #[test]

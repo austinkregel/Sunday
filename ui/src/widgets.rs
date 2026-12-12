@@ -1,12 +1,16 @@
 //! The design system's controls, for every screen to share: buttons, the text field,
 //! list rows, status marks, the banner, and the ring around whatever has the keyboard.
 
+use std::sync::LazyLock;
+use std::time::{Duration, Instant};
+
+use iced::advanced::svg::Renderer as _;
 use iced::advanced::widget::{Operation, Tree};
-use iced::advanced::{Clipboard, Layout, Renderer as _, Shell, Widget, layout, mouse, overlay, renderer};
+use iced::advanced::{self, Clipboard, Layout, Renderer as _, Shell, Widget, layout, mouse, overlay, renderer};
 use iced::widget::text::Wrapping;
 use iced::border::Radius;
 use iced::widget::{button, center, column, container, mouse_area, opaque, row, scrollable, space, stack, svg, text_input};
-use iced::{Alignment, Border, Color, Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector};
+use iced::{Alignment, Border, Color, Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector, window};
 
 use crate::icons::{Icon, icon};
 use crate::style::tokens::{radius, shadow, size, space as sp, text_style as ts};
@@ -24,6 +28,10 @@ const SHOW_ROOM: f32 = 76.0;
 /// the focus ring.
 const BAR: f32 = 4.0;
 const BAR_MARGIN: f32 = 6.0;
+/// The connecting ring goes round in this many steps, one second in all. Drawing it as often
+/// as the screen could show it would keep the GPU busy for a small ring.
+const STEPS: u32 = 30;
+const STEP: Duration = Duration::from_nanos(1_000_000_000 / STEPS as u64);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -214,25 +222,77 @@ pub fn list_row<'a, M: Clone + 'a>(
 pub enum Mark {
     Online,
     Offline,
-    /// A ring open a quarter. It stands still, as the design has it with reduced motion.
+    /// A ring open a quarter, which turns: something is being waited for.
     Connecting,
 }
 
-pub fn mark<'a>(which: Mark) -> svg::Svg<'a> {
+pub fn mark<'a, M: 'a>(which: Mark) -> Element<'a, M> {
     const ONLINE: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5"/></svg>"#;
     const OFFLINE: &[u8] =
         br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4" fill="none" stroke="black" stroke-width="2"/></svg>"#;
-    const CONNECTING: &[u8] =
-        br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M7.83 7.83A4 4 0 1 1 7.83 2.17" fill="none" stroke="black" stroke-width="2"/></svg>"#;
     let (bytes, color) = match which {
         Mark::Online => (ONLINE, PALETTE.status_online),
         Mark::Offline => (OFFLINE, PALETTE.status_offline),
-        Mark::Connecting => (CONNECTING, PALETTE.status_connecting),
+        Mark::Connecting => return Element::new(Turning),
     };
     svg(svg::Handle::from_memory(bytes))
         .width(size::STATUS_DOT)
         .height(size::STATUS_DOT)
         .style(move |_, _| svg::Style { color: Some(color) })
+        .into()
+}
+
+/// The connecting ring. All of them turn together. Each step is a drawing of its own: iced's
+/// software renderer turns a drawing around the wrong point.
+struct Turning;
+
+impl Turning {
+    fn now() -> svg::Handle {
+        static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+        static RINGS: LazyLock<Vec<svg::Handle>> = LazyLock::new(|| (0..STEPS).map(Turning::at).collect());
+        let step = START.elapsed().as_nanos() / STEP.as_nanos() % u128::from(STEPS);
+        RINGS[step as usize].clone()
+    }
+
+    fn at(step: u32) -> svg::Handle {
+        let angle = step as f32 * 360.0 / STEPS as f32;
+        svg::Handle::from_memory(format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path transform="rotate({angle} 5 5)" d="M7.83 7.83A4 4 0 1 1 7.83 2.17" fill="none" stroke="black" stroke-width="2"/></svg>"#
+        ).into_bytes())
+    }
+}
+
+impl<M> Widget<M, Theme, Renderer> for Turning {
+    fn size(&self) -> Size<Length> {
+        Size::new(size::STATUS_DOT.into(), size::STATUS_DOT.into())
+    }
+
+    fn layout(&mut self, _: &mut Tree, _: &Renderer, _: &layout::Limits) -> layout::Node {
+        layout::Node::new(Size::new(size::STATUS_DOT, size::STATUS_DOT))
+    }
+
+    fn update(
+        &mut self,
+        _: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        _: mouse::Cursor,
+        _: &Renderer,
+        _: &mut dyn Clipboard,
+        shell: &mut Shell<'_, M>,
+        viewport: &Rectangle,
+    ) {
+        if let Event::Window(window::Event::RedrawRequested(now)) = event
+            && layout.bounds().intersects(viewport)
+        {
+            shell.request_redraw_at(*now + STEP);
+        }
+    }
+
+    fn draw(&self, _: &Tree, renderer: &mut Renderer, _: &Theme, _: &renderer::Style, layout: Layout<'_>, _: mouse::Cursor, viewport: &Rectangle) {
+        let ring = advanced::svg::Svg::new(Turning::now()).color(PALETTE.status_connecting);
+        renderer.draw_svg(ring, layout.bounds(), *viewport);
+    }
 }
 
 /// Something under way: the connecting ring and what it is.

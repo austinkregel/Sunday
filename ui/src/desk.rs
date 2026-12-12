@@ -68,6 +68,15 @@ pub enum Sheet {
     End(u8),
 }
 
+/// The buttons in a machine's row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowButton {
+    /// Asks for the account to use, before a terminal is opened.
+    Account,
+    /// Opens the terminal, shows it, or stops it from being opened.
+    Terminal,
+}
+
 /// What a machine's row can do about its terminal.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Terminal<'a> {
@@ -102,8 +111,8 @@ pub struct Desk {
     pub sheet: Option<Sheet>,
     stop: Option<Stop>,
     row: Option<String>,
-    /// The keyboard is on the row's button.
-    in_row: bool,
+    /// The keyboard is on this button of the row.
+    in_row: Option<RowButton>,
     typed: Option<(String, Instant)>,
 }
 
@@ -341,18 +350,29 @@ impl Desk {
         });
     }
 
-    /// The machine the keyboard is on, or would be on, and whether it is on its button.
-    pub fn row<'m>(&self, machines: &'m [Machine]) -> Option<(&'m Machine, bool)> {
+    /// The machine the keyboard is on, or would be on, and which of its buttons.
+    pub fn row<'m>(&self, machines: &'m [Machine]) -> Option<(&'m Machine, Option<RowButton>)> {
         let there = machines.iter().find(|machine| Some(machine.id()) == self.row.as_deref());
         match there {
-            Some(machine) => Some((machine, self.in_row && self.has_button(machine))),
-            None => machines.first().map(|machine| (machine, false)),
+            // The other one may have gone meanwhile.
+            Some(machine) => {
+                let buttons = self.buttons(machine);
+                Some((machine, self.in_row.and_then(|at| buttons.iter().find(|b| **b == at).or(buttons.last())).copied()))
+            }
+            None => machines.first().map(|machine| (machine, None)),
         }
     }
 
-    /// Whether the row's button does anything now.
-    pub fn has_button(&self, machine: &Machine) -> bool {
-        self.ready() && (matches!(self.terminal(machine.id()), Terminal::Opening(_) | Terminal::Running(_)) || can_open(machine))
+    /// The buttons of a row that do something now, from left to right. The account is there
+    /// to change once there is one; before that, Terminal asks for it.
+    pub fn buttons(&self, machine: &Machine) -> Vec<RowButton> {
+        match self.terminal(machine.id()) {
+            _ if !self.ready() => vec![],
+            Terminal::Opening(_) | Terminal::Running(_) => vec![RowButton::Terminal],
+            Terminal::None | Terminal::Failed(_) if !can_open(machine) => vec![],
+            Terminal::None | Terminal::Failed(_) if self.accounts.contains_key(machine.id()) => vec![RowButton::Account, RowButton::Terminal],
+            Terminal::None | Terminal::Failed(_) => vec![RowButton::Terminal],
+        }
     }
 
     /// How far down the list the keyboard is, from 0 to 1.
@@ -362,11 +382,15 @@ impl Desk {
     }
 
     pub fn step_rows(&mut self, towards: Towards, machines: &[Machine]) {
-        let Some((here, _)) = self.row(machines) else { return };
+        let Some((here, button)) = self.row(machines) else { return };
         let at = machines.iter().position(|machine| machine.id() == here.id()).expect("row() is one of them");
         let to = match towards {
             Towards::Left | Towards::Right => {
-                self.in_row = towards == Towards::Right && self.has_button(here);
+                // The row itself comes before its buttons.
+                let buttons = self.buttons(here);
+                let stop = button.map_or(0, |button| 1 + buttons.iter().position(|b| *b == button).expect("row() gives one of them"));
+                let next = if towards == Towards::Right { (stop + 1).min(buttons.len()) } else { stop.saturating_sub(1) };
+                self.in_row = next.checked_sub(1).map(|i| buttons[i]);
                 at
             }
             Towards::Up => at.saturating_sub(1),
@@ -375,7 +399,7 @@ impl Desk {
             Towards::Last => machines.len() - 1,
         };
         if to != at {
-            self.in_row = false;
+            self.in_row = None;
         }
         self.row = Some(machines[to].id().to_owned());
     }
@@ -391,13 +415,13 @@ impl Desk {
         let found = ahead.iter().chain(passed).find(|machine| machine.name().to_lowercase().starts_with(&word));
         if let Some(machine) = found {
             self.row = Some(machine.id().to_owned());
-            self.in_row = false;
+            self.in_row = None;
         }
         self.typed = Some((word, now));
     }
 
     /// A click put it there.
-    pub fn at_row(&mut self, machine: &str, button: bool) {
+    pub fn at_row(&mut self, machine: &str, button: Option<RowButton>) {
         self.row = Some(machine.to_owned());
         self.in_row = button;
     }
@@ -566,7 +590,7 @@ pub mod tests {
     fn finds_what_runs() {
         let (handle, commands) = test_handle();
         let mut desk = Desk::default();
-        assert!(!desk.has_button(&machine("studio")));
+        assert!(desk.buttons(&machine("studio")).is_empty());
         desk.hear(Event::Ready { handle, running: vec![2, 4] });
         assert_eq!((desk.free(), desk.running()), (Some(3), 0));
         let lost = State::Reconnecting { since: 5, why: "no answer".into() };
@@ -626,23 +650,35 @@ pub mod tests {
         let machines = [machine("attic"), machine("Studio"), offline];
         let at = |desk: &Desk| desk.row(&machines).map(|(machine, button)| (machine.name().to_owned(), button)).unwrap();
         let is = |name: &str, button| (name.to_owned(), button);
-        assert_eq!(at(&desk), is("attic", false));
+        assert_eq!(at(&desk), is("attic", None));
         desk.step_rows(Towards::Right, &machines);
-        assert_eq!(at(&desk), is("attic", true));
+        assert_eq!(at(&desk), is("attic", Some(RowButton::Terminal)));
         desk.step_rows(Towards::Down, &machines);
-        assert_eq!(at(&desk), is("Studio", false));
+        assert_eq!(at(&desk), is("Studio", None));
         desk.step_rows(Towards::Last, &machines);
         desk.step_rows(Towards::Right, &machines);
-        assert_eq!(at(&desk), is("stable", false), "its button does nothing");
+        assert_eq!(at(&desk), is("stable", None), "its button does nothing");
+
+        // Once there is an account, there is a button to change it.
+        desk.accounts.insert("attic".into(), "ada".into());
+        desk.step_rows(Towards::First, &machines);
+        let mut go = |towards| {
+            desk.step_rows(towards, &machines);
+            at(&desk).1
+        };
+        let right = [Some(RowButton::Account), Some(RowButton::Terminal), Some(RowButton::Terminal)];
+        assert_eq!([(); 3].map(|()| go(Towards::Right)), right);
+        assert_eq!([(); 3].map(|()| go(Towards::Left)), [Some(RowButton::Account), None, None]);
+        desk.step_rows(Towards::Last, &machines);
 
         let now = Instant::now();
         desk.letters("s", &machines, now);
-        assert_eq!(at(&desk), is("Studio", false), "round to the next");
+        assert_eq!(at(&desk), is("Studio", None), "round to the next");
         desk.letters("t", &machines, now);
-        assert_eq!(at(&desk), is("Studio", false));
+        assert_eq!(at(&desk), is("Studio", None));
         desk.letters("a", &machines, now);
-        assert_eq!(at(&desk), is("stable", false));
+        assert_eq!(at(&desk), is("stable", None));
         desk.letters("a", &machines, now + SAME_WORD);
-        assert_eq!(at(&desk), is("attic", false));
+        assert_eq!(at(&desk), is("attic", None));
     }
 }

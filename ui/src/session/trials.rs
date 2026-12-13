@@ -16,7 +16,7 @@ use super::connect::connect as connect_to;
 use super::control::Control;
 use super::link::{Mailbox, Sender, mailbox};
 use super::remote::{Follower, Listed, Screen, Wish};
-use super::{Open, Order, Report, State};
+use super::{Login, Open, Order, Report, State};
 use crate::account::{Access, Account};
 use crate::server::Server;
 use crate::testing::temporary_directory;
@@ -278,8 +278,8 @@ impl Told {
     }
 }
 
-fn open() -> Open {
-    Open { machine: MACHINE.into(), name: "studio".into(), user: "ada".into(), resume: Some(SESSION.into()) }
+fn open() -> Login {
+    Login { machine: MACHINE.into(), name: "studio".into(), user: "ada".into(), resume: Some(SESSION.into()) }
 }
 
 fn sign_in(dir: &PathBuf, server: &Server, cookie: &str) {
@@ -309,7 +309,7 @@ impl Rig {
         let told = Arc::new(Told::default());
         let watch = told.clone();
         let listener = std::os::unix::net::UnixListener::bind(dir.join("home")).unwrap();
-        let report = Report { open: open(), started: None, state: State::Connecting };
+        let report = Report { open: Open::Terminal(open()), started: None, state: State::Connecting };
         let control = Arc::new(Control::start(listener, None, report, |_| {}, move |state| {
             watch.states.lock().unwrap().push(state.clone());
             watch.changed.notify_all();
@@ -345,7 +345,8 @@ impl Rig {
     }
 
     fn resume(&self) -> Option<String> {
-        self.control.now().open.resume
+        let Open::Terminal(login) = self.control.now().open else { panic!("it is a terminal") };
+        login.resume
     }
 }
 

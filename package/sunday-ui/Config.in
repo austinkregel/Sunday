@@ -27,6 +27,7 @@ config BR2_PACKAGE_SUNDAY_UI
 	select BR2_PACKAGE_XKEYBOARD_CONFIG
 	# The hand over buttons and the text pointer over fields (D25)
 	select BR2_PACKAGE_ADWAITA_CURSORS
+	select BR2_PACKAGE_REBASE # Home offers it (D29)
 	help
 	  Sunday's own screens (ui/ in this tree), built with the gpu
 	  renderer and started full screen under Cage on tty1.

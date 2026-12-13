@@ -1,0 +1,194 @@
+//! Rebase as a session (docs/decisions.md D29). It knows nothing of sessions: this program
+//! stays as its parent, starts Cage with it inside, and talks to Home.
+//!
+//! Its own way back to Home is to show Home's console, which leaves it as it is.
+
+use std::os::fd::OwnedFd;
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use jiff::Timestamp;
+use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal, set_parent_process_death_signal};
+
+use super::control::Control;
+use super::{Open, Order, Report, State, console, key};
+use crate::threads::AbortOnPanic;
+
+const PROGRAM: &str = "rebase";
+/// How long it has to end once it is asked to.
+const ENDS_WITHIN: Duration = Duration::from_secs(5);
+
+/// Runs it to its end. Home hears how that was.
+pub fn run(slot: u8, listener: UnixListener, home: UnixStream) {
+    let mut cage = Command::new("cage");
+    cage.args(["-s", "--", PROGRAM]);
+    follow(cage, || console::show(slot).map_err(|e| format!("Sunday can't switch to {}: {e}", key(slot))), listener, Some(home));
+}
+
+/// `show` puts the session's console on the screen, which Cage waits for.
+fn follow(mut cage: Command, show: impl FnOnce() -> Result<(), String>, listener: UnixListener, home: Option<UnixStream>) {
+    let stage = Arc::new(Stage::default());
+    let report = Report { open: Open::Rebase, started: None, state: State::Connecting };
+    let ordered = stage.clone();
+    let control = Control::start(listener, home, report, move |order| ordered.hear(&order), |_| {});
+    if let Err(why) = show() {
+        return control.state(State::Failed { why });
+    }
+    let mut child = match start(&mut cage) {
+        Ok(child) => child,
+        Err(e) => return control.state(State::Failed { why: format!("Sunday can't start its screen: {e}") }),
+    };
+    stage.begins(&child);
+    control.report(|report| {
+        report.started = Some(Timestamp::now().as_millisecond());
+        report.state = State::Connected;
+    });
+    let status = child.wait().expect("a child of this program can be waited for");
+    log::info!("Rebase ended: {status}");
+    // Cage ends as the program in it did. One that was told to end may complain about it.
+    control.state(if status.success() || stage.was_told() {
+        State::Finished
+    } else {
+        State::Ended { why: "it stopped unexpectedly".to_owned() }
+    });
+}
+
+/// Without this program Home couldn't reach it, so it ends too then.
+fn start(cage: &mut Command) -> std::io::Result<Child> {
+    // SAFETY: between fork and exec, this makes one system call and allocates nothing.
+    unsafe { cage.pre_exec(|| Ok(set_parent_process_death_signal(Some(Signal::TERM))?)) };
+    cage.spawn()
+}
+
+/// The program that runs, and whether Home has told it to end, which can come first.
+#[derive(Default)]
+struct Stage(Mutex<(Option<Arc<OwnedFd>>, bool)>);
+
+impl Stage {
+    fn begins(&self, child: &Child) {
+        let process = pidfd_open(Pid::from_child(child), PidfdFlags::empty()).expect("a child of this program is there until it is waited for");
+        let mut stage = self.0.lock().expect("no thread panics with it");
+        stage.0 = Some(Arc::new(process));
+        if stage.1 {
+            end(stage.0.clone());
+        }
+    }
+
+    fn hear(&self, order: &Order) {
+        match order {
+            Order::End | Order::Close => {
+                let mut stage = self.0.lock().expect("no thread panics with it");
+                if !std::mem::replace(&mut stage.1, true) {
+                    end(stage.0.clone());
+                }
+            }
+            Order::Open(_) | Order::Hello => {}
+        }
+    }
+
+    fn was_told(&self) -> bool {
+        self.0.lock().expect("no thread panics with it").1
+    }
+}
+
+/// Asks it to end, and ends it if it doesn't.
+fn end(process: Option<Arc<OwnedFd>>) {
+    let Some(process) = process else { return };
+    // These fail only when it has ended already.
+    let _ = pidfd_send_signal(&*process, Signal::TERM);
+    thread::spawn(move || {
+        let _guard = AbortOnPanic;
+        thread::sleep(ENDS_WITHIN);
+        if pidfd_send_signal(&*process, Signal::KILL).is_ok() {
+            log::warn!("Rebase didn't end when asked to, and was ended");
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader};
+    use std::time::Instant;
+
+    use sunday_kit::testing::temporary_directory;
+
+    use super::*;
+    use crate::session::say;
+
+    /// Plays Home to a session with a shell script for Rebase.
+    struct Home {
+        line: UnixStream,
+        reports: std::io::Lines<BufReader<UnixStream>>,
+    }
+
+    impl Home {
+        fn new(name: &str, script: &str, show: impl FnOnce() -> Result<(), String> + Send + 'static) -> Home {
+            let listener = UnixListener::bind(temporary_directory(name).join("home")).expect("a socket");
+            let (line, theirs) = UnixStream::pair().expect("two ends");
+            line.set_read_timeout(Some(Duration::from_secs(3))).expect("a limit");
+            let mut shell = Command::new("sh");
+            shell.args(["-c", script]);
+            thread::spawn(move || follow(shell, show, listener, Some(theirs)));
+            let reports = BufReader::new(line.try_clone().expect("a second handle")).lines();
+            Home { line, reports }
+        }
+
+        fn next(&mut self) -> State {
+            let line = self.reports.next().expect("another report").expect("in time");
+            let report: Report = serde_json::from_str(&line).expect("a report");
+            assert_eq!((report.open, report.started.is_some()), (Open::Rebase, !matches!(report.state, State::Connecting | State::Failed { .. })));
+            report.state
+        }
+
+        fn runs(&mut self) {
+            assert_eq!((self.next(), self.next()), (State::Connecting, State::Connected));
+        }
+    }
+
+    #[test]
+    fn it_ends_by_itself() {
+        let mut home = Home::new("rebase-quit", "exit 0", || Ok(()));
+        home.runs();
+        assert_eq!(home.next(), State::Finished);
+        let mut home = Home::new("rebase-crash", "exit 101", || Ok(()));
+        home.runs();
+        assert!(matches!(home.next(), State::Ended { .. }));
+    }
+
+    #[test]
+    fn home_ends_it() {
+        for order in [Order::End, Order::Close] {
+            let mut home = Home::new("rebase-end", "exec sleep 60", || Ok(()));
+            home.runs();
+            let before = Instant::now();
+            say(&home.line, &order).expect("it listens");
+            assert_eq!(home.next(), State::Finished, "that isn't a crash");
+            assert!(before.elapsed() < ENDS_WITHIN);
+        }
+    }
+
+    #[test]
+    fn home_can_change_its_mind_before_it_runs() {
+        let (go, wait) = std::sync::mpsc::channel();
+        let mut home = Home::new("rebase-early", "exec sleep 60", move || {
+            wait.recv().expect("the test says when");
+            Ok(())
+        });
+        assert_eq!(home.next(), State::Connecting);
+        say(&home.line, &Order::Close).expect("it listens");
+        thread::sleep(Duration::from_millis(100));
+        go.send(()).expect("it waits");
+        assert_eq!((home.next(), home.next()), (State::Connected, State::Finished));
+    }
+
+    #[test]
+    fn a_hidden_console_is_said() {
+        let mut home = Home::new("rebase-hidden", "exit 0", || Err("no such console".to_owned()));
+        assert_eq!(home.next(), State::Connecting);
+        assert_eq!(home.next(), State::Failed { why: "no such console".into() });
+    }
+}

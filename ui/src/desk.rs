@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, Instant};
 
 use crate::server::Machine;
-use crate::session::{Open, Order, SLOTS, State};
+use crate::session::{Login, Open, Order, SLOTS, State};
 use crate::sessions::{Command, Event, Handle};
 
 /// Tiles side by side in the strip.
@@ -15,6 +15,7 @@ pub const COLUMNS: usize = 4;
 /// Letters typed this soon after each other are the start of one name.
 const SAME_WORD: Duration = Duration::from_secs(1);
 const STOPPED: &str = "it stopped unexpectedly";
+pub const ALL_IN_USE: &str = "All 10 session slots are in use. End a session on Home to open another.";
 
 /// A session, on the console it has from its start until it is closed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,8 +31,8 @@ pub struct Tile {
 }
 
 impl Tile {
-    /// One that has never had anything to show is said on its machine's row only.
-    fn has_begun(&self) -> bool {
+    /// One that has never had anything to show has no tile of its own.
+    pub fn has_begun(&self) -> bool {
         self.started.is_some() || self.ended.is_some()
     }
 
@@ -45,6 +46,8 @@ impl Tile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stop {
     Home,
+    /// Rebase, while it doesn't run.
+    Rebase,
     Session(u8),
     Reconnect(u8),
     Close(u8),
@@ -53,7 +56,7 @@ pub enum Stop {
 impl Stop {
     fn slot(self) -> Option<u8> {
         match self {
-            Stop::Home => None,
+            Stop::Home | Stop::Rebase => None,
             Stop::Session(slot) | Stop::Reconnect(slot) | Stop::Close(slot) => Some(slot),
         }
     }
@@ -104,8 +107,8 @@ pub struct Desk {
     tiles: BTreeMap<u8, Tile>,
     /// The consoles with a session's program on them.
     taken: BTreeSet<u8>,
-    /// Why the last session on a machine couldn't be opened.
-    failures: HashMap<String, String>,
+    /// Why the last session on a machine couldn't be opened, and under `None`, Rebase.
+    failures: HashMap<Option<String>, String>,
     /// The account last used on each machine.
     pub accounts: BTreeMap<String, String>,
     pub sheet: Option<Sheet>,
@@ -137,7 +140,7 @@ impl Desk {
                 self.taken = running.into_iter().collect();
             }
             Event::Report { slot, report } => {
-                let machine = report.open.machine.clone();
+                let machine = report.open.machine().map(str::to_owned);
                 let before = self.tiles.remove(&slot);
                 // What it says on its way out is no news.
                 if before.as_ref().is_some_and(|tile| tile.next) {
@@ -168,12 +171,12 @@ impl Desk {
                 } else if tile.has_begun() {
                     self.tiles.insert(slot, Tile { state: State::Ended { why: STOPPED.to_owned() }, ended: None, ..tile });
                 } else {
-                    self.failures.insert(tile.open.machine, STOPPED.to_owned());
+                    self.failures.insert(tile.open.machine().map(str::to_owned), STOPPED.to_owned());
                 }
             }
             Event::NotShown { slot, why } => {
                 if let Some(tile) = self.tiles.get(&slot) {
-                    self.failures.insert(tile.open.machine.clone(), format!("Sunday can't show it: {why}"));
+                    self.failures.insert(tile.open.machine().map(str::to_owned), format!("Sunday can't show it: {why}"));
                 }
             }
         }
@@ -191,9 +194,35 @@ impl Desk {
         self.tiles.insert(slot, tile);
     }
 
-    /// The tiles of the strip, after Home's.
+    /// The sessions with something to show: Rebase first, then the terminals.
     pub fn tiles(&self) -> impl Iterator<Item = (u8, &Tile)> {
-        self.tiles.iter().filter(|(_, tile)| tile.has_begun()).map(|(slot, tile)| (*slot, tile))
+        let terminals = self.tiles.iter().filter(|(_, tile)| tile.open != Open::Rebase).map(|(slot, tile)| (*slot, tile));
+        self.rebase().into_iter().chain(terminals).filter(|(_, tile)| tile.has_begun())
+    }
+
+    /// Rebase's session, if it has one.
+    pub fn rebase(&self) -> Option<(u8, &Tile)> {
+        self.tiles.iter().find(|(_, tile)| tile.open == Open::Rebase).map(|(slot, tile)| (*slot, tile))
+    }
+
+    /// Why Rebase couldn't be opened.
+    pub fn rebase_failure(&self) -> Option<&str> {
+        self.failures.get(&None).map(String::as_str)
+    }
+
+    fn open_rebase(&mut self) {
+        if !self.ready() || self.rebase().is_some() {
+            return;
+        }
+        match self.free() {
+            Some(slot) => {
+                self.failures.remove(&None);
+                self.begin(slot, Tile { open: Open::Rebase, started: None, state: State::Connecting, ended: None, next: false });
+            }
+            None => {
+                self.failures.insert(None, ALL_IN_USE.to_owned());
+            }
+        }
     }
 
     pub fn tile(&self, slot: u8) -> Option<&Tile> {
@@ -206,10 +235,10 @@ impl Desk {
     }
 
     pub fn terminal(&self, machine: &str) -> Terminal<'_> {
-        match self.tiles.iter().find(|(_, tile)| tile.open.machine == machine && !tile.has_ended()) {
+        match self.tiles.iter().find(|(_, tile)| tile.open.machine() == Some(machine) && !tile.has_ended()) {
             Some((slot, tile)) if tile.state == State::Connecting => Terminal::Opening(*slot),
             Some((slot, _)) => Terminal::Running(*slot),
-            None => self.failures.get(machine).map_or(Terminal::None, |why| Terminal::Failed(why)),
+            None => self.failures.get(&Some(machine.to_owned())).map_or(Terminal::None, |why| Terminal::Failed(why)),
         }
     }
 
@@ -235,17 +264,19 @@ impl Desk {
     /// Opens a terminal. Nothing happens without a free console; `free` says so before.
     pub fn open(&mut self, machine: &Machine, account: String) {
         // One that ended on the same machine is taken up again, on the console it has.
-        let ended = self.tiles.iter().find(|(_, tile)| tile.open.machine == machine.id() && tile.has_ended()).map(|(slot, _)| *slot);
-        if let Some(slot) = ended {
-            let tile = self.tiles.get_mut(&slot).expect("it was just found");
-            if tile.open.user != account {
-                tile.open = Open { user: account, resume: None, ..tile.open.clone() };
+        let ended = self.tiles.iter_mut().find_map(|(slot, tile)| match &mut tile.open {
+            Open::Terminal(login) if login.machine == machine.id() && matches!(tile.state, State::Ended { .. }) => Some((*slot, login)),
+            _ => None,
+        });
+        if let Some((slot, login)) = ended {
+            if login.user != account {
+                (login.user, login.resume) = (account, None);
             }
             self.reconnect(slot);
         } else if let Some(slot) = self.free() {
-            self.failures.remove(machine.id());
-            let open = Open { machine: machine.id().to_owned(), name: machine.name().to_owned(), user: account, resume: None };
-            self.begin(slot, Tile { open, started: None, state: State::Connecting, ended: None, next: false });
+            self.failures.remove(&Some(machine.id().to_owned()));
+            let login = Login { machine: machine.id().to_owned(), name: machine.name().to_owned(), user: account, resume: None };
+            self.begin(slot, Tile { open: Open::Terminal(login), started: None, state: State::Connecting, ended: None, next: false });
         }
     }
 
@@ -293,6 +324,7 @@ impl Desk {
     pub fn choose(&mut self, stop: Stop) {
         match stop {
             Stop::Home => {}
+            Stop::Rebase => self.open_rebase(),
             // There is nothing on its console before it is connected.
             Stop::Session(slot) if self.tiles.get(&slot).is_some_and(|tile| tile.state == State::Connecting) => {}
             Stop::Session(slot) => self.show(slot),
@@ -304,7 +336,7 @@ impl Desk {
     /// Del: what it asks about first is a session that runs. False if there is nothing to ask.
     pub fn delete(&mut self) -> bool {
         match self.stop() {
-            Stop::Home => false,
+            Stop::Home | Stop::Rebase => false,
             Stop::Session(slot) => {
                 self.sheet = Some(Sheet::End(slot));
                 true
@@ -320,13 +352,19 @@ impl Desk {
         let of = |(slot, tile): (u8, &Tile)| {
             if tile.has_ended() { vec![Stop::Reconnect(slot), Stop::Close(slot)] } else { vec![Stop::Session(slot)] }
         };
-        std::iter::once(vec![Stop::Home]).chain(self.tiles().map(of)).collect()
+        // Rebase is always there, as the second.
+        let is_open = self.rebase().is_some_and(|(_, tile)| tile.has_begun());
+        let rebase = (!is_open).then(|| vec![Stop::Rebase]);
+        std::iter::once(vec![Stop::Home]).chain(rebase).chain(self.tiles().map(of)).collect()
     }
 
     /// The stop the keyboard is on, or would be on.
     pub fn stop(&self) -> Stop {
         let Some(at) = self.stop else { return Stop::Home };
         let stops = self.stops();
+        if at == Stop::Rebase {
+            return stops[1][0];
+        }
         if stops.iter().flatten().any(|stop| *stop == at) {
             return at;
         }
@@ -340,14 +378,16 @@ impl Desk {
         let here = self.stop();
         let at = flat.iter().position(|stop| *stop == here).expect("stop() is one of them");
         let tile = tiles.iter().position(|tile| tile.contains(&here)).expect("and in a tile");
-        self.stop = Some(match towards {
+        let to = match towards {
             Towards::Left => flat[at.saturating_sub(1)],
             Towards::Right => *flat.get(at + 1).unwrap_or(&here),
             Towards::Up => tile.checked_sub(COLUMNS).map_or(here, |up| tiles[up][0]),
             Towards::Down => tiles.get(tile + COLUMNS).map_or(here, |down| down[0]),
             Towards::First => flat[0],
             Towards::Last => flat[flat.len() - 1],
-        });
+        };
+        // The keyboard stays on Rebase when it starts and when it ends.
+        self.stop = Some(if to == tiles[1][0] { Stop::Rebase } else { to });
     }
 
     /// The machine the keyboard is on, or would be on, and which of its buttons.
@@ -454,8 +494,8 @@ pub mod tests {
     }
 
     pub fn report(id: &str, started: Option<i64>, state: State) -> Report {
-        let open = Open { machine: id.into(), name: id.into(), user: "ada".into(), resume: started.map(|_| "t1".into()) };
-        Report { open, started, state }
+        let login = Login { machine: id.into(), name: id.into(), user: "ada".into(), resume: started.map(|_| "t1".into()) };
+        Report { open: Open::Terminal(login), started, state }
     }
 
     fn desk() -> (Desk, Receiver<Command>) {
@@ -467,6 +507,11 @@ pub mod tests {
 
     fn said(desk: &mut Desk, slot: u8, id: &str, started: Option<i64>, state: State) {
         desk.hear(Event::Report { slot, report: report(id, started, state) });
+    }
+
+    pub fn login(open: Open) -> Login {
+        let Open::Terminal(login) = open else { panic!("{open:?}") };
+        login
     }
 
     fn running(desk: &mut Desk, commands: &Receiver<Command>, id: &str) -> u8 {
@@ -485,6 +530,7 @@ pub mod tests {
         let (mut desk, commands) = desk();
         desk.open(&machine("studio"), "ada".into());
         let Ok(Command::Open { slot: 2, open }) = commands.try_recv() else { panic!() };
+        let open = login(open);
         assert_eq!((open.machine.as_str(), open.user.as_str(), open.resume), ("studio", "ada", None));
         assert_eq!(desk.terminal("studio"), Terminal::Opening(2));
         assert_eq!(desk.tiles().count(), 0, "there is nothing to switch to yet");
@@ -538,7 +584,7 @@ pub mod tests {
         assert!(commands.try_recv().is_err());
         desk.hear(Event::Gone(3));
         let Ok(Command::Open { slot: 3, open }) = commands.try_recv() else { panic!() };
-        assert_eq!(open.resume.as_deref(), Some("t1"));
+        assert_eq!(login(open).resume.as_deref(), Some("t1"));
         assert_eq!((desk.terminal("studio"), desk.tiles().count()), (Terminal::Opening(3), 2), "the tile stays");
 
         // Cancelled while it waits, it is the ended one again.
@@ -577,12 +623,12 @@ pub mod tests {
         desk.hear(Event::Gone(2));
         assert_eq!(desk.tile(2).unwrap().state, ended(STOPPED));
         desk.open(&machine("studio"), "ada".into());
-        assert!(matches!(commands.try_recv(), Ok(Command::Open { slot: 2, open }) if open.resume.as_deref() == Some("t1")));
+        assert!(matches!(commands.try_recv(), Ok(Command::Open { slot: 2, open }) if login(open.clone()).resume.as_deref() == Some("t1")));
         desk.hear(Event::Gone(2));
         assert_eq!(desk.tile(2).unwrap().state, ended(STOPPED));
         // Another account has nothing to go back to there.
         desk.open(&machine("studio"), "root".into());
-        assert!(matches!(commands.try_recv(), Ok(Command::Open { slot: 2, open }) if open.resume.is_none() && open.user == "root"));
+        assert!(matches!(commands.try_recv(), Ok(Command::Open { slot: 2, open }) if { let open = login(open.clone()); open.resume.is_none() && open.user == "root" }));
     }
 
     /// Home was started again.
@@ -600,6 +646,64 @@ pub mod tests {
         assert_eq!(commands.try_recv(), Ok(Command::Tell { slot: 4, order: Order::Close }), "the machine can't hear");
         desk.hear(Event::Gone(2));
         assert_eq!(desk.free(), Some(2));
+    }
+
+    fn rebase_says(desk: &mut Desk, slot: u8, started: Option<i64>, state: State) {
+        desk.hear(Event::Report { slot, report: Report { open: Open::Rebase, started, state } });
+    }
+
+    #[test]
+    fn rebase_from_start_to_end() {
+        let (mut desk, commands) = desk();
+        running(&mut desk, &commands, "studio");
+        desk.step_tiles(Towards::Right);
+        desk.choose(desk.stop());
+        assert_eq!(commands.try_recv(), Ok(Command::Open { slot: 3, open: Open::Rebase }));
+        desk.choose(Stop::Rebase);
+        assert!(commands.try_recv().is_err(), "it is being opened already");
+        assert_eq!((desk.stop(), desk.running()), (Stop::Rebase, 1));
+        rebase_says(&mut desk, 3, None, State::Connecting);
+        rebase_says(&mut desk, 3, Some(1), State::Connected);
+        assert_eq!((desk.stop(), desk.running()), (Stop::Session(3), 2));
+        let order: Vec<u8> = desk.tiles().map(|(slot, _)| slot).collect();
+        assert_eq!(order, [3, 2], "its place is the second, whatever its key");
+        desk.choose(desk.stop());
+        assert_eq!(commands.try_recv(), Ok(Command::Show(3)));
+        desk.end(3);
+        assert_eq!(commands.try_recv(), Ok(Command::Tell { slot: 3, order: Order::End }));
+        rebase_says(&mut desk, 3, Some(1), State::Finished);
+        desk.hear(Event::Gone(3));
+        assert_eq!((desk.stop(), desk.rebase_failure()), (Stop::Rebase, None));
+
+        // It crashes, and opens again on its key.
+        desk.choose(Stop::Rebase);
+        rebase_says(&mut desk, 3, Some(2), ended("it crashed"));
+        desk.hear(Event::Gone(3));
+        assert_eq!((desk.stop(), desk.running()), (Stop::Reconnect(3), 1));
+        commands.try_recv().unwrap();
+        desk.choose(Stop::Reconnect(3));
+        assert_eq!(commands.try_recv(), Ok(Command::Open { slot: 3, open: Open::Rebase }));
+        // Machines know nothing of it.
+        assert_eq!(desk.terminal("studio"), Terminal::Running(2));
+    }
+
+    #[test]
+    fn why_rebase_cannot_be_opened() {
+        let (mut desk, commands) = desk();
+        desk.choose(Stop::Rebase);
+        rebase_says(&mut desk, 2, None, State::Failed { why: "no screen".into() });
+        desk.hear(Event::Gone(2));
+        assert_eq!((desk.rebase_failure(), desk.tiles().count()), (Some("no screen"), 0));
+        commands.try_recv().unwrap();
+        for n in 0..10 {
+            running(&mut desk, &commands, &n.to_string());
+        }
+        desk.choose(Stop::Rebase);
+        assert_eq!((desk.rebase_failure(), commands.try_recv().is_err()), (Some(ALL_IN_USE), true));
+        desk.hear(Event::Report { slot: 2, report: report("0", Some(1), State::Finished) });
+        desk.hear(Event::Gone(2));
+        desk.choose(Stop::Rebase);
+        assert_eq!(desk.rebase_failure(), None);
     }
 
     #[test]
@@ -626,12 +730,16 @@ pub mod tests {
         };
         use Stop::*;
         assert_eq!(go(Towards::Left), Home);
+        assert_eq!(go(Towards::Right), Rebase);
         let right: Vec<Stop> = (0..4).map(|_| go(Towards::Right)).collect();
         assert_eq!(right, [Session(2), Reconnect(3), Stop::Close(3), Session(4)]);
         assert_eq!(go(Towards::Down), Session(4), "nothing is below it");
         assert_eq!(go(Towards::Last), Session(6));
         assert_eq!(go(Towards::Up), Session(2));
         assert_eq!(go(Towards::Down), Session(6));
+        assert_eq!(go(Towards::Left), Session(5));
+        assert_eq!(go(Towards::Up), Rebase);
+        assert_eq!(go(Towards::Last), Session(6));
 
         // Del asks about one that runs, and puts an ended one away at once.
         assert!(desk.delete());

@@ -5,7 +5,7 @@
 //! Left out until something backs them: the Desktop and Game sessions.
 
 use iced::widget::text::Wrapping;
-use iced::widget::{button, column, container, row, scrollable, space};
+use iced::widget::{Svg, button, column, container, row, scrollable, space};
 use iced::{Alignment, Border, Element, Length};
 use jiff::Timestamp;
 
@@ -13,10 +13,10 @@ use crate::Message;
 use crate::battery::Reading;
 use crate::clock::Clock;
 use crate::desk::{COLUMNS, RowButton, Sheet, Stop, Terminal, Tile};
-use crate::icons::{Icon, icon};
+use crate::icons::{Icon, drawn, icon};
 use crate::model::{Control, List, Model, Press};
 use crate::server::Machine;
-use crate::session::{self, SLOTS, State};
+use crate::session::{self, Open, SLOTS, State};
 use crate::style::tokens::{radius, shadow, size, space as sp, text_style as ts};
 use crate::style::{PALETTE, filled, floating, kbd, pad, styled};
 use crate::topbar;
@@ -26,6 +26,8 @@ use crate::widgets::{self, Field, Kind, Mark, TIGHT};
 pub const CONTENT: &str = "home";
 const TILE_MIN_HEIGHT: f32 = 96.0;
 const TILE_ALERT: f32 = 14.0;
+/// The design system has none for it yet. This is in its style.
+const REBASE: &[u8] = include_bytes!("../icons/rebase.svg");
 const EMPTY_ICON: f32 = 40.0;
 const EMPTY_TEXT_MAX: f32 = 520.0;
 /// The picker, and a session type in it.
@@ -87,7 +89,14 @@ fn hints<'a>(model: &Model) -> Vec<Element<'a, Message>> {
             let delete = if ended { "Close" } else { "End session…" };
             let mut hints = vec![row![widgets::hint("←", ""), widgets::hint("→", "Move")].into()];
             if model.desk.stop() != Stop::Home {
-                hints.push(widgets::hint("Enter", if ended { "Choose" } else { "Switch to it" }));
+                let does = match model.desk.stop() {
+                    Stop::Rebase => "Open it",
+                    _ if ended => "Choose",
+                    _ => "Switch to it",
+                };
+                hints.push(widgets::hint("Enter", does));
+            }
+            if !matches!(model.desk.stop(), Stop::Home | Stop::Rebase) {
                 hints.push(widgets::hint("Del", delete));
             }
             hints.push(tab);
@@ -144,12 +153,15 @@ fn sessions<'a>(v: &View<'a>) -> Element<'a, Message> {
     let p = PALETTE;
     let at = (v.model.focus == Some(Control::Sessions)).then(|| v.model.desk.stop());
     let here = column![
-        tile_top(kbd(session::key(1), true).into(), Icon::Home, "Home"),
+        tile_top(Some(kbd(session::key(1), true).into()), icon(Icon::Home, topbar::ICON, p.ink), "Home"),
         muted("Showing"),
         muted("Ctrl+Alt+F1 returns here"),
     ];
     let here = tile(here, p.surface_selected, p.accent);
     let mut tiles = vec![widgets::focus_ring(here, radius::LG, at == Some(Stop::Home))];
+    if !v.model.desk.rebase().is_some_and(|(_, tile)| tile.has_begun()) {
+        tiles.push(rebase_tile(v, at));
+    }
     tiles.extend(v.model.desk.tiles().map(|(slot, tile)| session_tile(v, slot, tile, at)));
 
     let mut strip = column![].spacing(sp::S6);
@@ -164,8 +176,8 @@ fn sessions<'a>(v: &View<'a>) -> Element<'a, Message> {
     strip.into()
 }
 
-fn tile_top<'a>(key: Element<'a, Message>, glyph: Icon, name: &'a str) -> Element<'a, Message> {
-    row![key, icon(glyph, topbar::ICON, PALETTE.ink), styled(name, ts::BODY_STRONG).wrapping(Wrapping::None)]
+fn tile_top<'a>(key: Option<Element<'a, Message>>, glyph: Svg<'a>, name: &'a str) -> Element<'a, Message> {
+    row![key, glyph, styled(name, ts::BODY_STRONG).wrapping(Wrapping::None)]
         .spacing(sp::S2)
         .align_y(Alignment::Center)
         .into()
@@ -183,11 +195,15 @@ fn tile<'a>(lines: iced::widget::Column<'a, Message>, fill: iced::Color, line: i
 
 fn session_tile<'a>(v: &View<'a>, slot: u8, session: &'a Tile, at: Option<Stop>) -> Element<'a, Message> {
     let p = PALETTE;
-    let top = tile_top(kbd(session::key(slot), false).into(), Icon::Terminal, &session.open.name);
+    let (glyph, kind) = match session.open {
+        Open::Terminal(_) => (icon(Icon::Terminal, topbar::ICON, p.ink), "Terminal"),
+        Open::Rebase => (drawn(REBASE, topbar::ICON, p.ink), "Editor"),
+    };
+    let top = tile_top(Some(kbd(session::key(slot), false).into()), glyph, session.open.name());
     let time = |at: i64| v.clock.last_seen(Timestamp::from_millisecond(at).unwrap_or(v.now), v.now);
-    let now = |which, words| row![muted("Terminal ·"), widgets::mark(which), muted(words)].spacing(TIGHT).align_y(Alignment::Center);
+    let now = |which, words| row![muted(format!("{kind} ·")), widgets::mark(which), muted(words)].spacing(TIGHT).align_y(Alignment::Center);
     let (state, more) = match &session.state {
-        State::Connected => (now(Mark::Online, "Connected"), session.started.map(|at| format!("Started {}", time(at)))),
+        State::Connected => (now(Mark::Online, if session.open == Open::Rebase { "Open" } else { "Connected" }), session.started.map(|at| format!("Started {}", time(at)))),
         State::Reconnecting { since, .. } | State::SignedOut { since } => {
             (now(Mark::Connecting, "Reconnecting…"), Some(format!("Lost the connection at {}", time(*since))))
         }
@@ -197,14 +213,33 @@ fn session_tile<'a>(v: &View<'a>, slot: u8, session: &'a Tile, at: Option<Stop>)
             let why = row![mark, styled(format!("Ended: {why}"), ts::CAPTION).color(p.status_error)].spacing(TIGHT);
             let press = |label, kind, stop| widgets::push(label, kind, at == Some(stop), Message::PressIn(Press::Stop(stop)));
             let buttons = row![
-                press("Reconnect", Kind::Secondary, Stop::Reconnect(slot)),
+                press(if session.open == Open::Rebase { "Open again" } else { "Reconnect" }, Kind::Secondary, Stop::Reconnect(slot)),
                 press("Close", Kind::Quiet, Stop::Close(slot)),
             ];
-            return tile(column![top, muted("Terminal"), why, buttons.spacing(sp::S2)], p.surface, p.line);
+            return tile(column![top, muted(kind), why, buttons.spacing(sp::S2)], p.surface, p.line);
         }
     };
-    let lines = column![top, state, more.map(muted)];
-    let stop = Stop::Session(slot);
+    pressed_tile(column![top, state, more.map(muted)], Stop::Session(slot), at)
+}
+
+/// Rebase while it doesn't run. It has a key only then.
+fn rebase_tile<'a>(v: &View<'a>, at: Option<Stop>) -> Element<'a, Message> {
+    let p = PALETTE;
+    let state = match v.model.desk.rebase_failure() {
+        _ if v.model.desk.rebase().is_some() => row![widgets::mark(Mark::Connecting), muted("Opening…")].spacing(TIGHT).align_y(Alignment::Center).into(),
+        Some(why) => {
+            let mark = container(icon(Icon::Alert, TILE_ALERT, p.status_error)).center_y(ts::CAPTION.line_height);
+            row![mark, styled(why, ts::CAPTION).color(p.status_error)].spacing(TIGHT).into()
+        }
+        None => muted("Files on your machines"),
+    };
+    let top = tile_top(None, drawn(REBASE, topbar::ICON, p.ink), "Rebase");
+    pressed_tile(column![top, muted("Editor"), state], Stop::Rebase, at)
+}
+
+/// A tile that is one button.
+fn pressed_tile<'a>(lines: iced::widget::Column<'a, Message>, stop: Stop, at: Option<Stop>) -> Element<'a, Message> {
+    let p = PALETTE;
     let control = button(tile_inside(lines))
         .padding([pad(sp::S3), pad(sp::S4)])
         .width(Length::Fill)
@@ -425,7 +460,13 @@ fn picker<'a>(v: &View<'a>, machine: &'a Machine, account: &'a str, problem: Opt
 
 /// Asks before a session is ended.
 fn end<'a>(v: &View<'a>, session: &Tile) -> Element<'a, Message> {
-    let name = &session.open.name;
+    let name = session.open.name();
+    let press = |label, control| widgets::push(label, Kind::Secondary, v.model.focus == Some(control), Message::Press(control));
+    let main = |label| widgets::push(label, Kind::Primary, v.model.focus == Some(Control::EndSession), Message::Press(Control::EndSession));
+    if session.open == Open::Rebase {
+        let body = vec!["Nothing changes on your machines.".to_owned()];
+        return widgets::dialog("Close Rebase?".to_owned(), body, vec![press("Cancel", Control::Cancel), main("Close Rebase")]);
+    }
     let body = if session.state == State::Connected {
         vec![format!("The terminal closes, and what runs in it on {name} stops."), format!("Nothing else on {name} changes.")]
     } else {
@@ -434,9 +475,7 @@ fn end<'a>(v: &View<'a>, session: &Tile) -> Element<'a, Message> {
             format!("What runs in the terminal on {name} goes on. Opening a terminal there later brings it back."),
         ]
     };
-    let press = |label, control| widgets::push(label, Kind::Secondary, v.model.focus == Some(control), Message::Press(control));
-    let main = widgets::push("End session", Kind::Primary, v.model.focus == Some(Control::EndSession), Message::Press(Control::EndSession));
-    widgets::dialog(format!("End the Terminal session on {name}?"), body, vec![press("Cancel", Control::Cancel), main])
+    widgets::dialog(format!("End the Terminal session on {name}?"), body, vec![press("Cancel", Control::Cancel), main("End session")])
 }
 
 /// The system in words. Agents send "darwin" on a Mac, the full product name on Windows

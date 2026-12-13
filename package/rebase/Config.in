@@ -1,0 +1,12 @@
+config BR2_PACKAGE_REBASE
+	bool "rebase"
+	depends on BR2_PACKAGE_HOST_RUSTC_TARGET_ARCH_SUPPORTS
+	select BR2_PACKAGE_HOST_RUSTC
+	help
+	  Rebase, the editor for the person's machines. Home offers it, and
+	  starts it under Cage on a console of its own (decisions D29).
+
+	  What it needs at run time is what sunday-ui needs, which selects it.
+
+	  The source is the folder that local/rebase in this tree links to.
+	  The build stops if there is none.

@@ -9,7 +9,7 @@ machines there. Its screens, with their place in the design:
 | Screen | Code | Design |
 |---|---|---|
 | Sign in: the email, then the key | `src/panel.rs` | SignIn, `SignInServer.dc.html` |
-| Home: sessions and machines, and opening or ending a session | `src/home.rs` | `Home.dc.html`, `HomeEmpty.dc.html`, `Sessions.dc.html`, `SessionPicker.dc.html`, Dialog |
+| Home: sessions, Rebase and machines, and opening or ending a session | `src/home.rs` | `Home.dc.html`, `HomeEmpty.dc.html`, `Sessions.dc.html`, `SessionPicker.dc.html`, Dialog |
 | A terminal on a machine | `src/terminal/` | the `term-*` colours and `mono-body` |
 | Wi-Fi: the networks, then a password | `src/networks.rs` | `Main.dc.html`, `WiFiJoin.dc.html` |
 | The top bar on all of them | `src/topbar.rs` | TopBar |
@@ -58,7 +58,7 @@ The package's `sunday-session@` units start it, through a socket that Home conne
 | Command | What it is |
 |---|---|
 | `sunday-ui` | Home, and the screens before it |
-| `sunday-ui connect <console>` | a session until its terminal is open; Home has the screen (`src/session/connect.rs`) |
+| `sunday-ui connect <console>` | a session from its start. Home has the screen until its terminal is open (`src/session/connect.rs`). For Rebase, it stays to the end (`src/session/rebase.rs`) |
 | `sunday-ui terminal` | its window, in a Cage that has taken that process over (`src/terminal/`) |
 
 | In `src/session/` | |
@@ -66,7 +66,8 @@ The package's `sunday-session@` units start it, through a socket that Home conne
 | `mod.rs` | what Home and a session say to each other |
 | `control.rs` | the session's end of that |
 | `remote.rs` | the terminal on the machine: following its output, and coming back to it after every interruption |
-| `trials.rs` | tests of the last two, against a stand-in server |
+| `rebase.rs` | Rebase as a session: it runs Cage with it inside, and speaks for it (decisions D29) |
+| `trials.rs` | tests of `control.rs` and `remote.rs`, against a stand-in server |
 
 iwd answers only root and members of the groups `wheel` and `netdev`, so the package
 puts the user `sunday-ui` in `netdev`.
@@ -84,6 +85,9 @@ Build with exactly one renderer. The build fails with neither or both.
 |---|---|---|
 | `gpu` | wgpu (Vulkan on the device) | the image |
 | `software` | tiny-skia | development displays without a usable GPU |
+
+The software renderer darkens panels with a shadow while they are on the screen: it draws the
+shadow once more each time a part of the panel changes.
 
 ## Running
 
@@ -120,7 +124,7 @@ The program ends with status 65 if the saved sign-in (`account.json`) is damaged
 device, the screen then offers to delete it (decisions D27).
 
 With an empty `SUNDAY_RUN`, opening a session says that it can't be started: that takes the
-sockets and a logind that may switch consoles.
+sockets and a logind that may switch consoles. Rebase is started as `rebase`, from the `PATH`.
 
 Screenshot with `WAYLAND_DISPLAY=wayland-1 grim shot.png`.
 

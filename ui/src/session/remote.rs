@@ -9,7 +9,7 @@ use serde_json::json;
 
 use super::control::Control;
 use super::link::{ConnectError, Link, Mailbox, Next, Said};
-use super::{Open, Order, State};
+use super::{Login, Open, Order, State};
 use crate::account::Access;
 use crate::server::Machine;
 use crate::threads::Backoff;
@@ -188,7 +188,7 @@ enum Over {
 }
 
 impl<'a, S: Screen> Follower<'a, S> {
-    pub fn new(access: &'a Access, control: &'a Control, wishes: &'a Mailbox<Wish>, screen: S, open: &Open, session: String) -> Self {
+    pub fn new(access: &'a Access, control: &'a Control, wishes: &'a Mailbox<Wish>, screen: S, open: &Login, session: String) -> Self {
         let (machine, name) = (open.machine.clone(), open.name.clone());
         Follower { access, control, wishes, screen, machine, name, session, size: None, offset: 0, old: 0, attached: false, asked: false, used: false }
     }
@@ -297,7 +297,11 @@ impl<'a, S: Screen> Follower<'a, S> {
                         self.answer(link, answers)?;
                     }
                     About::Closed { session, reason } if session == self.session => {
-                        self.control.report(|report| report.open.resume = None);
+                        self.control.report(|report| {
+                            if let Open::Terminal(login) = &mut report.open {
+                                login.resume = None;
+                            }
+                        });
                         return Ok(Over::Done(self.closed(reason)));
                     }
                     About::Detached { session, reason } if session == self.session => {

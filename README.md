@@ -3,7 +3,8 @@
 A home thin-client OS. It connects to your network (with a Wi-Fi screen before
 sign-in), lists your machines from
 [compute-agent-server](https://github.com/austinkregel/compute-agent-server), and
-opens a fullscreen terminal, desktop or game-streaming session to the one you pick.
+opens a fullscreen terminal, desktop or game-streaming session to the one you pick. Rebase,
+an editor for the files on them, comes with it.
 
 This repo is a Buildroot external tree (`BR2_EXTERNAL`, name `SUNDAY`). Buildroot
 itself is the `buildroot/` submodule, pinned to a release tag and never modified.
@@ -19,12 +20,13 @@ and why, and it overrides anything else in the repo.
 | `external.desc`, `Config.in`, `external.mk` | The files Buildroot requires for an external tree; `external.mk` also builds kbd's optional programs for `setlogcons` |
 | `configs/sunday_framework13_defconfig` | The build configuration for the Framework 13 (12th-gen Intel) |
 | `board/framework13/` | Kernel fragment, disk layout, boot entries, root filesystem overlay, post-build and post-image scripts |
-| `package/` | Buildroot packages of our own: `sunday-ui`, and the mouse pointers it uses |
+| `package/` | Buildroot packages of our own: `sunday-ui`, Rebase (an editor for your machines), and the mouse pointers they use |
 | `patches/` | Our patches to Buildroot's packages, by package name |
 | `ui/` | `sunday-ui`, Sunday's own screens in Rust and iced (see [ui/README.md](ui/README.md)) |
 | `tools/import-design-system` | Copies the design system's tokens and icons into `ui/kit/design/` |
 | `tools/dev-display` | A headless Wayland display, viewed over VNC, for running `sunday-ui` on a build host |
 | `local/server.env` | The address of your compute-agent-server (gitignored; you create it) |
+| `local/rebase` | A link to the source of Rebase's port (gitignored; you create it) |
 | `docs/decisions.md` | Decisions and research findings |
 | `dl/` | Source downloads for this project only (gitignored) |
 | `output/` | Build output (gitignored) |
@@ -38,6 +40,12 @@ mkdir -p local
 echo 'SUNDAY_SERVER_URL=https://machines.example.com' > local/server.env
 ```
 
+Then link to the folder `native/` of Rebase's port, which isn't published yet:
+
+```bash
+ln -s /path/to/rebase/native local/rebase
+```
+
 Then:
 
 ```bash
@@ -46,13 +54,17 @@ make -C buildroot O=$PWD/output BR2_EXTERNAL=$PWD sunday_framework13_defconfig
 make -C output
 ```
 
+Run the second command again after a change to `configs/` or a `Config.in`: the build folder
+keeps the configuration it has.
+
 The disk image is `output/images/sunday.img`. After changing only the address, run
-`make -C output sunday-ui-reinstall all`.
+`make -C output sunday-ui-reinstall all`. After a change to Rebase, run
+`make -C output rebase-rebuild all`; after one to `ui/`, `sunday-ui-rebuild rebase-rebuild all`.
 
 ## Flashing and booting (Framework 13)
 
 1. Write the image to a USB stick of 8 GB or more. This erases the stick.
-   - **On a Mac:** copy `output/images/sunday.img.gz` (about 100 MB) over. Flash it
+   - **On a Mac:** copy `output/images/sunday.img.gz` (about 110 MB) over. Flash it
      with balenaEtcher, which reads `.img.gz` directly, or from the terminal:
      ```bash
      diskutil list                      # find the stick, e.g. /dev/disk4
@@ -77,6 +89,10 @@ machine then asks for its password. Each has a key of its own, Ctrl+Alt+F2 to F1
 (decisions D28). Your server and the machine's agent must offer login terminals. Copy
 with Ctrl+Shift+C, paste with Ctrl+Shift+V, and scroll back with the wheel or
 Shift+Page Up. Shift and the mouse select text where a program uses the mouse itself.
+
+**Rebase** has a tile on Home, next to Home's own. Opening it gives it the next free key, and
+the Home button at its top leads back, as Ctrl+Alt+F1 does; it stays as you left it. On Home,
+Del on its tile closes it (decisions D29).
 
 **Signing in** takes your email, asked once, and a touch on a security key, once a day
 (decisions D24). Before the first time, in [aut.hair](https://github.com/austinkregel/aut.hair)

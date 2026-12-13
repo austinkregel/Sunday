@@ -1,4 +1,5 @@
-//! `sunday-ui connect <slot>`: what a session is until there is something to show. Home
+//! `sunday-ui connect <slot>`: a session from its start. Rebase's is in rebase.rs. A
+//! terminal's is this until there is something to show. Home
 //! keeps the screen meanwhile, and says what went wrong if nothing comes of it.
 //!
 //! It opens the terminal, or finds the one that was left open, lets go of it again, switches
@@ -15,7 +16,7 @@ use serde_json::json;
 use super::control::{self, Control};
 use super::link::{ConnectError, Link, Mailbox, Next, mailbox};
 use super::remote::{About, Listed};
-use super::{Open, Order, Report, State, console, socket};
+use super::{Login, Open, Order, Report, State, console, rebase, socket};
 use crate::account::Access;
 use crate::threads::AbortOnPanic;
 
@@ -43,19 +44,23 @@ pub fn run(slot: &str, access: impl FnOnce() -> Access) {
         Ok(None) => return log::info!("there is nothing to open"),
         Err(e) => panic!("cannot hear what to open: {e}"),
     };
-    log::info!("terminal on {} as {}", open.name, open.user);
+    let login = match open {
+        Open::Terminal(login) => login,
+        Open::Rebase => return rebase::run(slot, listener, home),
+    };
+    log::info!("terminal on {} as {}", login.name, login.user);
     let access = access();
 
     let (orders, mailbox) = mailbox();
-    let report = Report { open: open.clone(), started: None, state: State::Connecting };
+    let report = Report { open: Open::Terminal(login.clone()), started: None, state: State::Connecting };
     let control = Control::start(listener, Some(home), report, move |order| orders.send(order), |_| {});
-    let opened = match connect(&access, &open, &mailbox) {
+    let opened = match connect(&access, &login, &mailbox) {
         Ok(Some(opened)) => opened,
         Ok(None) => return control.state(State::Finished),
         Err(why) => return control.state(State::Failed { why }),
     };
     control.report(|report| {
-        report.open.resume = Some(opened.session);
+        report.open = Open::Terminal(Login { resume: Some(opened.session), ..login });
         report.started = Some(opened.started);
     });
     if let Err(e) = console::show(slot) {
@@ -74,7 +79,7 @@ pub fn run(slot: &str, access: impl FnOnce() -> Access) {
 }
 
 /// The terminal to show, or `None` when Home has changed its mind.
-pub(super) fn connect(access: &Access, open: &Open, orders: &Mailbox<Order>) -> Result<Option<Listed>, String> {
+pub(super) fn connect(access: &Access, open: &Login, orders: &Mailbox<Order>) -> Result<Option<Listed>, String> {
     let host = access.server.host();
     let cookie = access.cookie().ok_or("you are signed out")?;
     let link = match Link::connect(&access.server, &cookie) {
@@ -110,7 +115,7 @@ struct Held {
 
 struct Opening<'a> {
     link: Link,
-    open: &'a Open,
+    open: &'a Login,
     host: &'a str,
     /// The terminals left open that haven't been tried.
     left: Vec<Listed>,
@@ -244,7 +249,7 @@ fn last_line(printed: &str) -> Option<String> {
 
 /// The terminal a person would want back: the one asked for, or else the last one they
 /// opened there for the same account. It is taken out.
-fn left_open(terminals: &mut Vec<Listed>, open: &Open) -> Option<Listed> {
+fn left_open(terminals: &mut Vec<Listed>, open: &Login) -> Option<Listed> {
     let asked_for = terminals.iter().position(|t| Some(&t.session) == open.resume.as_ref());
     let last = || (0..terminals.len()).filter(|at| terminals[*at].user == open.user).max_by_key(|at| terminals[*at].started);
     asked_for.or_else(last).map(|at| terminals.swap_remove(at))
@@ -262,7 +267,7 @@ mod tests {
     fn finds_the_one_left_open() {
         let listed = |session: &str, user: &str, started| Listed { session: session.into(), user: user.into(), started };
         let there = || vec![listed("a", "ada", 1), listed("b", "ada", 2), listed("c", "root", 3)];
-        let open = |user: &str, resume: Option<&str>| Open {
+        let open = |user: &str, resume: Option<&str>| Login {
             machine: "m".into(),
             name: "studio".into(),
             user: user.into(),

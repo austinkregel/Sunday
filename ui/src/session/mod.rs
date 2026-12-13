@@ -1,4 +1,4 @@
-//! Sessions: what Home opens on a machine, each full screen on a virtual console of its
+//! Sessions: terminals on the person's machines, and Rebase, each full screen on a virtual console of its
 //! own (docs/decisions.md D8, D28).
 //!
 //! A session is a program apart from Home, so either can end without the other. systemd
@@ -9,6 +9,7 @@
 
 pub mod connect;
 pub mod control;
+mod rebase;
 pub mod remote;
 #[cfg(test)]
 mod trials;
@@ -62,9 +63,35 @@ pub enum Order {
     Close,
 }
 
+/// What a session is for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Open {
+    Terminal(Login),
+    Rebase,
+}
+
+impl Open {
+    /// The machine that it is on. Rebase is on none.
+    pub fn machine(&self) -> Option<&str> {
+        match self {
+            Open::Terminal(login) => Some(&login.machine),
+            Open::Rebase => None,
+        }
+    }
+
+    /// What it is called.
+    pub fn name(&self) -> &str {
+        match self {
+            Open::Terminal(login) => &login.name,
+            Open::Rebase => "Rebase",
+        }
+    }
+}
+
 /// A terminal to open.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Open {
+pub struct Login {
     /// The machine, as the server knows it, and as people do.
     pub machine: String,
     pub name: String,
@@ -78,7 +105,7 @@ pub struct Open {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Report {
     pub open: Open,
-    /// When the terminal was started, in Unix milliseconds.
+    /// When it was started, in Unix milliseconds.
     pub started: Option<i64>,
     pub state: State,
 }
@@ -92,7 +119,7 @@ pub enum State {
     Reconnecting { since: i64, why: String },
     /// The same, until the person signs in again on Home.
     SignedOut { since: i64 },
-    /// It ended by itself. `Report::open` says with `resume` whether it can be gone back to.
+    /// It ended by itself. A terminal's `resume` says whether it can be gone back to.
     Ended { why: String },
     /// Nothing was opened. The session ends with this.
     Failed { why: String },
@@ -113,7 +140,7 @@ mod tests {
 
     #[test]
     fn messages_are_lines() {
-        let open = Open { machine: "a1".into(), name: "two\nlines".into(), user: "ada".into(), resume: None };
+        let open = Open::Terminal(Login { machine: "a1".into(), name: "two\nlines".into(), user: "ada".into(), resume: None });
         let mut line = Vec::new();
         say(&mut line, &Order::Open(open.clone())).unwrap();
         assert_eq!(line.iter().filter(|b| **b == b'\n').count(), 1);

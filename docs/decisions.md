@@ -1343,6 +1343,28 @@ signing in.
 **The shared library.** What both need is in `ui/kit` (`sunday-kit`): the look, the server's
 address and WebSocket, and who is signed in. Rebase builds against it by its path.
 
+**Switching between Rebase and Home.** The user asked for a way. Rebase is one more session
+(D28): Home starts it, it gets the next free console, and its tile is always the second, also
+while it doesn't run. From Rebase, a Home button shows Home's console with logind's
+`SwitchTo`, as Ctrl+Alt+F1 does, and Rebase stays as it is.
+
+Unlike a terminal, Rebase knows nothing of sessions. `sunday-ui connect` stays as the parent
+of its Cage, tells Home how it is, and ends it when Home says so (`ui/src/session/rebase.rs`).
+So Rebase needs nothing of the protocol between Home and its sessions, and a crash of it is
+still said on Home. If the parent ends, the kernel ends Cage too. The price is one more small
+process while Rebase runs.
+
+**Checked on a build host (2026-12-13),** with the image's own Cage, the real server and
+agent, and stand-ins for systemd's sockets and logind: opening it, its Home button, going
+back to it, closing it from Home, killing it, and killing its parent. Not yet on the device.
+
+**In the image:** the package `rebase` builds the folder that `local/rebase` links to, because
+the port isn't published. `sunday-ui` selects it, since Home offers it. The build stops if
+the link is missing.
+
+**Still to come:** Rebase can't change files yet. Once it can, closing it from Home must ask
+about changes that aren't saved.
+
 **Not decided:** where the library lives once Rebase's port is published. Rebase's repository
 is public, and Sunday's has no remote, so nobody else could build the port as it is now.
 

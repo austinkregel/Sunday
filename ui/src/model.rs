@@ -228,8 +228,8 @@ impl Model {
         match machine.terminal() {
             _ if !machine.connected => Some(format!("{name} is offline.")),
             Err(why) => Some(format!("{name} has no terminals for Sunday: {why}.")),
-            Ok(()) if self.desk.free().is_none() && !self.desk.tiles().any(|(_, tile)| tile.open.machine == machine.id()) => {
-                Some("All 10 session slots are in use. End a session on Home to open another.".to_owned())
+            Ok(()) if self.desk.free().is_none() && !self.desk.tiles().any(|(_, tile)| tile.open.machine() == Some(machine.id())) => {
+                Some(desk::ALL_IN_USE.to_owned())
             }
             Ok(()) => None,
         }
@@ -948,6 +948,7 @@ mod tests {
         m.typed(" ada ".into());
         m.press(Control::Open);
         let Ok(sessions::Command::Open { slot: 2, open }) = sessions.try_recv() else { panic!("{:?}", m.sheet()) };
+        let open = desk::tests::login(open);
         assert_eq!((open.machine.as_str(), open.user.as_str()), ("studio", "ada"));
         assert!(matches!(commands.try_recv(), Ok(Command::Login { machine, account }) if machine == "studio" && account == "ada"));
         assert_eq!((m.sheet(), m.focus), (None, Some(Control::Machines)), "the keyboard is back on the row");
@@ -982,7 +983,7 @@ mod tests {
         let (mut m, commands, sessions) = home(&["studio"]);
         m.desk.accounts.insert("studio".into(), "ada".into());
         m.press_in(Press::Button("studio".into(), RowButton::Terminal));
-        assert!(matches!(sessions.try_recv(), Ok(sessions::Command::Open { open, .. }) if open.user == "ada"));
+        assert!(matches!(sessions.try_recv(), Ok(sessions::Command::Open { open, .. }) if desk::tests::login(open.clone()).user == "ada"));
         let failed = crate::session::State::Failed { why: "no answer".into() };
         m.hear_sessions(sessions::Event::Report { slot: 2, report: desk::tests::report("studio", None, failed) }, now());
         m.hear_sessions(sessions::Event::Gone(2), now());
@@ -992,7 +993,7 @@ mod tests {
         assert!(matches!(m.sheet(), Some(Sheet::Open { account, .. }) if account == "ada"), "it is there to change");
         m.typed("root".into());
         m.press(Control::Open);
-        assert!(matches!(sessions.try_recv(), Ok(sessions::Command::Open { open, .. }) if open.user == "root"));
+        assert!(matches!(sessions.try_recv(), Ok(sessions::Command::Open { open, .. }) if desk::tests::login(open.clone()).user == "root"));
         assert!(matches!(commands.try_recv(), Ok(Command::Login { account, .. }) if account == "root"));
     }
 
@@ -1020,6 +1021,9 @@ mod tests {
         let (mut m, _commands, sessions) = home(&["studio"]);
         connected(&mut m, 2, "studio");
         m.move_focus(true);
+        m.step(Towards::Right);
+        m.delete();
+        assert_eq!(m.sheet(), None, "Rebase doesn't run");
         m.step(Towards::Right);
         m.delete();
         assert_eq!((m.controls(), m.focus), (vec![Control::Cancel, Control::EndSession], Some(Control::Cancel)));

@@ -24,7 +24,7 @@ use crate::session::connect::{HOME_VAR, REPORT_VAR};
 use crate::session::control::{self, Control};
 use crate::session::link::{Mailbox, Sender, mailbox};
 use crate::session::remote::{Follower, Wish};
-use crate::session::{Order, Report, State};
+use crate::session::{Open, Order, Report, State};
 use crate::style::tokens::{radius, shadow, size, space as sp, text_style as ts};
 use crate::style::{self, PALETTE, floating, kbd, pad, styled};
 use crate::widgets::{self, Mark};
@@ -70,7 +70,7 @@ pub fn run(access: Access) -> iced::Result {
     let session = Session {
         terminal: terminal.clone(),
         wishes: wishes.clone(),
-        name: report.open.name.clone(),
+        name: report.open.name().to_owned(),
         state: report.state.clone(),
         flash: false,
         scale,
@@ -109,7 +109,7 @@ fn begin(start: &Cell<Option<(Session, UnboundedReceiver<Happening>)>>) -> (Sess
 
 /// Stays with the terminal to its end, and then until the person has seen that.
 fn follow(access: &Access, control: &Control, mailbox: &Mailbox<Wish>, terminal: &Shared) {
-    let open = control.now().open;
+    let Open::Terminal(open) = control.now().open else { panic!("this program is for terminals") };
     let id = open.resume.clone().expect("the terminal was opened before this");
     let state = Follower::new(access, control, mailbox, terminal.clone(), &open, id).run();
     let ended = matches!(state, State::Ended { .. });

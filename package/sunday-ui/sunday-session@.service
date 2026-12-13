@@ -47,13 +47,14 @@ StateDirectory=sunday-ui
 StateDirectoryMode=0700
 # While it exists, a session runs here: Home looks for it (session::is_running).
 RuntimeDirectory=sunday-session-%i
-# The socket is the unit's descriptor 3; sunday-ui connect takes it, then becomes Cage.
+# The socket is the unit's descriptor 3; sunday-ui connect takes it. For a terminal it then
+# becomes Cage, and for Rebase it stays as Cage's parent.
 ExecStart=/usr/bin/sunday-ui connect %i
 # Gives the screen back to Home. "+": as root, because it switches the console.
 ExecStopPost=+/usr/lib/sunday/sunday-session-over %i
 # No restart by itself: Home knows by its connection that the session is gone.
 Restart=no
-# Cage gets SIGTERM; whatever is left, or Cage itself, is killed after 5 seconds, so that a
+# The unit's program gets SIGTERM (Rebase's Cage gets it with its parent's end); whatever is left, or Cage itself, is killed after 5 seconds, so that a
 # session that hangs can't keep the screen. Its processes are in a logind scope, and the
 # unit's PID is the one that counts.
 KillMode=mixed

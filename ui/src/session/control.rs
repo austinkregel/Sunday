@@ -11,7 +11,7 @@ use std::time::Duration;
 use rustix::io::{FdFlags, fcntl_setfd};
 
 use super::{Open, Order, Report, State, say};
-use crate::worker::AbortOnPanic;
+use crate::threads::AbortOnPanic;
 
 /// systemd hands over the socket as the first descriptor after the standard ones
 /// (sd_listen_fds(3)).

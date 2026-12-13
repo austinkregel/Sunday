@@ -13,7 +13,7 @@ use iced::futures::Stream;
 use iced::futures::channel::mpsc::{UnboundedSender, unbounded};
 
 use crate::session::{self, Open, Order, Report, SLOTS, State, console, say};
-use crate::worker::AbortOnPanic;
+use crate::threads::AbortOnPanic;
 
 /// A session that is ending has its console until it is gone. systemd ends one that hangs
 /// after 5 seconds (package/sunday-ui/sunday-session@.service).

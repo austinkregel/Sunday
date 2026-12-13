@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::server::Server;
+
 const FILE: &str = "account.json";
 
 /// The program's exit status when the file is damaged: sysexits' EX_DATAERR. The screen
@@ -90,6 +92,21 @@ impl Account {
             File::open(&self.dir)?.sync_all()
         };
         write().unwrap_or_else(|e| panic!("cannot save {}: {e}", path.display()));
+    }
+}
+
+/// Where the server is, and where the cookie for it is kept.
+#[derive(Debug, Clone)]
+pub struct Access {
+    pub server: Server,
+    pub state_directory: PathBuf,
+}
+
+impl Access {
+    /// The cookie Home has now. Home renews it.
+    pub fn cookie(&self) -> Option<String> {
+        let account = Account::load(&self.state_directory, &self.server.origin());
+        account.unwrap_or_else(|e| panic!("{e}")).session().map(str::to_owned)
     }
 }
 

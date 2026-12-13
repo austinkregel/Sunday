@@ -7,12 +7,12 @@ then run:
 
     tools/import-design-system <saved project folder> <artifact version>
 
-It writes, under ui/design/:
+It writes, under ui/kit/design/:
   tokens.json      the design tokens, byte for byte
   icons/<name>.svg one file per icon defined in bundle.css (.sd-i-<name>)
   SOURCE           where the files came from, with their sha256
 
-Nothing is edited by hand under ui/design/; run this again to update it.
+Nothing is edited by hand under ui/kit/design/; run this again to update it.
 """
 
 import hashlib
@@ -36,7 +36,7 @@ def main() -> int:
         return 2
     src = pathlib.Path(sys.argv[1])
     version = sys.argv[2]
-    out = pathlib.Path(__file__).resolve().parent.parent / "ui" / "design"
+    out = pathlib.Path(__file__).resolve().parent.parent / "ui" / "kit" / "design"
 
     tokens = (src / "tokens.json").read_bytes()
     css = (src / "components" / "bundle.css").read_bytes()

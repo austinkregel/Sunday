@@ -15,9 +15,9 @@ use tungstenite::{Error, Message, WebSocket, accept_hdr};
 use super::connect::connect as connect_to;
 use super::control::Control;
 use super::link::{Mailbox, Sender, mailbox};
-use super::remote::{Access, Follower, Listed, Screen, Wish};
+use super::remote::{Follower, Listed, Screen, Wish};
 use super::{Open, Order, Report, State};
-use crate::account::Account;
+use crate::account::{Access, Account};
 use crate::server::Server;
 use crate::testing::temporary_directory;
 

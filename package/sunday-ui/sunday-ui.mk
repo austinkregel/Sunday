@@ -8,7 +8,7 @@ SUNDAY_UI_VERSION = $(shell sed -n 's/^version = "\(.*\)"$$/\1/p' $(BR2_EXTERNAL
 SUNDAY_UI_SITE = $(BR2_EXTERNAL_SUNDAY_PATH)/ui
 SUNDAY_UI_SITE_METHOD = local
 SUNDAY_UI_LICENSE = UNLICENSED (ui/Cargo.toml), OFL-1.1 (fonts), Bitstream-Vera (DejaVu font)
-SUNDAY_UI_LICENSE_FILES = fonts/OFL-Next.txt fonts/OFL-Mono.txt fonts/LICENSE-DejaVu.txt
+SUNDAY_UI_LICENSE_FILES = kit/fonts/OFL-Next.txt kit/fonts/OFL-Mono.txt kit/fonts/LICENSE-DejaVu.txt
 SUNDAY_UI_DEPENDENCIES = host-pkgconf udev
 # A development build tree on this machine is not part of the source
 SUNDAY_UI_OVERRIDE_SRCDIR_RSYNC_EXCLUSIONS = --exclude=/target

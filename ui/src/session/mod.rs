@@ -8,9 +8,7 @@
 //! Each is a line of JSON.
 
 pub mod connect;
-pub mod console;
 pub mod control;
-pub mod link;
 pub mod remote;
 #[cfg(test)]
 mod trials;
@@ -20,6 +18,7 @@ use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+pub use sunday_kit::{console, link};
 
 /// The consoles for sessions. Home is on the first, and the maintenance login on the
 /// twelfth.

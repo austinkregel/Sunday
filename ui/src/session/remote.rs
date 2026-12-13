@@ -1,7 +1,6 @@
 //! The terminal on the machine, as seen from here. It belongs to the machine: this only
 //! connects to it, and comes back to it after every interruption, however long.
 
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
@@ -11,9 +10,9 @@ use serde_json::json;
 use super::control::Control;
 use super::link::{ConnectError, Link, Mailbox, Next, Said};
 use super::{Open, Order, State};
-use crate::account::Account;
-use crate::server::{Machine, Server};
-use crate::worker::Backoff;
+use crate::account::Access;
+use crate::server::Machine;
+use crate::threads::Backoff;
 
 /// How long an agent has to answer before it is asked again.
 const ANSWER_WITHIN: Duration = Duration::from_secs(15);
@@ -137,21 +136,6 @@ impl About {
     }
 }
 
-/// Where the server is, and where the cookie for it is kept.
-#[derive(Debug, Clone)]
-pub struct Access {
-    pub server: Server,
-    pub state_directory: PathBuf,
-}
-
-impl Access {
-    /// The cookie Home has now. Home renews it.
-    pub fn cookie(&self) -> Option<String> {
-        let account = Account::load(&self.state_directory, &self.server.origin());
-        account.unwrap_or_else(|e| panic!("{e}")).session().map(str::to_owned)
-    }
-}
-
 /// The screen the terminal is shown on.
 pub trait Screen {
     /// Shows text. What is `old` was printed before this connection, so nothing in it is to
@@ -227,7 +211,7 @@ impl<'a, S: Screen> Follower<'a, S> {
                 Over::Done(state) => return state,
                 Over::Lost(why) => {
                     self.lost(why);
-                    self.wait(Instant::now() + backoff.next())
+                    self.wait(Instant::now() + backoff.wait())
                 }
                 Over::SignedOut(cookie) => {
                     self.control.report(|report| report.state = State::SignedOut { since: since(&report.state) });
@@ -330,7 +314,7 @@ impl<'a, S: Screen> Follower<'a, S> {
                         self.attached = false;
                         self.asked = false;
                         self.lost(message);
-                        ask_again = Some(Instant::now() + backoff.next());
+                        ask_again = Some(Instant::now() + backoff.wait());
                     }
                     // Sent at every change, so this is the moment the machine is back.
                     About::Machines(machines) if !self.attached && !self.asked => {

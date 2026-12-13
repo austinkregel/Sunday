@@ -18,16 +18,17 @@ use iced::futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use iced::widget::{column, container, row, stack};
 use iced::{Alignment, Element, Length, Task, clipboard};
 
+use crate::account::Access;
 use crate::icons::{Icon, icon};
 use crate::session::connect::{HOME_VAR, REPORT_VAR};
 use crate::session::control::{self, Control};
 use crate::session::link::{Mailbox, Sender, mailbox};
-use crate::session::remote::{Access, Follower, Wish};
+use crate::session::remote::{Follower, Wish};
 use crate::session::{Order, Report, State};
 use crate::style::tokens::{radius, shadow, size, space as sp, text_style as ts};
 use crate::style::{self, PALETTE, floating, kbd, pad, styled};
 use crate::widgets::{self, Mark};
-use crate::worker::AbortOnPanic;
+use crate::threads::AbortOnPanic;
 use emulator::{Happening, Shared, Size};
 use screen::Screen;
 

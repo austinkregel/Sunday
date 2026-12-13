@@ -1334,6 +1334,18 @@ renderer; a Mac; and the user's own server.
 clipboard shared between sessions, and characters that neither font has, such as emoji and
 Chinese.
 
+## D29: Rebase is an app on Sunday, built with Sunday's own parts (2026-12-13)
+
+User decisions: Rebase, their editor for the same machines, comes with Sunday and is opened
+from Home. It is ported to Rust and iced in a branch of its own repository. Sunday owns
+signing in.
+
+**The shared library.** What both need is in `ui/kit` (`sunday-kit`): the look, the server's
+address and WebSocket, and who is signed in. Rebase builds against it by its path.
+
+**Not decided:** where the library lives once Rebase's port is published. Rebase's repository
+is public, and Sunday's has no remote, so nobody else could build the port as it is now.
+
 ## Open questions
 
 - **Rust GUI toolkit:** decided, iced (D7). Still to show: displaying `on_rgba` frames

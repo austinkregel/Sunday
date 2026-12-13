@@ -22,7 +22,7 @@ use zbus::names::OwnedUniqueName;
 use zbus::wire::DynamicType;
 use zbus::{Connection, DBusError, MatchRule, Message, MessageStream, OwnedObjectPath, OwnedVariant, interface};
 
-use crate::worker::AbortOnPanic;
+use crate::threads::AbortOnPanic;
 
 const SERVICE: &str = "net.connman.iwd";
 const AGENT_MANAGER: &str = "net.connman.iwd.AgentManager";

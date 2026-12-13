@@ -22,7 +22,7 @@ and why, and it overrides anything else in the repo.
 | `package/` | Buildroot packages of our own: `sunday-ui`, and the mouse pointers it uses |
 | `patches/` | Our patches to Buildroot's packages, by package name |
 | `ui/` | `sunday-ui`, Sunday's own screens in Rust and iced (see [ui/README.md](ui/README.md)) |
-| `tools/import-design-system` | Copies the design system's tokens and icons into `ui/design/` |
+| `tools/import-design-system` | Copies the design system's tokens and icons into `ui/kit/design/` |
 | `tools/dev-display` | A headless Wayland display, viewed over VNC, for running `sunday-ui` on a build host |
 | `local/server.env` | The address of your compute-agent-server (gitignored; you create it) |
 | `docs/decisions.md` | Decisions and research findings |

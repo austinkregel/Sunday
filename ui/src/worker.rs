@@ -16,6 +16,7 @@ use crate::account::Account;
 use crate::key::{KeyError, SecurityKey, UsbKeys};
 use crate::server::{ListError, Machine, Server};
 use crate::signin::{self, SignInError, Step};
+use crate::threads::{AbortOnPanic, Backoff};
 
 /// How long a fetched machine list stands before the next one.
 const REFRESH: Duration = Duration::from_secs(5);
@@ -107,42 +108,6 @@ pub fn start(setup: &Setup) -> impl Stream<Item = Event> + use<> {
         })
         .expect("cannot start the worker thread");
     stream
-}
-
-/// Without its threads the screen would stay as it is for ever, so a panic in one ends
-/// the program, as a panic on the main thread does.
-pub struct AbortOnPanic;
-
-impl Drop for AbortOnPanic {
-    fn drop(&mut self) {
-        if thread::panicking() {
-            std::process::abort();
-        }
-    }
-}
-
-/// The waits between failed tries: 2, 4, 8 seconds and so on, up to the longest.
-pub struct Backoff {
-    next: u64,
-    longest: u64,
-}
-
-impl Backoff {
-    const FIRST: u64 = 2;
-
-    pub fn up_to(longest: u64) -> Backoff {
-        Backoff { next: Self::FIRST, longest }
-    }
-
-    pub fn next(&mut self) -> Duration {
-        let wait = self.next;
-        self.next = (wait * 2).min(self.longest);
-        Duration::from_secs(wait)
-    }
-
-    pub fn reset(&mut self) {
-        self.next = Self::FIRST;
-    }
 }
 
 struct Worker<K> {
@@ -237,7 +202,7 @@ impl<K: SecurityKey> Worker<K> {
     fn failed(&mut self, host: String, reason: String) {
         log::warn!("{host} can't be reached: {reason}");
         self.tell(Event::Failed { host, reason });
-        let time = self.backoff.next();
+        let time = self.backoff.wait();
         self.wait(Some(time));
     }
 
@@ -285,19 +250,5 @@ impl<K: SecurityKey> Worker<K> {
                 self.wait(None);
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn retries_slow_down() {
-        let mut backoff = Backoff::up_to(LONGEST_WAIT);
-        let waits: Vec<u64> = (0..6).map(|_| backoff.next().as_secs()).collect();
-        assert_eq!(waits, [2, 4, 8, 16, 30, 30]);
-        backoff.reset();
-        assert_eq!(backoff.next().as_secs(), 2);
     }
 }

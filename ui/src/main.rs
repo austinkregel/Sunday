@@ -26,7 +26,6 @@ compile_error!("build with exactly one renderer: --features gpu or --features so
 #[cfg(all(feature = "gpu", feature = "software"))]
 compile_error!("build with exactly one renderer, not both: gpu and software are exclusive");
 
-mod account;
 mod battery;
 mod caps_lock;
 mod clock;
@@ -34,22 +33,18 @@ mod desk;
 #[cfg(test)]
 mod fake_iwd;
 mod home;
-mod icons;
 mod join;
 mod key;
 mod model;
 mod networks;
 mod panel;
-mod server;
 mod session;
 mod sessions;
 mod signin;
-mod style;
 mod terminal;
 #[cfg(test)]
 mod testing;
 mod topbar;
-mod widgets;
 mod wifi;
 mod worker;
 
@@ -61,14 +56,15 @@ use iced::widget::operation::{self, RelativeOffset};
 use iced::widget::column;
 use iced::{Element, Event, Subscription, Task, event, mouse, time, window};
 
-use account::Account;
+use sunday_kit::{account, icons, server, style, threads, widgets};
+
+use account::{Access, Account};
 use battery::{Battery, Reading};
 use clock::Clock;
 use desk::Towards;
 use join::{Row, Screen};
 use model::{Control, Model, Now, Phase, Press};
 use server::Server;
-use session::remote::Access;
 use style::tokens::text_style;
 
 const SCALE_VAR: &str = "SUNDAY_UI_SCALE";

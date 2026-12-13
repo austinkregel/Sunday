@@ -19,8 +19,21 @@ network item in the top bar opens it (decisions D26).
 
 Left out until something backs them: Settings, and a machine's Desktop and Game buttons.
 
-Controls are in `src/widgets.rs` and take every size and colour from the design's
+Controls are in `kit/src/widgets.rs` and take every size and colour from the design's
 tokens. Use them for new screens, so that all of them look and behave alike.
+
+## What other programs share
+
+`kit/` is a library (`sunday-kit`) with what Sunday's programs have in common (decisions
+D29). Rebase is built with it too, so it looks the same and needs no sign-in of its own.
+
+| In `kit/src/` | |
+|---|---|
+| `style.rs`, `icons.rs`, `widgets.rs` | the look: the design's tokens, fonts and icons, and the controls |
+| `server.rs`, `link.rs` | the server: its address, its machines, and the WebSocket to it |
+| `account.rs` | who is signed in. Only Home signs in and writes this |
+| `console.rs` | shows another virtual console |
+| `threads.rs` | what threads that wait need |
 
 ## How it fits together
 
@@ -29,7 +42,7 @@ what the screen shows. The screens only draw the model.
 
 | Thread | What it does |
 |---|---|
-| `src/worker.rs` | Signs in: the server (`src/signin.rs`, `src/server.rs`) and the key (`src/key.rs`) |
+| `src/worker.rs` | Signs in: the server (`src/signin.rs`, `kit/src/server.rs`) and the key (`src/key.rs`) |
 | `src/wifi.rs` | Talks to iwd over the system D-Bus: scans, joins, and answers iwd when it asks for a password |
 | `src/sessions.rs` | Starts sessions and hears from them |
 
@@ -51,7 +64,6 @@ The package's `sunday-session@` units start it, through a socket that Home conne
 |---|---|
 | `mod.rs` | what Home and a session say to each other |
 | `control.rs` | the session's end of that |
-| `link.rs` | the connection to the server, a WebSocket |
 | `remote.rs` | the terminal on the machine: following its output, and coming back to it after every interruption |
 | `trials.rs` | tests of the last two, against a stand-in server |
 
@@ -128,7 +140,7 @@ where there is none.
 ## Tests
 
 ```bash
-cargo test --features software
+cargo test --workspace --features software
 ```
 
 They need `dbus-daemon`: each Wi-Fi test starts one of its own, with the stand-in iwd
@@ -136,12 +148,12 @@ They need `dbus-daemon`: each Wi-Fi test starts one of its own, with the stand-i
 
 ## Design data
 
-`design/` holds the design system's tokens and icons, written by
-`tools/import-design-system` (see `design/SOURCE`). Don't edit them by hand.
-`build.rs` turns `design/tokens.json` into Rust constants (colours for both themes,
+`kit/design/` holds the design system's tokens and icons, written by
+`tools/import-design-system` (see `kit/design/SOURCE`). Don't edit them by hand.
+`kit/build.rs` turns `kit/design/tokens.json` into Rust constants (colours for both themes,
 spacing, radii, sizes and type styles), and the build fails on any value it cannot read.
 
-`fonts/` holds Atkinson Hyperlegible Next and Mono under the SIL Open Font License, and
-DejaVu Sans Mono for the terminal (see `fonts/SOURCE`). They are compiled into the binary. If text asks for a family
+`kit/fonts/` holds Atkinson Hyperlegible Next and Mono under the SIL Open Font License, and
+DejaVu Sans Mono for the terminal (see `kit/fonts/SOURCE`). They are compiled into the binary. If text asks for a family
 and weight that isn't embedded, or for letter spacing, the program stops; the text
 renderer would otherwise quietly substitute the nearest face or ignore the spacing.

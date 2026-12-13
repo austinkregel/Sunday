@@ -32,6 +32,10 @@ pub struct Machine {
     pub connected: bool,
     /// When the server last heard from it, in Unix milliseconds; 0 for never.
     last_pong: i64,
+    /// How long the last message to it and back took, in milliseconds. The server leaves it
+    /// out until it knows.
+    #[serde(default, rename = "pingRttMs")]
+    pub round_trip: Option<u32>,
     #[serde(default)]
     capabilities: Capabilities,
 }

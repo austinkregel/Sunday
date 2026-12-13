@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
+use std::hash::{Hash, Hasher};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -100,6 +101,14 @@ impl Account {
 pub struct Access {
     pub server: Server,
     pub state_directory: PathBuf,
+}
+
+/// A program has one for as long as it runs.
+impl Hash for Access {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.server.origin().hash(state);
+        self.state_directory.hash(state);
+    }
 }
 
 impl Access {

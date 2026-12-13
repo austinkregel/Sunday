@@ -98,7 +98,7 @@ pub fn run(access: Access) -> iced::Result {
         .theme(|_: &Session| style::theme())
         .scale_factor(move |_| scale)
         .settings(style::settings())
-        .window(style::window())
+        .window(style::window("sunday-ui"))
         .run()
 }
 

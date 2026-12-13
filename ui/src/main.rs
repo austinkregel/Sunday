@@ -48,7 +48,7 @@ mod topbar;
 mod wifi;
 mod worker;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use iced::keyboard::{self, key::Named};
@@ -56,20 +56,16 @@ use iced::widget::operation::{self, RelativeOffset};
 use iced::widget::column;
 use iced::{Element, Event, Subscription, Task, event, mouse, time, window};
 
+use sunday_kit::environment::{access, required, scale};
 use sunday_kit::{account, icons, server, style, threads, widgets};
 
-use account::{Access, Account};
+use account::Access;
 use battery::{Battery, Reading};
 use clock::Clock;
 use desk::Towards;
 use join::{Row, Screen};
 use model::{Control, Model, Now, Phase, Press};
-use server::Server;
 use style::tokens::text_style;
-
-const SCALE_VAR: &str = "SUNDAY_UI_SCALE";
-const SERVER_VAR: &str = "SUNDAY_SERVER_URL";
-const STATE_VAR: &str = "STATE_DIRECTORY";
 
 const NETWORK_INTERFACES: &str = "/sys/class/net";
 const LIGHTS: &str = "/sys/class/leds";
@@ -106,7 +102,7 @@ pub enum Message {
 }
 
 struct State {
-    setup: worker::Setup,
+    setup: Access,
     model: Model,
     now: Now,
     clock: Clock,
@@ -117,7 +113,7 @@ struct State {
 
 impl State {
     fn new() -> State {
-        let setup = setup();
+        let setup = access();
         log::info!("server {}", setup.server.origin());
         let now = Now::read();
         let clock = Clock::system();
@@ -270,32 +266,6 @@ fn input(event: Event, status: event::Status, _: window::Id) -> Option<Message> 
     }
 }
 
-fn required(name: &str) -> String {
-    std::env::var(name).unwrap_or_else(|e| panic!("{name} must be set: {e}"))
-}
-
-fn setup() -> worker::Setup {
-    let server = Server::parse(&required(SERVER_VAR)).unwrap_or_else(|e| panic!("{SERVER_VAR}: {e}"));
-    let state_directory: PathBuf = required(STATE_VAR).into();
-    // Before there is a window, so that nothing is in the way of this exit status.
-    if let Err(why) = Account::load(&state_directory, &server.origin()) {
-        log::error!("{why}");
-        std::process::exit(account::DAMAGED);
-    }
-    worker::Setup { server, state_directory }
-}
-
-fn scale() -> f32 {
-    let raw = match std::env::var(SCALE_VAR) {
-        Ok(v) => v,
-        Err(e) => panic!("{SCALE_VAR} must be set (1.5 on the Framework 13): {e}"),
-    };
-    match raw.parse::<f32>() {
-        Ok(s) if s.is_finite() && s > 0.0 => s,
-        _ => panic!("{SCALE_VAR}={raw:?} is not a positive number"),
-    }
-}
-
 fn main() -> iced::Result {
     env_logger::init();
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -310,11 +280,6 @@ fn main() -> iced::Result {
     }
 }
 
-fn access() -> Access {
-    let worker::Setup { server, state_directory } = setup();
-    Access { server, state_directory }
-}
-
 fn home() -> iced::Result {
     let scale = scale();
     log::info!("scale {scale}");
@@ -324,7 +289,7 @@ fn home() -> iced::Result {
         .theme(|_: &State| style::theme())
         .scale_factor(move |_| scale)
         .settings(style::settings())
-        .window(style::window())
+        .window(style::window("sunday-ui"))
         .run()
 }
 

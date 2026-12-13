@@ -33,6 +33,7 @@ D29). Rebase is built with it too, so it looks the same and needs no sign-in of 
 | `server.rs`, `link.rs` | the server: its address, its machines, and the WebSocket to it |
 | `account.rs` | who is signed in. Only Home signs in and writes this |
 | `console.rs` | shows another virtual console |
+| `environment.rs` | the environment variables that all of them need |
 | `threads.rs` | what threads that wait need |
 
 ## How it fits together

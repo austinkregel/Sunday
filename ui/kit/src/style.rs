@@ -46,13 +46,13 @@ pub fn settings() -> iced::Settings {
     }
 }
 
-/// A window of Sunday's: the whole screen.
-pub fn window() -> iced::window::Settings {
+/// The window of a program: the whole screen.
+pub fn window(program: &str) -> iced::window::Settings {
     iced::window::Settings {
         fullscreen: true,
         decorations: false,
         platform_specific: iced::window::settings::PlatformSpecific {
-            application_id: String::from("sunday-ui"),
+            application_id: program.to_owned(),
             ..Default::default()
         },
         ..Default::default()

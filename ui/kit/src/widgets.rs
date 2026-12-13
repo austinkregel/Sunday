@@ -117,26 +117,11 @@ pub struct Secret<M> {
 pub fn field<'a, M: Clone + 'a>(f: Field<'a, M>, on_input: impl Fn(String) -> M + 'a, on_submit: M) -> Element<'a, M> {
     let p = PALETTE;
     let room = if f.secret.is_some() { SHOW_ROOM } else { pad(sp::S4) };
-    let line = match f.error {
-        Some(_) => Border { color: p.status_error, width: 2.0, radius: radius::MD.into() },
-        None => Border { color: p.line_strong, width: size::BORDER_WIDTH, radius: radius::MD.into() },
-    };
-    let input = text_input("", f.value)
-        .id(f.id)
+    let input = entry(f.id, "", f.value, f.error.is_some())
         .on_input_maybe((!f.locked).then_some(on_input))
         .on_submit(on_submit)
         .secure(f.secret.as_ref().is_some_and(|s| !s.shown))
-        .size(ts::BODY.size)
-        .line_height(iced::widget::text::LineHeight::Absolute(ts::BODY.line_height.into()))
-        .padding(iced::Padding { right: room, left: pad(sp::S4), ..iced::Padding::from((size::CONTROL_HEIGHT - ts::BODY.line_height) / 2.0) })
-        .style(move |_, _| text_input::Style {
-            background: p.surface_raised.into(),
-            border: line,
-            icon: p.ink_muted,
-            placeholder: p.ink_muted,
-            value: p.ink,
-            selection: p.surface_selected,
-        });
+        .padding(iced::Padding { right: room, ..ENTRY_PADDING });
     let input = focus_ring(input, radius::MD, f.focused);
     let mut field = column![styled(f.label, ts::LABEL)].spacing(TIGHT);
     let mut caps_lock = false;
@@ -160,6 +145,33 @@ pub fn field<'a, M: Clone + 'a>(f: Field<'a, M>, on_input: impl Fn(String) -> M 
         field = field.push(row![icon(Icon::ArrowUp, SMALL_ICON, p.ink_muted), words].spacing(sp::S1).align_y(Alignment::Center));
     }
     field.into()
+}
+
+const ENTRY_PADDING: iced::Padding = {
+    let above = (size::CONTROL_HEIGHT - ts::BODY.line_height) / 2.0;
+    iced::Padding { top: above, right: pad(sp::S4), bottom: above, left: pad(sp::S4) }
+};
+
+/// What is typed into, without the words around it. `hint` shows while it is empty.
+pub fn entry<'a, M: Clone + 'a>(id: &'static str, hint: &str, value: &str, wrong: bool) -> text_input::TextInput<'a, M> {
+    let p = PALETTE;
+    let line = match wrong {
+        true => Border { color: p.status_error, width: 2.0, radius: radius::MD.into() },
+        false => Border { color: p.line_strong, width: size::BORDER_WIDTH, radius: radius::MD.into() },
+    };
+    text_input(hint, value)
+        .id(id)
+        .size(ts::BODY.size)
+        .line_height(iced::widget::text::LineHeight::Absolute(ts::BODY.line_height.into()))
+        .padding(ENTRY_PADDING)
+        .style(move |_, _| text_input::Style {
+            background: p.surface_raised.into(),
+            border: line,
+            icon: p.ink_muted,
+            placeholder: p.ink_muted,
+            value: p.ink,
+            selection: p.surface_selected,
+        })
 }
 
 /// A group of rows with hairlines between them (ListRow).
@@ -202,16 +214,36 @@ pub fn list_row<'a, M: Clone + 'a>(
     focused: bool,
     message: Option<M>,
 ) -> Element<'a, M> {
+    row_button(content, height, sp::S4, corners, false, focused, message)
+}
+
+/// The same with any padding at the sides, and filled while it's the one selected.
+pub fn row_button<'a, M: Clone + 'a>(
+    content: impl Into<Element<'a, M>>,
+    height: f32,
+    sides: f32,
+    corners: Radius,
+    selected: bool,
+    focused: bool,
+    message: Option<M>,
+) -> Element<'a, M> {
     let p = PALETTE;
     let control = button(container(content).width(Length::Fill).center_y(Length::Fill))
         .width(Length::Fill)
         .height(height)
-        .padding([0.0, sp::S4])
-        .style(move |_, status| button::Style {
-            background: matches!(status, button::Status::Hovered | button::Status::Pressed).then_some(p.surface_hover.into()),
-            text_color: p.ink,
-            border: Border { radius: corners, ..Border::default() },
-            ..button::Style::default()
+        .padding([0.0, sides])
+        .style(move |_, status| {
+            let background = match status {
+                _ if selected => Some(p.surface_selected),
+                button::Status::Hovered | button::Status::Pressed => Some(p.surface_hover),
+                button::Status::Active | button::Status::Disabled => None,
+            };
+            button::Style {
+                background: background.map(Into::into),
+                text_color: p.ink,
+                border: Border { radius: corners, ..Border::default() },
+                ..button::Style::default()
+            }
         })
         .on_press_maybe(message);
     Element::new(FocusRing { control: control.into(), corners, inside: true, focused })

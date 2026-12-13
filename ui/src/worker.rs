@@ -2,7 +2,6 @@
 //! waits for the network or for a key. It reports with `Event`s and takes `Command`s.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -12,7 +11,7 @@ use std::time::Duration;
 use iced::futures::Stream;
 use iced::futures::channel::mpsc::{UnboundedSender, unbounded};
 
-use crate::account::Account;
+use crate::account::{Access, Account};
 use crate::key::{KeyError, SecurityKey, UsbKeys};
 use crate::server::{ListError, Machine, Server};
 use crate::signin::{self, SignInError, Step};
@@ -22,20 +21,6 @@ use crate::threads::{AbortOnPanic, Backoff};
 const REFRESH: Duration = Duration::from_secs(5);
 /// The longest wait between tries that fail, in seconds.
 const LONGEST_WAIT: u64 = 30;
-
-/// Where the worker runs: the server it talks to and where the account is kept.
-#[derive(Debug, Clone)]
-pub struct Setup {
-    pub server: Server,
-    pub state_directory: PathBuf,
-}
-
-impl std::hash::Hash for Setup {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.server.origin().hash(state);
-        self.state_directory.hash(state);
-    }
-}
 
 #[derive(Debug, Clone)]
 pub enum Command {
@@ -97,7 +82,7 @@ pub fn test_handle() -> (Handle, mpsc::Receiver<Command>) {
 }
 
 /// Starts the worker and returns its events.
-pub fn start(setup: &Setup) -> impl Stream<Item = Event> + use<> {
+pub fn start(setup: &Access) -> impl Stream<Item = Event> + use<> {
     let (events, stream) = unbounded();
     let setup = setup.clone();
     thread::Builder::new()
@@ -123,7 +108,7 @@ struct Worker<K> {
 }
 
 impl<K: SecurityKey> Worker<K> {
-    fn new(setup: Setup, key: K, events: UnboundedSender<Event>) -> Worker<K> {
+    fn new(setup: Access, key: K, events: UnboundedSender<Event>) -> Worker<K> {
         let (sender, commands) = mpsc::channel();
         let interrupt = Arc::new(AtomicBool::new(false));
         let account = Account::load(&setup.state_directory, &setup.server.origin()).unwrap_or_else(|e| panic!("{e}"));

@@ -15,10 +15,13 @@ pub enum Icon {
     BatteryHigh,
     BatteryLow,
     Check,
+    Chevron,
+    Close,
     Home,
     Key,
     Lock,
     Machine,
+    Restart,
     Terminal,
     Wifi1,
     Wifi2,
@@ -39,10 +42,13 @@ impl Icon {
             Icon::BatteryHigh => include_bytes!("../design/icons/battery-high.svg"),
             Icon::BatteryLow => include_bytes!("../design/icons/battery-low.svg"),
             Icon::Check => include_bytes!("../design/icons/check.svg"),
+            Icon::Chevron => include_bytes!("../design/icons/chevron.svg"),
+            Icon::Close => include_bytes!("../design/icons/close.svg"),
             Icon::Home => include_bytes!("../design/icons/home.svg"),
             Icon::Key => include_bytes!("../design/icons/key.svg"),
             Icon::Lock => include_bytes!("../design/icons/lock.svg"),
             Icon::Machine => include_bytes!("../design/icons/machine.svg"),
+            Icon::Restart => include_bytes!("../design/icons/restart.svg"),
             Icon::Terminal => include_bytes!("../design/icons/terminal.svg"),
             Icon::Wifi1 => include_bytes!("../design/icons/wifi-1.svg"),
             Icon::Wifi2 => include_bytes!("../design/icons/wifi-2.svg"),
@@ -54,7 +60,12 @@ impl Icon {
 }
 
 pub fn icon<'a>(which: Icon, size: f32, color: Color) -> Svg<'a> {
-    svg(svg::Handle::from_memory(which.bytes()))
+    drawn(which.bytes(), size, color)
+}
+
+/// The same for a drawing that the design system doesn't have.
+pub fn drawn<'a>(svg: &'static [u8], size: f32, color: Color) -> Svg<'a> {
+    iced::widget::svg(svg::Handle::from_memory(svg))
         .width(size)
         .height(size)
         .style(move |_, _| svg::Style { color: Some(color) })

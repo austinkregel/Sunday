@@ -168,6 +168,10 @@ cargo test --workspace --features software
 They need `dbus-daemon`: each Wi-Fi test starts one of its own, with the stand-in iwd
 (`src/fake_iwd.rs`) on it.
 
+GitHub runs them for every pull request and for `main`, together with clippy, whose warnings
+count as errors there, and a check that the version for the device compiles
+(`.github/workflows/checks.yml`). It doesn't build the image.
+
 ## Design data
 
 `kit/design/` holds the design system's tokens and icons, written by

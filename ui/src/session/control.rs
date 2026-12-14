@@ -1,7 +1,7 @@
 //! The session's end of its socket: Home's orders come in, and each report goes to the
 //! Home that is connected. Home can end and come back while the session goes on.
 
-use std::io::{BufRead, BufReader, ErrorKind, Read};
+use std::io::{BufRead, BufReader, ErrorKind};
 use std::os::fd::{AsFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::{Arc, Mutex};
@@ -69,12 +69,7 @@ pub fn first_order(listener: &UnixListener) -> std::io::Result<Option<(UnixStrea
     home.set_read_timeout(Some(FIRST_WORD))?;
     // Byte by byte, because what comes after it is for another reader.
     let mut line = Vec::new();
-    for byte in (&home).bytes() {
-        match byte? {
-            b'\n' => break,
-            byte => line.push(byte),
-        }
-    }
+    BufReader::with_capacity(1, &home).read_until(b'\n', &mut line)?;
     home.set_read_timeout(None)?;
     match serde_json::from_slice(&line) {
         Ok(Order::Open(open)) => Ok(Some((home, open))),

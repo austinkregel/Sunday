@@ -10,7 +10,7 @@ machines there. Its screens, with their place in the design:
 |---|---|---|
 | Sign in: the email, then the key | `src/panel.rs` | SignIn, `SignInServer.dc.html` |
 | Home: sessions, Rebase and machines, and opening or ending a session | `src/home.rs` | `Home.dc.html`, `HomeEmpty.dc.html`, `Sessions.dc.html`, `SessionPicker.dc.html`, Dialog |
-| A terminal on a machine | `src/terminal/` | the `term-*` colours and `mono-body` |
+| A terminal on a machine | `src/terminal.rs`, and `kit/src/terminal/` for the terminal itself | the `term-*` colours and `mono-body` |
 | Wi-Fi: the networks, then a password | `src/networks.rs` | `Main.dc.html`, `WiFiJoin.dc.html` |
 | The top bar on all of them | `src/topbar.rs` | TopBar |
 
@@ -33,6 +33,7 @@ D29). Rebase is built with it too, so it looks the same and needs no sign-in of 
 | `server.rs`, `link.rs` | the server: its address, its machines, and the WebSocket to it |
 | `account.rs` | who is signed in. Only Home signs in and writes this |
 | `console.rs` | shows another virtual console |
+| `terminal/` | a terminal on a machine, for any program: the emulator and the widget that shows it in the program's `Look`, opening one, and following it (see Terminals) |
 | `environment.rs` | the environment variables that all of them need |
 | `threads.rs` | what threads that wait need |
 
@@ -59,15 +60,29 @@ The package's `sunday-session@` units start it, through a socket that Home conne
 |---|---|
 | `sunday-ui` | Home, and the screens before it |
 | `sunday-ui connect <console>` | a session from its start. Home has the screen until its terminal is open (`src/session/connect.rs`). For Rebase, it stays to the end (`src/session/rebase.rs`) |
-| `sunday-ui terminal` | its window, in a Cage that has taken that process over (`src/terminal/`) |
+| `sunday-ui terminal` | its window, in a Cage that has taken that process over (`src/terminal.rs`) |
 
 | In `src/session/` | |
 |---|---|
 | `mod.rs` | what Home and a session say to each other |
-| `control.rs` | the session's end of that |
-| `remote.rs` | the terminal on the machine: following its output, and coming back to it after every interruption |
+| `control.rs` | the session's end of that, and what the terminal's follower reports to Home |
+| `connect.rs` | `sunday-ui connect`: opens the terminal with the kit, and starts Cage |
 | `rebase.rs` | Rebase as a session: it runs Cage with it inside, and speaks for it (decisions D29) |
-| `trials.rs` | tests of `control.rs` and `remote.rs`, against a stand-in server |
+
+### Terminals
+
+`kit/src/terminal/` knows nothing of Home or of sessions; a program with one terminal and a
+program with several use it alike. `src/terminal.rs` shows one full screen.
+
+| In `kit/src/terminal/` | |
+|---|---|
+| `mod.rs` | `start`: opens a terminal and follows it on a thread of its own, with what happens on a channel. `follow` is the second half of that, on the calling thread |
+| `look.rs` | `Look`: the font, size, margin and colours that a terminal is shown and answers in. `Look::sunday` is the design's (`term-*`, `mono-body`) |
+| `emulator.rs`, `keys.rs` | what the machine prints goes in as a grid (`alacritty_terminal`); what is typed and done with the mouse comes out as the machine expects it |
+| `screen.rs`, `glyphs.rs`, `boxes.rs` | the widget. Only a focused one takes keys; a press of the mouse on it publishes `on_focus`; key presses that `reserved` calls the program's own are left alone |
+| `open.rs` | `connect`: a new terminal, a given one, or the one asked for, else the last one left open by the account, else a new one (`Which`) |
+| `remote.rs` | the terminal on the machine: following its output, and coming back to it after every interruption. It reports each `State` to a `Reports`, and that the terminal is gone for good |
+| `trials.rs` | tests of `open.rs`, `remote.rs` and `start`, against a stand-in server |
 
 iwd answers only root and members of the groups `wheel` and `netdev`, so the package
 puts the user `sunday-ui` in `netdev`.

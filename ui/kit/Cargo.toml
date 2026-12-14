@@ -12,6 +12,8 @@ description = "What Sunday's programs have in common: their look, the server and
 testing = []
 
 [dependencies]
+# What a terminal does with the text it is sent: the grid, its colours and its modes
+alacritty_terminal = { version = "0.26", default-features = false }
 iced.workspace = true
 jiff.workspace = true
 log.workspace = true

@@ -10,9 +10,6 @@
 pub mod connect;
 pub mod control;
 mod rebase;
-pub mod remote;
-#[cfg(test)]
-mod trials;
 
 use std::io::Write;
 use std::ops::RangeInclusive;
@@ -20,6 +17,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 pub use sunday_kit::{console, link};
+use sunday_kit::terminal::{self, Place, Wish};
 
 /// The consoles for sessions. Home is on the first, and the maintenance login on the
 /// twelfth.
@@ -101,6 +99,22 @@ pub struct Login {
     pub resume: Option<String>,
 }
 
+impl Login {
+    pub fn place(&self) -> Place {
+        Place { machine: self.machine.clone(), name: self.name.clone(), user: self.user.clone() }
+    }
+}
+
+impl From<Order> for Wish {
+    fn from(order: Order) -> Wish {
+        match order {
+            Order::End => Wish::End,
+            // Whatever else Home says now, it is done with the session.
+            Order::Open(_) | Order::Hello | Order::Close => Wish::LetGo,
+        }
+    }
+}
+
 /// What a session tells Home, at each change and to each Home that connects.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Report {
@@ -127,6 +141,19 @@ pub enum State {
     Finished,
 }
 
+impl From<terminal::State> for State {
+    fn from(state: terminal::State) -> State {
+        match state {
+            terminal::State::Connecting => State::Connecting,
+            terminal::State::Connected => State::Connected,
+            terminal::State::Reconnecting { since, why } => State::Reconnecting { since, why },
+            terminal::State::SignedOut { since } => State::SignedOut { since },
+            terminal::State::Ended { why } => State::Ended { why },
+            terminal::State::Finished => State::Finished,
+        }
+    }
+}
+
 /// Writes one message.
 pub fn say(mut to: impl Write, message: &impl Serialize) -> std::io::Result<()> {
     let mut line = serde_json::to_vec(message)?;
@@ -146,5 +173,23 @@ mod tests {
         assert_eq!(line.iter().filter(|b| **b == b'\n').count(), 1);
         assert_eq!(serde_json::from_slice::<Order>(&line).unwrap(), Order::Open(open));
         assert_eq!(serde_json::from_str::<Order>(r#""hello""#).unwrap(), Order::Hello);
+    }
+
+    #[test]
+    fn a_terminals_states_are_what_home_reads() {
+        let told = |state: terminal::State| serde_json::to_string(&State::from(state)).unwrap();
+        assert_eq!(told(terminal::State::Connecting), r#""connecting""#);
+        assert_eq!(told(terminal::State::Connected), r#""connected""#);
+        assert_eq!(told(terminal::State::Reconnecting { since: 5, why: "down".into() }), r#"{"reconnecting":{"since":5,"why":"down"}}"#);
+        assert_eq!(told(terminal::State::SignedOut { since: 6 }), r#"{"signed_out":{"since":6}}"#);
+        assert_eq!(told(terminal::State::Ended { why: "bye".into() }), r#"{"ended":{"why":"bye"}}"#);
+        assert_eq!(told(terminal::State::Finished), r#""finished""#);
+    }
+
+    #[test]
+    fn orders_are_wishes() {
+        assert!(matches!(Wish::from(Order::End), Wish::End));
+        assert!(matches!(Wish::from(Order::Close), Wish::LetGo));
+        assert!(matches!(Wish::from(Order::Hello), Wish::LetGo));
     }
 }

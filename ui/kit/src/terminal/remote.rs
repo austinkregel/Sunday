@@ -7,16 +7,15 @@ use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::control::Control;
-use super::link::{ConnectError, Link, Mailbox, Next, Said};
-use super::{Login, Open, Order, State};
+use super::Place;
 use crate::account::Access;
+use crate::link::{ConnectError, Link, Mailbox, Next, Said};
 use crate::server::Machine;
 use crate::threads::Backoff;
 
 /// How long an agent has to answer before it is asked again.
 const ANSWER_WITHIN: Duration = Duration::from_secs(15);
-/// How often to look whether the person has signed in again on Home.
+/// How often to look whether the person has signed in again.
 const SIGNED_IN_YET: Duration = Duration::from_secs(1);
 /// The longest wait between tries, in seconds. Somebody may be looking at the screen.
 const LONGEST_WAIT: u64 = 8;
@@ -147,24 +146,53 @@ pub trait Screen {
     fn settle(&self) -> (Vec<String>, Option<Instant>);
 }
 
-/// What the session's screen, and Home, want done.
+/// What the person, through the screen or the program, wants done.
 #[derive(Debug)]
 pub enum Wish {
     Type(String),
     Size { cols: u16, rows: u16 },
-    Order(Order),
+    /// End what runs on the machine, and then follow it no more.
+    End,
+    /// Let go of it, so that what runs on the machine goes on.
+    LetGo,
+}
+
+/// What a terminal is doing, for the person to see.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum State {
+    Connecting,
+    Connected,
+    /// The connection was lost, at this time in Unix milliseconds. The terminal goes on.
+    Reconnecting { since: i64, why: String },
+    /// The same, until the person signs in again.
+    SignedOut { since: i64 },
+    /// It ended by itself, or could not be opened. `Reports::gone` says whether it can be gone
+    /// back to.
+    Ended { why: String },
+    /// The person is done with it.
+    Finished,
+}
+
+/// Who hears from a `Follower` how the terminal is doing.
+pub trait Reports {
+    /// The state has changed.
+    fn state(&self, state: &State);
+    /// The terminal is gone for good: the machine closed it, and there is nothing to go back to.
+    fn gone(&self);
 }
 
 /// Follows one terminal until it ends or is let go of.
 pub struct Follower<'a, S> {
-    pub access: &'a Access,
-    pub control: &'a Control,
-    pub wishes: &'a Mailbox<Wish>,
-    pub screen: S,
+    access: &'a Access,
+    reports: &'a dyn Reports,
+    wishes: &'a Mailbox<Wish>,
+    screen: S,
     /// The machine's id, and its name.
-    pub machine: String,
-    pub name: String,
-    pub session: String,
+    machine: String,
+    name: String,
+    session: String,
+    /// The last state that was reported.
+    state: State,
     size: Option<(u16, u16)>,
     /// How much of what was printed the screen has.
     offset: u64,
@@ -188,13 +216,27 @@ enum Over {
 }
 
 impl<'a, S: Screen> Follower<'a, S> {
-    pub fn new(access: &'a Access, control: &'a Control, wishes: &'a Mailbox<Wish>, screen: S, open: &Login, session: String) -> Self {
-        let (machine, name) = (open.machine.clone(), open.name.clone());
-        Follower { access, control, wishes, screen, machine, name, session, size: None, offset: 0, old: 0, attached: false, asked: false, used: false }
+    pub fn new(access: &'a Access, reports: &'a dyn Reports, wishes: &'a Mailbox<Wish>, screen: S, place: &Place, session: String) -> Self {
+        let (machine, name) = (place.machine.clone(), place.name.clone());
+        let state = State::Connecting;
+        Follower { access, reports, wishes, screen, machine, name, session, state, size: None, offset: 0, old: 0, attached: false, asked: false, used: false }
     }
 
-    /// Returns how it ended.
+    /// Reports each state, the last one too, and returns it.
     pub fn run(mut self) -> State {
+        let state = self.keep_on();
+        self.report(state.clone());
+        state
+    }
+
+    fn report(&mut self, state: State) {
+        if state != self.state {
+            self.reports.state(&state);
+            self.state = state;
+        }
+    }
+
+    fn keep_on(&mut self) -> State {
         let mut backoff = Backoff::up_to(LONGEST_WAIT);
         loop {
             let over = match self.access.cookie() {
@@ -214,7 +256,7 @@ impl<'a, S: Screen> Follower<'a, S> {
                     self.wait(Instant::now() + backoff.wait())
                 }
                 Over::SignedOut(cookie) => {
-                    self.control.report(|report| report.state = State::SignedOut { since: since(&report.state) });
+                    self.report(State::SignedOut { since: since(&self.state) });
                     loop {
                         let done = self.wait(Instant::now() + SIGNED_IN_YET);
                         if done.is_some() || self.access.cookie().is_some_and(|now| now != cookie) {
@@ -229,10 +271,8 @@ impl<'a, S: Screen> Follower<'a, S> {
         }
     }
 
-    fn lost(&self, why: String) {
-        self.control.report(|report| {
-            report.state = State::Reconnecting { since: since(&report.state), why };
-        });
+    fn lost(&mut self, why: String) {
+        self.report(State::Reconnecting { since: since(&self.state), why });
     }
 
     /// Waits without a connection. What is typed meanwhile is dropped: the screen says so.
@@ -241,8 +281,8 @@ impl<'a, S: Screen> Follower<'a, S> {
             match wish {
                 Wish::Type(_) => {}
                 Wish::Size { cols, rows } => self.size = Some((cols, rows)),
-                // It can't be told to end now. Home has said so before asking.
-                Wish::Order(_) => return Some(State::Finished),
+                // Without a connection it can't be ended on the machine, so the wish is taken as being done with it.
+                Wish::End | Wish::LetGo => return Some(State::Finished),
             }
         }
         None
@@ -289,7 +329,7 @@ impl<'a, S: Screen> Follower<'a, S> {
                             self.screen.clear();
                             self.offset = offset;
                         }
-                        self.control.state(State::Connected);
+                        self.report(State::Connected);
                         self.resize(link, gap && offset > 0)?;
                     }
                     About::Output { session, data, offset } if session == self.session && self.attached => {
@@ -297,11 +337,7 @@ impl<'a, S: Screen> Follower<'a, S> {
                         self.answer(link, answers)?;
                     }
                     About::Closed { session, reason } if session == self.session => {
-                        self.control.report(|report| {
-                            if let Open::Terminal(login) = &mut report.open {
-                                login.resume = None;
-                            }
-                        });
+                        self.reports.gone();
                         return Ok(Over::Done(self.closed(reason)));
                     }
                     About::Detached { session, reason } if session == self.session => {
@@ -388,12 +424,12 @@ impl<'a, S: Screen> Follower<'a, S> {
                     self.resize(link, false)?;
                 }
             }
-            Wish::Order(Order::End) if self.attached => {
+            Wish::End if self.attached => {
                 // The answer is shell_closed.
                 link.send("shell_close", json!({ "session": self.session }))?;
                 self.used = true;
             }
-            Wish::Order(_) => {
+            Wish::End | Wish::LetGo => {
                 // Lets go of it at once, instead of when the server notices.
                 link.send("shell_detach", json!({ "session": self.session }))?;
                 return Ok(Some(Over::Done(State::Finished)));

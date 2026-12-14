@@ -34,7 +34,7 @@ fn follow(mut cage: Command, show: impl FnOnce() -> Result<(), String>, listener
     let stage = Arc::new(Stage::default());
     let report = Report { open: Open::Rebase, started: None, state: State::Connecting };
     let ordered = stage.clone();
-    let control = Control::start(listener, home, report, move |order| ordered.hear(&order), |_| {});
+    let control = Control::start(listener, home, report, move |order| ordered.hear(&order));
     if let Err(why) = show() {
         return control.state(State::Failed { why });
     }

@@ -3,7 +3,7 @@
 //!   sunday-ui                 Home, and the screens before it.
 //!   sunday-ui connect <slot>  a session, until there is something to show; then Cage takes
 //!                             its place, with the next one inside (session/connect.rs).
-//!   sunday-ui terminal        a session's window (terminal/mod.rs).
+//!   sunday-ui terminal        a session's window (terminal.rs).
 //!
 //! The two parts of a session are started by systemd and by each other, not by hand.
 //!

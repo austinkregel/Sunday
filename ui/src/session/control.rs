@@ -9,6 +9,7 @@ use std::thread;
 use std::time::Duration;
 
 use rustix::io::{FdFlags, fcntl_setfd};
+use sunday_kit::terminal::{self, Reports};
 
 use super::{Open, Order, Report, State, say};
 use crate::threads::AbortOnPanic;
@@ -27,12 +28,10 @@ pub struct Control {
 struct Inner {
     home: Option<UnixStream>,
     report: Report,
-    watch: Box<dyn Fn(&State) + Send>,
 }
 
 impl Inner {
     fn tell(&mut self) {
-        (self.watch)(&self.report.state);
         // Home is gone, or going. Its next start asks again.
         if self.home.as_ref().is_some_and(|home| say(home, &self.report).is_err()) {
             self.home = None;
@@ -88,15 +87,9 @@ pub fn first_order(listener: &UnixListener) -> std::io::Result<Option<(UnixStrea
 
 impl Control {
     /// Goes on with the Home that is connected, if any, and takes new ones. `order` gets what
-    /// they say, and `watch` each state they are told.
-    pub fn start(
-        listener: UnixListener,
-        home: Option<UnixStream>,
-        report: Report,
-        order: impl Fn(Order) + Clone + Send + 'static,
-        watch: impl Fn(&State) + Send + 'static,
-    ) -> Control {
-        let inner = Arc::new(Mutex::new(Inner { home: None, report, watch: Box::new(watch) }));
+    /// they say.
+    pub fn start(listener: UnixListener, home: Option<UnixStream>, report: Report, order: impl Fn(Order) + Clone + Send + 'static) -> Control {
+        let inner = Arc::new(Mutex::new(Inner { home: None, report }));
         if let Some(home) = home {
             listen(home, &inner, order.clone());
         }
@@ -149,6 +142,20 @@ impl Control {
     }
 }
 
+impl Reports for Control {
+    fn state(&self, state: &terminal::State) {
+        self.report(|report| report.state = state.clone().into());
+    }
+
+    fn gone(&self) {
+        self.report(|report| {
+            if let Open::Terminal(login) = &mut report.open {
+                login.resume = None;
+            }
+        });
+    }
+}
+
 /// Tells this Home what is going on, and hears its orders until it is gone.
 fn listen(home: UnixStream, inner: &Arc<Mutex<Inner>>, order: impl Fn(Order) + Send + 'static) {
     let from = home.try_clone().expect("a socket can be duplicated");
@@ -170,4 +177,30 @@ fn listen(home: UnixStream, inner: &Arc<Mutex<Inner>>, order: impl Fn(Order) + S
             }
         })
         .expect("cannot start a thread for Home");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::Login;
+    use crate::testing::temporary_directory;
+
+    #[test]
+    fn what_a_terminal_reports_reaches_home_as_it_reads_it() {
+        let listener = UnixListener::bind(temporary_directory("control_reports").join("home")).unwrap();
+        let login = Login { machine: "m".into(), name: "studio".into(), user: "ada".into(), resume: Some("s1".into()) };
+        let report = Report { open: Open::Terminal(login), started: None, state: State::Connecting };
+        let control = Control::start(listener, None, report, |_| {});
+        let resume = || match control.now().open {
+            Open::Terminal(login) => login.resume,
+            Open::Rebase => unreachable!("it was opened as a terminal"),
+        };
+
+        Reports::state(&control, &terminal::State::Reconnecting { since: 7, why: "down".into() });
+        assert_eq!(control.now().state, State::Reconnecting { since: 7, why: "down".into() });
+        assert_eq!(resume().as_deref(), Some("s1"));
+        control.gone();
+        assert_eq!(resume(), None);
+        assert_eq!(control.now().state, State::Reconnecting { since: 7, why: "down".into() });
+    }
 }

@@ -2,18 +2,12 @@
 //! `sunday-ui connect` has opened the terminal and given its place to Cage, with this inside
 //! (session/connect.rs).
 
-mod boxes;
-mod emulator;
-mod glyphs;
-mod keys;
-mod screen;
-
 use std::cell::Cell;
 use std::os::fd::RawFd;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use alacritty_terminal::term::ClipboardType;
+use iced::advanced::clipboard::Kind;
 use iced::futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use iced::widget::{column, container, row, stack};
 use iced::{Alignment, Element, Length, Task, clipboard};
@@ -23,14 +17,12 @@ use crate::icons::{Icon, icon};
 use crate::session::connect::{HOME_VAR, REPORT_VAR};
 use crate::session::control::{self, Control};
 use crate::session::link::{Mailbox, Sender, mailbox};
-use crate::session::remote::{Follower, Wish};
-use crate::session::{Open, Order, Report, State};
+use crate::session::{Open, Report, State};
 use crate::style::tokens::{radius, shadow, size, space as sp, text_style as ts};
 use crate::style::{self, PALETTE, floating, kbd, pad, styled};
 use crate::widgets::{self, Mark};
 use crate::threads::AbortOnPanic;
-use emulator::{Happening, Shared, Size};
-use screen::Screen;
+use sunday_kit::terminal::{self, Happening, Look, Screen, Shared, Size, Wish};
 
 /// How long the screen lights up for the bell.
 const FLASH: Duration = Duration::from_millis(120);
@@ -64,7 +56,7 @@ pub fn run(access: Access) -> iced::Result {
     });
 
     let (happenings, happened) = unbounded();
-    let terminal = Shared::new(happenings);
+    let terminal = Shared::new(happenings, Look::sunday());
     let (wishes, mailbox) = mailbox();
     let scale = crate::scale();
     let session = Session {
@@ -75,14 +67,7 @@ pub fn run(access: Access) -> iced::Result {
         flash: false,
         scale,
     };
-    let watched = terminal.clone();
-    let control = Control::start(
-        listener,
-        home,
-        report,
-        move |order| wishes.send(Wish::Order(order)),
-        move |state| watched.tell(Happening::State(state.clone())),
-    );
+    let control = Control::start(listener, home, report, move |order| wishes.send(Wish::from(order)));
     thread::Builder::new()
         .name("session".into())
         .spawn(move || {
@@ -111,11 +96,10 @@ fn begin(start: &Cell<Option<(Session, UnboundedReceiver<Happening>)>>) -> (Sess
 fn follow(access: &Access, control: &Control, mailbox: &Mailbox<Wish>, terminal: &Shared) {
     let Open::Terminal(open) = control.now().open else { panic!("this program is for terminals") };
     let id = open.resume.clone().expect("the terminal was opened before this");
-    let state = Follower::new(access, control, mailbox, terminal.clone(), &open, id).run();
-    let ended = matches!(state, State::Ended { .. });
-    control.state(state);
-    if ended {
-        while !matches!(mailbox.wait(Instant::now() + Duration::from_secs(3600)), Some(Wish::Order(_))) {}
+    // The state is told to Home, and to the window.
+    let state = terminal::follow(access, &open.place(), id, mailbox, terminal, control);
+    if matches!(state, terminal::State::Ended { .. }) {
+        while !matches!(mailbox.wait(Instant::now() + Duration::from_secs(3600)), Some(Wish::End | Wish::LetGo)) {}
         control.state(State::Finished);
     }
 }
@@ -131,15 +115,15 @@ fn update(session: &mut Session, message: Message) -> Task<Message> {
             });
         }
         Message::Happened(Happening::Bell) => {}
-        Message::Happened(Happening::Copied(ClipboardType::Clipboard, text)) => return clipboard::write(text),
-        Message::Happened(Happening::Copied(ClipboardType::Selection, text)) => return clipboard::write_primary(text),
-        Message::Happened(Happening::State(state)) => session.state = state,
+        Message::Happened(Happening::Copied(Kind::Standard, text)) => return clipboard::write(text),
+        Message::Happened(Happening::Copied(Kind::Primary, text)) => return clipboard::write_primary(text),
+        Message::Happened(Happening::State(state)) => session.state = state.into(),
         Message::Happened(Happening::Over) => return iced::exit(),
         Message::FlashOver => session.flash = false,
         // The terminal is over, and the notice says what Enter does.
         Message::Type(text) if matches!(session.state, State::Ended { .. }) => {
             if text == "\r" {
-                session.wishes.send(Wish::Order(Order::Close));
+                session.wishes.send(Wish::LetGo);
             }
         }
         Message::Type(text) => session.wishes.send(Wish::Type(text)),
@@ -149,7 +133,16 @@ fn update(session: &mut Session, message: Message) -> Task<Message> {
 }
 
 fn view(session: &Session) -> Element<'_, Message> {
-    let screen = Screen { terminal: &session.terminal, scale: session.scale, flash: session.flash, on_type: Message::Type, on_size: Message::Size };
+    let screen = Screen {
+        terminal: &session.terminal,
+        scale: session.scale,
+        flash: session.flash,
+        focused: true,
+        on_focus: None,
+        reserved: None,
+        on_type: Message::Type,
+        on_size: Message::Size,
+    };
     stack![screen].extend(notice(session)).into()
 }
 

@@ -1,7 +1,5 @@
 //! The widget that shows the terminal, and takes the keys and the mouse for it. It fills the
-//! window, at the design's size for terminals (`mono-body`), in its `term-*` colours.
-
-use std::sync::LazyLock;
+//! space it is given, in the font, size and colours of the terminal's `Look`.
 
 use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::index::{Column, Point as Cell, Side};
@@ -14,102 +12,37 @@ use iced::advanced::mouse::{Click, click};
 use iced::advanced::text::{self, LineHeight, Renderer as _, Shaping, Wrapping};
 use iced::advanced::widget::{Tree, tree};
 use iced::advanced::{Clipboard, Layout, Renderer as _, Shell, Widget, clipboard, layout, mouse, renderer};
-use iced::font::Weight;
 use iced::keyboard::key::Named as Key;
 use iced::keyboard::{self, Modifiers};
 use iced::{Color, Element, Event, Font, Length, Point, Rectangle, Renderer, Size, Theme, alignment, window};
-use ttf_parser::Face;
 
 use super::emulator::{self, Shared};
-use super::keys::{self, Act, Button};
 use super::glyphs;
-use crate::style::tokens::{space as sp, text_style::MONO_BODY};
-use crate::style::{FALLBACK, MONO, PALETTE, face};
+use super::keys::{self, Act, Button};
+use super::look::Look;
 
-pub const CELL_HEIGHT: f32 = MONO_BODY.line_height;
-/// Around the text.
-const MARGIN: f32 = sp::S2;
 /// Lines for one step of a wheel.
 const WHEEL_LINES: f32 = 3.0;
 
-struct Fonts {
-    main: Face<'static>,
-    fallback: Face<'static>,
-}
-
-static FONTS: LazyLock<Fonts> = LazyLock::new(|| Fonts { main: face(MONO), fallback: face(FALLBACK) });
-
-/// Every character of the font is this wide.
-pub fn cell_width() -> f32 {
-    static WIDTH: LazyLock<f32> = LazyLock::new(|| {
-        let face = &FONTS.main;
-        let advance = face.glyph_index('M').and_then(|m| face.glyph_hor_advance(m)).expect("the font has an M");
-        f32::from(advance) / f32::from(face.units_per_em()) * MONO_BODY.size
-    });
-    *WIDTH
-}
-
-/// The font that has the character. One that neither has is drawn as the first's empty box.
-fn font(character: char, bold: bool) -> Font {
-    let has = |face: &Face<'_>| face.glyph_index(character).is_some();
-    if !has(&FONTS.main) && has(&FONTS.fallback) {
-        return Font::with_name(FALLBACK);
-    }
-    // The design has no heavier one for this family.
-    Font { weight: if bold { Weight::Medium } else { Weight::Normal }, ..Font::with_name(MONO) }
-}
-
-/// A colour by its number, unless a program has changed it.
-pub fn color_number(number: usize, changed: &Colors) -> Color {
-    if let Some(rgb) = changed[number] {
-        return Color::from_rgb8(rgb.r, rgb.g, rgb.b);
-    }
-    let p = PALETTE;
-    let ansi = [
-        p.term_ansi_0, p.term_ansi_1, p.term_ansi_2, p.term_ansi_3, p.term_ansi_4, p.term_ansi_5, p.term_ansi_6, p.term_ansi_7,
-        p.term_ansi_8, p.term_ansi_9, p.term_ansi_10, p.term_ansi_11, p.term_ansi_12, p.term_ansi_13, p.term_ansi_14, p.term_ansi_15,
-    ];
-    const DIM_BLACK: usize = NamedColor::DimBlack as usize;
-    const DIM_WHITE: usize = NamedColor::DimWhite as usize;
-    const FOREGROUND: usize = NamedColor::Foreground as usize;
-    const BACKGROUND: usize = NamedColor::Background as usize;
-    const CURSOR: usize = NamedColor::Cursor as usize;
-    const BRIGHT_FOREGROUND: usize = NamedColor::BrightForeground as usize;
-    const DIM_FOREGROUND: usize = NamedColor::DimForeground as usize;
-    match number {
-        0..16 => ansi[number],
-        // xterm's cube of 6 × 6 × 6, and its greys.
-        16..232 => {
-            let step = |n: usize| if n == 0 { 0 } else { 55 + 40 * n as u8 };
-            let n = number - 16;
-            Color::from_rgb8(step(n / 36), step(n / 6 % 6), step(n % 6))
-        }
-        232..256 => {
-            let grey = 8 + 10 * (number - 232) as u8;
-            Color::from_rgb8(grey, grey, grey)
-        }
-        FOREGROUND | BRIGHT_FOREGROUND => p.term_fg,
-        BACKGROUND => p.term_bg,
-        CURSOR => p.term_cursor,
-        DIM_BLACK..=DIM_WHITE => dimmed(ansi[number - DIM_BLACK]),
-        DIM_FOREGROUND => dimmed(p.term_fg),
-        _ => unreachable!("there are {} colours", alacritty_terminal::term::color::COUNT),
-    }
-}
-
-fn color(color: Named, changed: &Colors) -> Color {
+fn color(look: &Look, color: Named, changed: &Colors) -> Color {
     match color {
-        Named::Named(name) => color_number(name as usize, changed),
-        Named::Indexed(number) => color_number(number.into(), changed),
+        Named::Named(name) => look.color_number(name as usize, changed),
+        Named::Indexed(number) => look.color_number(number.into(), changed),
         Named::Spec(rgb) => Color::from_rgb8(rgb.r, rgb.g, rgb.b),
     }
 }
 
-/// Two thirds of the way from the background.
-fn dimmed(color: Color) -> Color {
-    let ground = PALETTE.term_bg;
-    let mix = |a: f32, b: f32| a + (b - a) * 2.0 / 3.0;
-    Color::from_rgb(mix(ground.r, color.r), mix(ground.g, color.g), mix(ground.b, color.b))
+/// How the cursor is drawn: a block that doesn't have the keyboard is an outline.
+fn cursor_shape(shape: CursorShape, focused: bool) -> CursorShape {
+    match shape {
+        CursorShape::Block if !focused => CursorShape::HollowBlock,
+        shape => shape,
+    }
+}
+
+/// What a program that asked to be told of the focus is sent when it changes.
+fn focus_report(focused: bool, mode: TermMode) -> Option<&'static str> {
+    mode.contains(TermMode::FOCUS_IN_OUT).then_some(if focused { "\x1b[I" } else { "\x1b[O" })
 }
 
 pub struct Screen<'a, M> {
@@ -118,6 +51,13 @@ pub struct Screen<'a, M> {
     pub scale: f32,
     /// The bell has just rung.
     pub flash: bool,
+    /// Only a terminal that has the focus takes keys, and shows a block cursor as a block.
+    pub focused: bool,
+    /// What a press of the mouse on it publishes, so that the program can focus it.
+    pub on_focus: Option<M>,
+    /// Key presses that are the program's own and not the terminal's, such as one that
+    /// switches between terminals. They are neither sent nor captured.
+    pub reserved: Option<fn(&keyboard::Key, Modifiers) -> bool>,
     /// What the person typed, or a program asked for of the mouse.
     pub on_type: fn(String) -> M,
     pub on_size: fn(emulator::Size) -> M,
@@ -127,6 +67,8 @@ pub struct Screen<'a, M> {
 struct State {
     held: Modifiers,
     size: Option<emulator::Size>,
+    /// Whether it had the focus when last looked at.
+    focused: Option<bool>,
     click: Option<Click>,
     /// The button that is down, and whether the program on the machine was told so. If not,
     /// the pointer is selecting.
@@ -137,18 +79,24 @@ struct State {
     turned: f32,
 }
 
-impl<M> Screen<'_, M> {
-    fn size(bounds: Rectangle) -> emulator::Size {
-        let fit = |room: f32, one: f32| ((room - 2.0 * MARGIN) / one).floor().max(2.0) as u16;
-        emulator::Size { cols: fit(bounds.width, cell_width()), rows: fit(bounds.height, CELL_HEIGHT) }
+impl<M: Clone> Screen<'_, M> {
+    fn look(&self) -> &Look {
+        self.terminal.look()
+    }
+
+    fn size(&self, bounds: Rectangle) -> emulator::Size {
+        let look = self.look();
+        let fit = |room: f32, one: f32| ((room - 2.0 * look.margin) / one).floor().max(2.0) as u16;
+        emulator::Size { cols: fit(bounds.width, look.cell_width()), rows: fit(bounds.height, look.line_height) }
     }
 
     /// The column and line on the screen under a point, and on which side of the middle of
     /// the character it is.
-    fn under(bounds: Rectangle, point: Point) -> (usize, usize, Side) {
-        let size = Self::size(bounds);
-        let x = ((point.x - bounds.x - MARGIN) / cell_width()).max(0.0);
-        let y = ((point.y - bounds.y - MARGIN) / CELL_HEIGHT).max(0.0);
+    fn under(&self, bounds: Rectangle, point: Point) -> (usize, usize, Side) {
+        let look = self.look();
+        let size = self.size(bounds);
+        let x = ((point.x - bounds.x - look.margin) / look.cell_width()).max(0.0);
+        let y = ((point.y - bounds.y - look.margin) / look.line_height).max(0.0);
         let column = (x as usize).min(usize::from(size.cols) - 1);
         let side = if x - column as f32 > 0.5 { Side::Right } else { Side::Left };
         (column, (y as usize).min(usize::from(size.rows) - 1), side)
@@ -211,7 +159,7 @@ impl<M> Screen<'_, M> {
     fn wheel(&self, state: &mut State, delta: mouse::ScrollDelta, (column, line): (usize, usize), shell: &mut Shell<'_, M>) {
         state.turned += match delta {
             mouse::ScrollDelta::Lines { y, .. } => y * WHEEL_LINES,
-            mouse::ScrollDelta::Pixels { y, .. } => y / CELL_HEIGHT,
+            mouse::ScrollDelta::Pixels { y, .. } => y / self.look().line_height,
         };
         let lines = state.turned.trunc();
         state.turned -= lines;
@@ -239,7 +187,7 @@ impl<M> Screen<'_, M> {
     }
 
     fn press(&self, state: &mut State, button: mouse::Button, bounds: Rectangle, at: Point, clipboard: &mut dyn Clipboard, shell: &mut Shell<'_, M>) {
-        let (column, line, side) = Self::under(bounds, at);
+        let (column, line, side) = self.under(bounds, at);
         let which = match button {
             mouse::Button::Left => Button::Left,
             mouse::Button::Middle => Button::Middle,
@@ -278,7 +226,7 @@ impl<M> Screen<'_, M> {
     }
 
     fn moved(&self, state: &mut State, bounds: Rectangle, at: Point, shell: &mut Shell<'_, M>) {
-        let (column, line, side) = Self::under(bounds, at);
+        let (column, line, side) = self.under(bounds, at);
         let mut emulator = self.terminal.lock();
         if let Some((Button::Left, false)) = state.down {
             let point = viewport_to_point(emulator.term.grid().display_offset(), Cell::new(line, Column(column)));
@@ -301,7 +249,7 @@ impl<M> Screen<'_, M> {
         let Some((button, told)) = state.down.take() else { return };
         let emulator = self.terminal.lock();
         if told {
-            let (column, line, _) = Self::under(bounds, at);
+            let (column, line, _) = self.under(bounds, at);
             if let Some(release) = keys::mouse(button, Act::Release, column, line, state.held, *emulator.term.mode()) {
                 shell.publish((self.on_type)(release));
             }
@@ -321,18 +269,18 @@ struct Run {
 }
 
 impl Run {
-    fn draw(self, renderer: &mut Renderer, origin: Point, clip: Rectangle) {
+    fn draw(self, renderer: &mut Renderer, look: &Look, origin: Point, clip: Rectangle) {
         let trimmed = self.text.trim_end();
         if trimmed.is_empty() {
             return;
         }
-        let position = Point::new(origin.x + self.column as f32 * cell_width(), origin.y + self.line as f32 * CELL_HEIGHT);
+        let position = Point::new(origin.x + self.column as f32 * look.cell_width(), origin.y + self.line as f32 * look.line_height);
         renderer.fill_text(
             text::Text {
                 content: trimmed.to_owned(),
-                bounds: Size::new(f32::INFINITY, CELL_HEIGHT),
-                size: MONO_BODY.size.into(),
-                line_height: LineHeight::Absolute(CELL_HEIGHT.into()),
+                bounds: Size::new(f32::INFINITY, look.line_height),
+                size: look.size.into(),
+                line_height: LineHeight::Absolute(look.line_height.into()),
                 font: self.font,
                 align_x: text::Alignment::Left,
                 align_y: alignment::Vertical::Top,
@@ -353,9 +301,9 @@ struct Pixels(f32);
 
 impl Pixels {
     /// The cell from here, in whole pixels.
-    fn cell(self, x: f32, y: f32, width: f32) -> Rectangle {
+    fn cell(self, x: f32, y: f32, width: f32, height: f32) -> Rectangle {
         let [left, right] = [x, x + width].map(|x| (x * self.0).round());
-        let [top, bottom] = [y, y + CELL_HEIGHT].map(|y| (y * self.0).round());
+        let [top, bottom] = [y, y + height].map(|y| (y * self.0).round());
         Rectangle { x: left, y: top, width: right - left, height: bottom - top }
     }
 
@@ -374,7 +322,66 @@ fn fill(renderer: &mut Renderer, bounds: Rectangle, color: Color) {
     renderer.fill_quad(renderer::Quad { bounds, ..renderer::Quad::default() }, color);
 }
 
-impl<M> Widget<M, Theme, Renderer> for Screen<'_, M> {
+impl<M: Clone> Screen<'_, M> {
+    fn handle(
+        &self,
+        state: &mut State,
+        event: &Event,
+        bounds: Rectangle,
+        cursor: mouse::Cursor,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, M>,
+    ) {
+        match event {
+            Event::Window(window::Event::RedrawRequested(_)) => {
+                let size = self.size(bounds);
+                if state.size.replace(size) != Some(size) {
+                    self.terminal.lock().resize(size);
+                    shell.publish((self.on_size)(size));
+                }
+                let before = state.focused.replace(self.focused);
+                if before.is_some_and(|before| before != self.focused)
+                    && let Some(report) = focus_report(self.focused, *self.terminal.lock().term.mode())
+                {
+                    shell.publish((self.on_type)(report.to_owned()));
+                }
+            }
+            Event::Keyboard(keyboard::Event::ModifiersChanged(held)) => state.held = *held,
+            Event::Keyboard(keyboard::Event::KeyPressed { key, text, modifiers, .. })
+                if self.focused && !self.reserved.is_some_and(|reserved| reserved(key, *modifiers)) =>
+            {
+                if !self.own_key(key, *modifiers, clipboard, shell) {
+                    let mode = *self.terminal.lock().term.mode();
+                    if let Some(typed) = keys::key(key, text.as_deref(), *modifiers, mode) {
+                        self.send(typed, shell);
+                    }
+                }
+                shell.capture_event();
+            }
+            Event::Mouse(event) => {
+                let Some(at) = cursor.position() else { return };
+                match event {
+                    mouse::Event::ButtonPressed(button) if cursor.is_over(bounds) => {
+                        if let Some(focus) = &self.on_focus {
+                            shell.publish(focus.clone());
+                        }
+                        self.press(state, *button, bounds, at, clipboard, shell);
+                    }
+                    mouse::Event::CursorMoved { .. } => self.moved(state, bounds, at, shell),
+                    mouse::Event::ButtonReleased(_) => self.release(state, bounds, at, clipboard, shell),
+                    mouse::Event::WheelScrolled { delta } if cursor.is_over(bounds) => {
+                        let (column, line, _) = self.under(bounds, at);
+                        self.wheel(state, *delta, (column, line), shell);
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl<M: Clone> Widget<M, Theme, Renderer> for Screen<'_, M> {
     fn tag(&self) -> tree::Tag {
         tree::Tag::of::<State>()
     }
@@ -402,41 +409,7 @@ impl<M> Widget<M, Theme, Renderer> for Screen<'_, M> {
         shell: &mut Shell<'_, M>,
         _: &Rectangle,
     ) {
-        let state = tree.state.downcast_mut::<State>();
-        let bounds = layout.bounds();
-        match event {
-            Event::Window(window::Event::RedrawRequested(_)) => {
-                let size = Self::size(bounds);
-                if state.size.replace(size) != Some(size) {
-                    self.terminal.lock().resize(size);
-                    shell.publish((self.on_size)(size));
-                }
-            }
-            Event::Keyboard(keyboard::Event::ModifiersChanged(held)) => state.held = *held,
-            Event::Keyboard(keyboard::Event::KeyPressed { key, text, modifiers, .. }) => {
-                if !self.own_key(key, *modifiers, clipboard, shell) {
-                    let mode = *self.terminal.lock().term.mode();
-                    if let Some(typed) = keys::key(key, text.as_deref(), *modifiers, mode) {
-                        self.send(typed, shell);
-                    }
-                }
-                shell.capture_event();
-            }
-            Event::Mouse(event) => {
-                let Some(at) = cursor.position() else { return };
-                match event {
-                    mouse::Event::ButtonPressed(button) if cursor.is_over(bounds) => self.press(state, *button, bounds, at, clipboard, shell),
-                    mouse::Event::CursorMoved { .. } => self.moved(state, bounds, at, shell),
-                    mouse::Event::ButtonReleased(_) => self.release(state, bounds, at, clipboard, shell),
-                    mouse::Event::WheelScrolled { delta } if cursor.is_over(bounds) => {
-                        let (column, line, _) = Self::under(bounds, at);
-                        self.wheel(state, *delta, (column, line), shell);
-                    }
-                    _ => {}
-                }
-            }
-            _ => {}
-        }
+        self.handle(tree.state.downcast_mut::<State>(), event, layout.bounds(), cursor, clipboard, shell);
     }
 
     fn mouse_interaction(&self, _: &Tree, layout: Layout<'_>, cursor: mouse::Cursor, _: &Rectangle, _: &Renderer) -> mouse::Interaction {
@@ -448,17 +421,18 @@ impl<M> Widget<M, Theme, Renderer> for Screen<'_, M> {
     }
 
     fn draw(&self, _: &Tree, renderer: &mut Renderer, _: &Theme, _: &renderer::Style, layout: Layout<'_>, _: mouse::Cursor, _: &Rectangle) {
-        let p = PALETTE;
+        let look = self.look();
         let bounds = layout.bounds();
-        let origin = bounds.position() + iced::Vector::new(MARGIN, MARGIN);
-        let width = cell_width();
+        let origin = bounds.position() + iced::Vector::new(look.margin, look.margin);
+        let (width, height) = (look.cell_width(), look.line_height);
         let emulator = self.terminal.lock();
         let content = emulator.term.renderable_content();
         let changed = content.colors;
-        fill(renderer, bounds, color_number(NamedColor::Background as usize, changed));
+        fill(renderer, bounds, look.color_number(NamedColor::Background as usize, changed));
 
         let pixels = Pixels(self.scale);
         let (thin, thick) = (pixels.of(1.0), pixels.of(2.0));
+        let shape = cursor_shape(content.cursor.shape, self.focused);
         let mut run: Option<Run> = None;
         let mut text = Vec::new();
         // Cells side by side with the same background, as one rectangle.
@@ -472,25 +446,25 @@ impl<M> Widget<M, Theme, Renderer> for Screen<'_, M> {
                 continue; // the character before it is drawn over this cell too
             }
             let wide = if flags.contains(Flags::WIDE_CHAR) { 2.0 } else { 1.0 };
-            let place = pixels.cell(origin.x + column as f32 * width, origin.y + line as f32 * CELL_HEIGHT, width * wide);
+            let place = pixels.cell(origin.x + column as f32 * width, origin.y + line as f32 * height, width * wide, height);
             let bottom = place.y + place.height;
 
-            let mut ink = color(cell.fg, changed);
-            let mut under = color(cell.bg, changed);
+            let mut ink = color(look, cell.fg, changed);
+            let mut under = color(look, cell.bg, changed);
             let mut filled = cell.bg != Named::Named(NamedColor::Background);
             if flags.contains(Flags::DIM) {
-                ink = dimmed(ink);
+                ink = look.dimmed(ink);
             }
             if flags.contains(Flags::INVERSE) {
                 (ink, under, filled) = (under, ink, true);
             }
             if content.selection.is_some_and(|selection| selection.contains(cell.point)) {
-                (under, filled) = (p.term_selection, true);
+                (under, filled) = (look.selection, true);
             }
             let here = cell.point == content.cursor.point;
-            let cursor = color_number(NamedColor::Cursor as usize, changed);
-            if here && content.cursor.shape == CursorShape::Block {
-                (ink, under, filled) = (p.term_bg, cursor, true);
+            let cursor = look.color_number(NamedColor::Cursor as usize, changed);
+            if here && shape == CursorShape::Block {
+                (ink, under, filled) = (look.background, cursor, true);
             }
 
             if filled {
@@ -512,14 +486,20 @@ impl<M> Widget<M, Theme, Renderer> for Screen<'_, M> {
                 pixels.fill(renderer, area, color);
             }
             if here {
-                match content.cursor.shape {
+                match shape {
                     CursorShape::Beam => pixels.fill(renderer, Rectangle { width: thick, ..place }, cursor),
                     CursorShape::Underline => pixels.fill(renderer, Rectangle { y: bottom - thick, height: thick, ..place }, cursor),
-                    CursorShape::Block | CursorShape::HollowBlock | CursorShape::Hidden => {}
+                    CursorShape::HollowBlock => {
+                        pixels.fill(renderer, Rectangle { height: thin, ..place }, cursor);
+                        pixels.fill(renderer, Rectangle { y: bottom - thin, height: thin, ..place }, cursor);
+                        pixels.fill(renderer, Rectangle { width: thin, ..place }, cursor);
+                        pixels.fill(renderer, Rectangle { x: place.x + place.width - thin, width: thin, ..place }, cursor);
+                    }
+                    CursorShape::Block | CursorShape::Hidden => {}
                 }
             }
             if flags.intersects(Flags::ALL_UNDERLINES) {
-                let color = cell.underline_color().map_or(ink, |c| self::color(c, changed));
+                let color = cell.underline_color().map_or(ink, |c| self::color(look, c, changed));
                 pixels.fill(renderer, Rectangle { y: bottom - 3.0 * thin, height: thin, ..place }, color);
                 if flags.contains(Flags::DOUBLE_UNDERLINE) {
                     pixels.fill(renderer, Rectangle { y: bottom - thin, height: thin, ..place }, color);
@@ -535,10 +515,10 @@ impl<M> Widget<M, Theme, Renderer> for Screen<'_, M> {
                 continue;
             }
             let character = if blank { ' ' } else { cell.c };
-            let font = if blank { run.as_ref().map_or(Font::with_name(MONO), |run| run.font) } else { font(character, flags.contains(Flags::BOLD)) };
+            let font = if blank { run.as_ref().map_or(look.main_font(), |run| run.font) } else { look.font(character, flags.contains(Flags::BOLD)) };
             let ink = if blank { run.as_ref().map_or(ink, |run| run.color) } else { ink };
             // Only characters as wide as a cell can follow each other in one piece of text.
-            let alone = font.family != Font::with_name(MONO).family || wide > 1.0 || cell.zerowidth().is_some();
+            let alone = !look.is_main(font) || wide > 1.0 || cell.zerowidth().is_some();
             match &mut run {
                 Some(run) if !alone && run.line == line && run.color == ink && run.font == font => run.text.push(character),
                 _ => {
@@ -560,31 +540,142 @@ impl<M> Widget<M, Theme, Renderer> for Screen<'_, M> {
         text.extend(run);
         drop(emulator);
         for run in text {
-            run.draw(renderer, origin, bounds);
+            run.draw(renderer, look, origin, bounds);
         }
         if self.flash {
-            fill(renderer, bounds, Color { a: 0.12, ..p.term_fg });
+            fill(renderer, bounds, Color { a: 0.12, ..look.foreground });
         }
     }
 }
 
-impl<'a, M: 'a> From<Screen<'a, M>> for Element<'a, M> {
+impl<'a, M: Clone + 'a> From<Screen<'a, M>> for Element<'a, M> {
     fn from(screen: Screen<'a, M>) -> Self {
         Element::new(screen)
     }
 }
 
-/// The lines of the screen as they are now, for tests.
 #[cfg(test)]
-pub fn lines(terminal: &Shared) -> Vec<String> {
-    let emulator = terminal.lock();
-    let grid = emulator.term.grid();
-    use alacritty_terminal::grid::Dimensions;
-    use alacritty_terminal::index::Line;
-    (0..grid.screen_lines() as i32)
-        .map(|line| {
-            let row = &grid[Line(line)];
-            (0..grid.columns()).map(|column| row[Column(column)].c).collect::<String>().trim_end().to_owned()
+mod tests {
+    use iced::advanced::clipboard::Null;
+    use iced::futures::channel::mpsc::unbounded;
+    use iced::keyboard::key::{NativeCode, Physical};
+    use iced::keyboard::Location;
+
+    use super::*;
+    use crate::terminal::remote::Screen as _;
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum Said {
+        Typed(String),
+        Sized(emulator::Size),
+        Focused,
+    }
+
+    type Reserved = Option<fn(&keyboard::Key, Modifiers) -> bool>;
+
+    const BOUNDS: Rectangle = Rectangle { x: 0.0, y: 0.0, width: 800.0, height: 600.0 };
+
+    /// A terminal and what its screen keeps between events.
+    struct Rig {
+        terminal: Shared,
+        state: State,
+    }
+
+    impl Rig {
+        fn new() -> Rig {
+            Rig { terminal: Shared::new(unbounded().0, Look::sunday()), state: State::default() }
+        }
+
+        /// What the screen publishes for an event, and whether it captured it.
+        fn deliver(&mut self, focused: bool, reserved: Reserved, event: Event, cursor: mouse::Cursor) -> (Vec<Said>, bool) {
+            let screen = Screen {
+                terminal: &self.terminal,
+                scale: 1.0,
+                flash: false,
+                focused,
+                on_focus: Some(Said::Focused),
+                reserved,
+                on_type: Said::Typed,
+                on_size: Said::Sized,
+            };
+            let mut said = Vec::new();
+            let mut shell = Shell::new(&mut said);
+            screen.handle(&mut self.state, &event, BOUNDS, cursor, &mut Null, &mut shell);
+            let captured = shell.is_event_captured();
+            (said, captured)
+        }
+    }
+
+    fn pressed(key: keyboard::Key, text: Option<&str>, modifiers: Modifiers) -> Event {
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            modified_key: key.clone(),
+            key,
+            physical_key: Physical::Unidentified(NativeCode::Unidentified),
+            location: Location::Standard,
+            modifiers,
+            text: text.map(Into::into),
+            repeat: false,
         })
-        .collect()
+    }
+
+    fn typed(text: &str) -> Event {
+        pressed(keyboard::Key::Character(text.into()), Some(text), Modifiers::empty())
+    }
+
+    const NOWHERE: mouse::Cursor = mouse::Cursor::Unavailable;
+
+    #[test]
+    fn only_a_terminal_with_the_focus_takes_keys() {
+        let mut rig = Rig::new();
+        assert_eq!(rig.deliver(true, None, typed("a"), NOWHERE), (vec![Said::Typed("a".into())], true));
+        // What it doesn't take is left for the program: it may be for another terminal.
+        assert_eq!(rig.deliver(false, None, typed("a"), NOWHERE), (vec![], false));
+    }
+
+    #[test]
+    fn a_press_of_the_mouse_asks_for_the_focus() {
+        let mut rig = Rig::new();
+        let press = || Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left));
+        let over = mouse::Cursor::Available(Point::new(100.0, 100.0));
+        assert_eq!(rig.deliver(false, None, press(), over), (vec![Said::Focused], false));
+        let outside = mouse::Cursor::Available(Point::new(900.0, 100.0));
+        assert_eq!(rig.deliver(false, None, press(), outside), (vec![], false));
+    }
+
+    #[test]
+    fn reserved_keys_are_neither_sent_nor_captured() {
+        let mut rig = Rig::new();
+        let tab = || pressed(keyboard::Key::Named(Key::Tab), None, Modifiers::CTRL);
+        let switching: fn(&keyboard::Key, Modifiers) -> bool = |key, held| held.control() && *key == keyboard::Key::Named(Key::Tab);
+        assert_eq!(rig.deliver(true, Some(switching), tab(), NOWHERE), (vec![], false));
+        // Other keys are the terminal's still.
+        assert_eq!(rig.deliver(true, Some(switching), typed("a"), NOWHERE), (vec![Said::Typed("a".into())], true));
+        // Without a predicate, all of them are.
+        assert_eq!(rig.deliver(true, None, tab(), NOWHERE), (vec![Said::Typed("\t".into())], true));
+    }
+
+    #[test]
+    fn a_block_cursor_without_the_focus_is_an_outline() {
+        assert_eq!(cursor_shape(CursorShape::Block, true), CursorShape::Block);
+        assert_eq!(cursor_shape(CursorShape::Block, false), CursorShape::HollowBlock);
+        // The others are as thin as they were, and a hidden one stays so.
+        for shape in [CursorShape::Beam, CursorShape::Underline, CursorShape::Hidden, CursorShape::HollowBlock] {
+            assert_eq!(cursor_shape(shape, false), shape);
+        }
+    }
+
+    #[test]
+    fn a_program_that_asked_is_told_when_the_focus_changes() {
+        let mut rig = Rig::new();
+        let redraw = || Event::Window(window::Event::RedrawRequested(std::time::Instant::now()));
+        let size = rig.deliver(true, None, redraw(), NOWHERE).0;
+        assert!(matches!(size[..], [Said::Sized(_)]), "{size:?}");
+        // Nobody asked yet.
+        assert_eq!(rig.deliver(false, None, redraw(), NOWHERE).0, []);
+        rig.terminal.show("\x1b[?1004h", false);
+        assert_eq!(rig.deliver(false, None, redraw(), NOWHERE).0, []);
+        assert_eq!(rig.deliver(true, None, redraw(), NOWHERE).0, [Said::Typed("\x1b[I".into())]);
+        assert_eq!(rig.deliver(true, None, redraw(), NOWHERE).0, []);
+        assert_eq!(rig.deliver(false, None, redraw(), NOWHERE).0, [Said::Typed("\x1b[O".into())]);
+    }
 }

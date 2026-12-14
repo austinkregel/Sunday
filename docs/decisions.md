@@ -1293,7 +1293,7 @@ just before have the terminals but not that field, and Sunday doesn't connect wi
   without polkit, which the image doesn't have, any user may call it.
 
 **The terminal itself** is `alacritty_terminal` 0.26, which reads what programs print and
-keeps the grid, drawn by a widget of Sunday's (`ui/src/terminal/`). Lines, blocks, braille
+keeps the grid, drawn by a widget of Sunday's (`ui/kit/src/terminal/`). Lines, blocks, braille
 and prompt arrows are drawn in whole pixels, because no font fits a cell well enough.
 Atkinson Hyperlegible Mono has no arrows, Greek, Cyrillic or symbols, so DejaVu Sans Mono
 has those. **A machine can't read Sunday's clipboard**, but can write to it (OSC 52).

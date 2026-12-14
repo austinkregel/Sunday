@@ -46,6 +46,9 @@ Then link to the folder `native/` of Rebase's port, which isn't published yet:
 ln -s /path/to/rebase/native local/rebase
 ```
 
+Rebase's `Cargo.toml` says where it expects our copy of its editor, on the branch `trial`:
+`iced-code-editor`, in the folder that also has Rebase's. The build stops if it isn't there.
+
 Then:
 
 ```bash
@@ -58,8 +61,10 @@ Run the second command again after a change to `configs/` or a `Config.in`: the 
 keeps the configuration it has.
 
 The disk image is `output/images/sunday.img`. After changing only the address, run
-`make -C output sunday-ui-reinstall all`. After a change to Rebase, run
-`make -C output rebase-rebuild all`; after one to `ui/`, `sunday-ui-rebuild rebase-rebuild all`.
+`make -C output sunday-ui-reinstall all`. After a change to Rebase or
+its editor, run `make -C output rebase-dirclean all`; after one to `ui/`,
+`make -C output sunday-ui-dirclean rebase-dirclean all`. Not `-rebuild`: that keeps files in the
+build folder that are gone from the source, and they get in the way.
 
 ## Flashing and booting (Framework 13)
 
@@ -91,8 +96,9 @@ with Ctrl+Shift+C, paste with Ctrl+Shift+V, and scroll back with the wheel or
 Shift+Page Up. Shift and the mouse select text where a program uses the mouse itself.
 
 **Rebase** has a tile on Home, next to Home's own. Opening it gives it the next free key, and
-the Home button at its top leads back, as Ctrl+Alt+F1 does; it stays as you left it. On Home,
-Del on its tile closes it (decisions D29).
+the Home button at the right end of its bottom line leads back, as Ctrl+Alt+F1 does; it stays
+as you left it. It has the files of your machines and terminals on them, in tabs. On Home, Del
+on its tile closes it, and asks first if something isn't saved (decisions D29).
 
 **Signing in** takes your email, asked once, and a touch on a security key, once a day
 (decisions D24). Before the first time, in [aut.hair](https://github.com/austinkregel/aut.hair)

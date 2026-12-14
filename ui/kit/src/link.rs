@@ -188,12 +188,23 @@ impl Link {
     /// Waits for the server to say something, for something in the mailbox, or for the time.
     /// An error means that the connection is lost.
     pub fn next<T>(&mut self, mailbox: &Mailbox<T>, until: Option<Instant>) -> Result<Next, String> {
+        Ok(self.step(mailbox, until, false)?.expect("it wasn't asked about room"))
+    }
+
+    /// For someone with much to send, who does that piece by piece so that other things can go in
+    /// between. `None` means that the connection has taken everything, and there is room for the
+    /// next piece. It doesn't look into the mailbox then.
+    pub fn next_or_room<T>(&mut self, mailbox: &Mailbox<T>, until: Option<Instant>) -> Result<Option<Next>, String> {
+        self.step(mailbox, until, true)
+    }
+
+    fn step<T>(&mut self, mailbox: &Mailbox<T>, until: Option<Instant>, for_room: bool) -> Result<Option<Next>, String> {
         loop {
             if let Some(message) = unless_waiting(self.socket.read())? {
                 self.heard = Instant::now();
                 if let Message::Text(text) = message {
                     let said = serde_json::from_str(&text).map_err(|e| format!("the server's message can't be read: {e}"))?;
-                    return Ok(Next::Said(said));
+                    return Ok(Some(Next::Said(said)));
                 }
                 continue;
             }
@@ -202,7 +213,7 @@ impl Link {
                 return Err("the server stopped answering".to_owned());
             }
             if until.is_some_and(|until| now >= until) {
-                return Ok(Next::Time);
+                return Ok(Some(Next::Time));
             }
             let ask_at = self.heard.max(self.asked) + ASK_AFTER;
             if now >= ask_at {
@@ -214,10 +225,12 @@ impl Link {
             let mut events = PollFlags::IN;
             if !self.flush()? {
                 events |= PollFlags::OUT;
+            } else if for_room {
+                return Ok(None);
             }
             let tcp = self.socket.get_ref().tcp().as_fd();
             if wait(&mut [PollFd::from_borrowed_fd(mailbox.bell.as_fd(), PollFlags::IN), PollFd::from_borrowed_fd(tcp, events)], Some(wake_at))[0] {
-                return Ok(Next::Woken);
+                return Ok(Some(Next::Woken));
             }
         }
     }

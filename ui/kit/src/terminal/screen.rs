@@ -1,6 +1,8 @@
 //! The widget that shows the terminal, and takes the keys and the mouse for it. It fills the
 //! space it is given, in the font, size and colours of the terminal's `Look`.
 
+use std::sync::Arc;
+
 use alacritty_terminal::grid::Scroll;
 use alacritty_terminal::index::{Column, Point as Cell, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
@@ -83,7 +85,7 @@ struct State {
 }
 
 impl<M: Clone> Screen<'_, M> {
-    fn look(&self) -> &Look {
+    fn look(&self) -> Arc<Look> {
         self.terminal.look()
     }
 
@@ -469,8 +471,8 @@ impl<M: Clone> Widget<M, Theme, Renderer> for Screen<'_, M> {
             let place = pixels.cell(origin.x + column as f32 * width, origin.y + line as f32 * height, width * wide, height);
             let bottom = place.y + place.height;
 
-            let mut ink = color(look, cell.fg, changed);
-            let mut under = color(look, cell.bg, changed);
+            let mut ink = color(&look, cell.fg, changed);
+            let mut under = color(&look, cell.bg, changed);
             let mut filled = cell.bg != Named::Named(NamedColor::Background);
             if flags.contains(Flags::DIM) {
                 ink = look.dimmed(ink);
@@ -522,7 +524,7 @@ impl<M: Clone> Widget<M, Theme, Renderer> for Screen<'_, M> {
                 }
             }
             if flags.intersects(Flags::ALL_UNDERLINES) {
-                let color = cell.underline_color().map_or(ink, |c| self::color(look, c, changed));
+                let color = cell.underline_color().map_or(ink, |c| self::color(&look, c, changed));
                 pixels.fill(renderer, Rectangle { y: bottom - 3.0 * thin, height: thin, ..place }, color);
                 if flags.contains(Flags::DOUBLE_UNDERLINE) {
                     pixels.fill(renderer, Rectangle { y: bottom - thin, height: thin, ..place }, color);
@@ -563,7 +565,7 @@ impl<M: Clone> Widget<M, Theme, Renderer> for Screen<'_, M> {
         text.extend(run);
         drop(emulator);
         for run in text {
-            run.draw(renderer, look, origin, bounds);
+            run.draw(renderer, &look, origin, bounds);
         }
         if self.flash {
             fill(renderer, bounds, Color { a: 0.12, ..look.foreground });

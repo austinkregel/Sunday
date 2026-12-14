@@ -6,7 +6,7 @@ use iced::widget::{column, container, row, space};
 use iced::{Alignment, Element, Length};
 
 use crate::Message;
-use crate::battery::Reading;
+use crate::battery::News;
 use crate::clock::Clock;
 use crate::icons::{Icon, icon};
 use crate::model::{Control, KeyPhase, Model};
@@ -26,7 +26,7 @@ pub struct View<'a> {
     pub host: &'a str,
     pub clock: &'a Clock,
     pub clock_label: &'a str,
-    pub battery: Option<Reading>,
+    pub battery: News,
     pub model: &'a Model,
 }
 
@@ -135,9 +135,52 @@ pub fn key<'a>(v: View<'a>, key: &'a KeyPhase) -> Element<'a, Message> {
         }
         content = content.push(muted(format!("Signing in to {} as {}", v.host, key.email)));
     }
-    let change = press(&v, "Use a different email", Kind::Quiet, Control::ChangeEmail);
-    content = content.push(buttons(Some(change), retry));
+    let back = v.model.lock.can_go_back().then(|| press(&v, "Back", Kind::Quiet, Control::Known));
+    let change = v.model.can_change_email().then(|| press(&v, "Use a different email", Kind::Quiet, Control::ChangeEmail));
+    content = content.push(buttons(Some(row![back, change].into()), retry));
     sign_in(&v, content)
+}
+
+/// The device is locked. A key that has signed in here opens it, also without a network.
+pub fn locked<'a>(v: View<'a>) -> Element<'a, Message> {
+    let key = &v.model.lock.key;
+    let mut content = column![styled("Locked", TITLE)];
+    let mut retry = None;
+    if let Some(alert) = no_guard(&v) {
+        content = content.push(alert);
+    } else if let Some(reason) = &key.stopped {
+        content = content.push(widgets::alert(reason, ts::BODY));
+        retry = Some(press(&v, "Try again", Kind::Secondary, Control::Retry));
+    } else {
+        content = content.push(match key.step {
+            None => widgets::working("Looking for your key…"),
+            Some(Step::InsertKey) => insert("Insert your security key to unlock."),
+            Some(Step::TouchKey) => widgets::working("Touch your key to unlock."),
+            Some(Step::Checking) => widgets::working("Unlocking…"),
+        });
+        if key.unknown_key {
+            content = content.push(widgets::alert("That key hasn't been used on this device. Sign in with it, or try another key.", ts::BODY));
+        }
+    }
+    content = content.push(muted(format!("Signed in to {} as {}", v.host, key.email)));
+    let anew = press(&v, "Sign in with another key", Kind::Quiet, Control::Anew);
+    content = content.push(buttons(Some(anew), retry));
+    sign_in(&v, content)
+}
+
+/// Home can't show anything before it knows whether the device is locked.
+pub fn starting<'a>(v: View<'a>) -> Element<'a, Message> {
+    match no_guard(&v) {
+        Some(alert) => screen(&v, panel(column![styled("Sunday can't start", TITLE), alert], sp::S4), Vec::new()),
+        None => topbar::view(styled("Sunday", ts::LABEL).into(), v.clock_label, v.battery, v.model),
+    }
+}
+
+fn no_guard<'a>(v: &View<'a>) -> Option<Element<'a, Message>> {
+    v.model.lock.gone_why().map(|why| {
+        let why = format!("Without it, Sunday can't tell whether this device is locked: {why}. Sunday keeps trying. Holding the power button switches the device off.");
+        widgets::banner(Icon::Alert, "Can't reach the guard.".to_owned(), why, None)
+    })
 }
 
 fn steps<'a>() -> Element<'a, Message> {
@@ -149,15 +192,14 @@ fn steps<'a>() -> Element<'a, Message> {
         .into()
 }
 
+fn insert<'a>(words: &'a str) -> Element<'a, Message> {
+    row![icon(Icon::Key, size::ICON_SIZE, PALETTE.accent), styled(words, ts::BODY_STRONG)].spacing(sp::S2).align_y(Alignment::Center).into()
+}
+
 fn status<'a>(host: &str, step: Option<Step>) -> Element<'a, Message> {
     match step {
         None => widgets::working(format!("Trying {host}…")),
-        Some(Step::InsertKey) => {
-            row![icon(Icon::Key, size::ICON_SIZE, PALETTE.accent), styled("Insert your security key.", ts::BODY_STRONG)]
-                .spacing(sp::S2)
-                .align_y(Alignment::Center)
-                .into()
-        }
+        Some(Step::InsertKey) => insert("Insert your security key."),
         Some(Step::TouchKey) => widgets::working("Touch your key now."),
         Some(Step::Checking) => widgets::working("Signing in…"),
     }

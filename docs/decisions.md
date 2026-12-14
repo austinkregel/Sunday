@@ -983,11 +983,9 @@ device. The ESP is FAT, which every OS reads, so it is the channel.
     sessions". Sounds held during a session are not replayed later; their visuals wait
     on Home.
   - **Escape dismisses the battery-low notice (user decision, 2026-12-09)**, as well
-    as its ✕. The 3% shutdown countdown cannot be dismissed. **Open:** while the
-    notice shows, an Escape taken by Sunday does not reach the session (vim, games,
-    remote dialogs); whether that first Escape is consumed or also passed through is
-    not decided. Like drawing the notice itself, catching the key needs the
-    compositor that owns the session (D8) to cooperate, which is not yet checked.
+    as its ✕. The 3% shutdown countdown cannot be dismissed. Whether the session gets
+    that Escape too was open. Since 2026-12-14 it does (D30): each program draws the
+    notice over itself, so the key can do both, and vim misses nothing.
   - **One cause, one fault sound.** A fault cue that is a consequence of a fault already
     sounded is suppressed (with Wi-Fi down: server unreachable, session dropped); the
     visuals still show. It is cause-based, not a time window, so two unrelated
@@ -1013,7 +1011,7 @@ device. The ESP is FAT, which every OS reads, so it is the channel.
     `chime-badge`, `complete`, `screen-capture`), whose noise is random on each render
     and so differs by a few percent. `index.theme` is unchanged.
   - Short-term loudness (LUFS) has not been measured; only peaks have.
-- **Not decided yet:** the audio userspace (Sunday has none yet).
+- **The audio userspace:** decided 2026-12-14, D31.
 - **Prerequisite:** the speaker codec (IDT 92HD95) bound to the generic HDA driver
   because its own driver was not built; it is enabled now (D17, fourth boot) and
   awaits a boot to confirm.
@@ -1046,7 +1044,7 @@ the seatd daemon and over libseat's builtin backend (which would run the UI as r
 - **logind's other defaults are switched off** (`/etc/systemd/logind.conf.d/50-sunday.conf`)
   so nothing else changes: no on-demand gettys on other VTs (`NAutoVTs=0`,
   `ReserveVT=0`), and the power, reboot, suspend and hibernate keys and the lid switch
-  are ignored, as they were with no handler. What they should do is an open question.
+  were ignored, as they were with no handler. Since 2026-12-14 they are in use (D30).
 - Buildroot's getty moves to tty2 (`BR2_TARGET_GENERIC_GETTY_PORT`; moved from tty2 to tty12 on 2026-12-12, D28); the unit
   conflicts with `getty@tty1.service`.
 - **Graphics stack:** Mesa 26.2.8 with iris (Cage's wlroots draws with GLES) and the
@@ -1081,8 +1079,11 @@ the seatd daemon and over libseat's builtin backend (which would run the UI as r
   against the image's data (with the build host's libxkbcommon): the default keymap
   (evdev, pc105, us) compiles, and Ctrl+Alt+F1/F2/F3 give
   `XF86Switch_VT_1/2/3`, the keysyms Cage switches VTs on (`seat.c:265-269`).
-- **The clock shows UTC:** `/etc/localtime` is `Etc/UTC` (`BR2_TARGET_LOCALTIME`).
-  Choosing the time zone is an open question.
+- **The clock shows UTC** until a time zone is chosen: `/etc/localtime` is `Etc/UTC`
+  (`BR2_TARGET_LOCALTIME`), and the clock says so. Pressing it asks for a city or a country
+  (2026-12-14, not the user's choice yet). The zone is kept in the file `time-zone` of
+  sunday-ui's state directory, so a powerwash forgets it. Sunday asks no service on the network
+  where the device is. The log stays in UTC.
 
 ## D24: Sign-in is a touch on a security key, through aut.hair (2026-12-12)
 
@@ -1330,8 +1331,7 @@ tried under a user's systemd 255, with the program replaced.
 **Not shown yet:** any of it on the device, with logind, two Cages on one GPU and the wgpu
 renderer; a Mac; and the user's own server.
 
-**Left out:** notices about the battery over a session (the design's BatteryNotice), a
-clipboard shared between sessions, and characters that neither font has, such as emoji and
+**Left out:** a clipboard shared between sessions, and characters that neither font has, such as emoji and
 Chinese.
 
 ## D29: Rebase is an app on Sunday, built with Sunday's own parts (2026-12-13)
@@ -1373,7 +1373,8 @@ report. Rebase's tile says how many there are, and closing it names them and off
 Rebase, where they can be saved. Home doesn't save them itself: that can fail, or something
 else can have changed the file, and only Rebase can show that.
 
-Nobody is asked when the device is switched off or restarted, or when Rebase crashes.
+The power menu asks too, before it restarts the device or switches it off (D30). Nobody is
+asked when Rebase crashes.
 
 **Terminals in Rebase (2026-12-14).** They are the kit's (D28), in Rebase's tabs and look. The
 user wanted them plain, as today's xterm. Decided while building it, not by the user:
@@ -1393,6 +1394,122 @@ Not yet on the device.
 **Not decided:** where the library lives once Rebase's port is published. Rebase's repository
 is public, and Sunday's has no remote, so nobody else could build the port as it is now.
 
+## D30: The device can be locked, and sleeps and switches off from its own screens (2026-12-14)
+
+**User decisions:** the security key unlocks. There is a locked state of its own, for when
+somebody walks away from the device.
+
+**What it does.** These are choices made while building it, not the user's:
+
+| | |
+|---|---|
+| Locks | Lock in the power menu, Super+L anywhere, 10 minutes without use, every sleep, and every start of a device that somebody is signed in on |
+| Unlocks | a touch of a key that has signed in on this device, or signing in again |
+| Sleeps | Sleep in the power menu, and closing the lid, also on the charger. With another screen connected, the lid does nothing |
+| The power button | opens the power menu on Home, from any session: Lock, Sleep, Restart, Power off. Pressed again, it closes it. Held, the firmware switches the device off |
+| The screen goes dark | after 1 minute on the lock screen, or 10 with nobody signed in. Any key brings it back |
+| An empty battery | switches the device off at 3% without the charger, after a countdown of 60 seconds (D21) |
+| Volume keys | D31 |
+| Brightness keys | 20 steps that look alike (`ui/guard/src/backlight.rs`). They never make the screen dark |
+
+With files open that aren't saved, Restart and Power off ask first and name them (D29). On a
+locked device they only say how many.
+
+**What the lock is for.** It keeps out people who pass by. It doesn't protect against somebody
+who starts other software on the device or takes its disk: that takes Secure Boot and an
+encrypted data partition (D15).
+
+**A guard that runs as root.** `sunday-guard` (`ui/guard/`) holds the consoles, sleeps, restarts
+and switches off. Home runs as `sunday-ui`, which may do none of these.
+- **PROVEN (linux 7.3.7, `vt_ioctl.c`):** `VT_LOCKSWITCH` makes every later switch of consoles
+  fail, also logind's and the maintenance login's, until `VT_UNLOCKSWITCH`. Both need
+  `CAP_SYS_TTY_CONFIG`.
+- **PROVEN (systemd 262.2, logind):** without polkit, only the user root may ask logind to
+  suspend, restart or switch off. That is why the guard is root, with no other right of root's
+  than that one.
+- While the device is locked, Home's console is on the screen and stays there. Sessions go on
+  behind it. Home's lock screen shows nothing of them.
+- Home tells the guard that the key was right, over a socket that only Home's user may use. Its
+  sessions run as the same user. So a fault in one of Sunday's programs that lets a machine run
+  code here could also unlock the device. Nothing that runs on the machines themselves can.
+- Two files say how things are: `owned` in `/var/lib/sunday-guard` while somebody is signed in,
+  and `unlocked` in `/run/sunday-guard`. With the first and without the second it is locked. So
+  neither a crash nor a restart unlocks anything. Home shows nothing before it has heard from the
+  guard, and the maintenance login starts after the guard is ready.
+- logind waits up to 5 seconds before a sleep for the guard, which locks and gives Home 2 seconds
+  to draw the lock screen. So the first thing on the screen after a sleep is the lock.
+
+**Unlocking needs no network.** After a sleep the Wi-Fi isn't back yet, so the server can't be
+asked whether a signature is right. Sunday checks it itself. The server never hands out a key's
+public half, but an ES256 signature that the server accepted leaves at most four keys that can
+have made it. Sunday remembers those at sign-in (`keys` in `account.json`), makes a new random
+challenge to unlock, and takes the signature if one of them fits (`ui/src/known.rs`). A stranger's
+key knows nothing of the credential, so it can't even answer. Without a network it also can't
+learn that the server has ended the session: the device unlocks, and asks for the key again once
+the server has said so. A person who signed in before this existed has no keys remembered, and
+unlocks once by signing in.
+
+**Sleep in the kernel.** The firmware offers S3 and asks for s2idle (device log, 2026-12-09), so
+that is what is used. The arch default config has neither `INTEL_IDLE` nor `INTEL_PMC_CORE`,
+which the deep states of this processor and chipset need; both are in the fragment now.
+`sunday-report` shows how long the chipset itself slept. If that stays at 0, the battery empties
+quickly in a sleep.
+
+**The battery (the design's BatteryNotice and TopBar).** Home has it in the top bar and in a
+banner. Over a session there is a notice at 20%, at 10%, and while the device is about to switch
+off.
+- At 3% without the charger, the guard counts 60 seconds and switches the device off. It is the
+  guard's, not Home's, so it also happens when Home doesn't run. It writes the time to
+  `/run/sunday-guard/power-off-at`, and every program counts down by that. Only the charger calls
+  it off. If the device is still on a minute later, the countdown starts again.
+- A session fills its console with one program of Sunday's, so the program draws the notice over
+  itself. Nothing has to lie over the compositor, which the design had left open. A program that
+  isn't Sunday's, as for the desktops and games to come, will need another way.
+- The notice for "low" shows only as the battery falls that low, for 10 seconds. A program that
+  starts later doesn't repeat it.
+- **PROVEN (linux 7.3.7, `drivers/acpi/battery.c`):** while the battery isn't ready, as it can be
+  right after a sleep, every value is `ENODEV`. So a failed reading is logged and tried again. It
+  ended Home before.
+- Left out: the fading in and out.
+
+**Still to verify on the Framework:** all of the guard's work on the device itself. A build host
+shows only the decisions (tests) and the screens (with `examples/fake-guard.rs`).
+
+## D31: Home plays the sounds itself, with ALSA's library (2026-12-14)
+
+**The question from D22** was what plays Chime's sounds. These are choices made while building it,
+not the user's, who asked for volume keys.
+
+- **`alsa-lib`, and no sound server.** Home is the only program that makes any sound, so there is
+  nothing to mix. A remote desktop with sound (D9) will change that, and then something like
+  PipeWire has to come. Home would go on as it is: PipeWire can be ALSA's default device.
+- Home runs all the time, also behind a session, and it already knows the network, the server, the
+  sessions and the battery. It plays the events of D22's table, each as the design's README says
+  (`ui/src/cues.rs`). While a session is on the screen, only the battery is heard, and a session
+  that has just been connected.
+- **PROVEN (linux 7.3.7, `sound/hda/common/codec.c`, `__snd_hda_add_vmaster`):** the driver makes
+  one "Master" control, and starts with it off and at zero and everything behind it at full. So
+  "Master" is all that has to be set. Home sets it again before each sound, because the card can
+  appear after Home.
+- **The volume** goes in steps of 10% and starts at 50%, as the design has it. The device remembers
+  it, and a powerwash forgets it. The steps are alsamixer's, which sound alike: half is 17 dB down
+  on a card like this one. It is the device's volume, not only that of Sunday's own sounds.
+- **The volume keys** work everywhere, also on a locked device: the guard reads them, as it does
+  the others (D30), and tells Home. Home shows the volume for 2 seconds. Over a session nothing
+  shows, because the design lets only the battery draw there.
+
+**Checked on a build host** with a pretend card, through ALSA's library: what the control is set
+to, and that what comes out is the sound's file, byte for byte.
+
+**Left out until there is a Settings page:** a switch for each family of sounds. All are on but
+Prompt, the bell of a terminal, which is silent. Also left out: USB devices that come and go, since
+nothing on the screen shows them, and sounds for locking and unlocking, which the table in D22
+doesn't have.
+
+**Still to verify on the Framework:** that anything is heard at all. The codec's own driver has
+been in the kernel since D17's fourth boot, and nothing has played through it yet. Then whether 50%
+is right.
+
 ## Open questions
 
 - **Rust GUI toolkit:** decided, iced (D7). Still to show: displaying `on_rgba` frames
@@ -1402,10 +1519,6 @@ is public, and Sunday's has no remote, so nobody else could build the port as it
   disk, which would make an installer step necessary? Phase 0 is USB-only.
 - **Persistent machine ID** (D16), **TPM-bound `/var` encryption** (D15), and **a
   confirmation step for powerwash** (D15).
-- **Power keys and lid (D23):** what should the power button, the lid and the
-  suspend keys do? logind ignores them for now.
-- **Time zone (D23):** the clock shows UTC. Where does the time zone come from: a
-  Settings choice, or the network?
 - **Wi-Fi (D14):** does Sunday need Enterprise (802.1X) networks, or only Personal
   (password) ones? And should Sunday refuse WPA1-only networks, which iwd would
   otherwise join?

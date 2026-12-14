@@ -322,6 +322,13 @@ impl Desk {
         }
     }
 
+    /// Closes every session here. What runs in the terminals goes on on their machines.
+    pub fn close_all(&self) {
+        for slot in self.tiles.keys() {
+            self.tell(*slot, Order::Close);
+        }
+    }
+
     /// Enter on a stop of the strip, or a click.
     pub fn choose(&mut self, stop: Stop) {
         match stop {

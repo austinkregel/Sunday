@@ -20,6 +20,7 @@ use crate::style::{PALETTE, filled, floating, kbd, pad, styled};
 pub const TIGHT: f32 = 6.0;
 pub const SMALL_ICON: f32 = 16.0;
 const BUTTON_ICON: f32 = 18.0;
+const CLOSE_SIZE: f32 = 28.0;
 /// The Show button inside a field, and the room the text leaves for it.
 const SHOW_HEIGHT: f32 = 30.0;
 const SHOW_GAP: f32 = 2.0;
@@ -354,6 +355,35 @@ pub fn banner<'a, M: 'a>(glyph: Icon, strong: String, muted: String, action: Opt
         .width(Length::Fill)
         .style(filled(p.danger_soft, None, radius::LG))
         .into()
+}
+
+/// A notice over a screen (BatteryNotice): a strong sentence, then more about it. With a message
+/// to close it, it has a button for the mouse; it takes no key.
+pub fn notice<'a, M: Clone + 'a>(mark: impl Into<Element<'a, M>>, strong: String, more: impl Into<Element<'a, M>>, close: Option<M>) -> Element<'a, M> {
+    let p = PALETTE;
+    let words = column![styled(strong, ts::BODY_STRONG), more.into()];
+    let close = close.map(|close| {
+        button(container(icon(Icon::Close, SMALL_ICON, p.ink_muted)).center(CLOSE_SIZE))
+            .padding(0)
+            .style(move |_, status| button::Style {
+                background: matches!(status, button::Status::Hovered | button::Status::Pressed).then(|| p.surface_hover.into()),
+                border: Border { radius: radius::MD.into(), ..Border::default() },
+                ..button::Style::default()
+            })
+            .on_press(close)
+    });
+    let mark = container(mark).center_y(ts::BODY.line_height);
+    container(row![mark, words].push(close).spacing(sp::S3))
+        .padding([pad(sp::S3), pad(sp::S4)])
+        .max_width(size::TOAST_MAX)
+        .style(floating(p.surface_raised, Some(p.line_strong), radius::LG, shadow::OVERLAY))
+        .into()
+}
+
+/// Where notices are on a screen: in the middle of its top, or below its bar.
+pub fn notices<'a, M: 'a>(below: f32, notices: Vec<Element<'a, M>>) -> Element<'a, M> {
+    let notices = column(notices).spacing(sp::S2).align_x(Alignment::Center);
+    container(notices).padding(iced::Padding { top: below + sp::S4, ..iced::Padding::ZERO }).center_x(Length::Fill).into()
 }
 
 /// Lays a panel over a screen, in the middle. What is under it can't be clicked; `away` is

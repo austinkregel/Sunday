@@ -3,14 +3,14 @@
 //! directory, readable only by sunday-ui.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
+use std::fs;
 use std::hash::{Hash, Hasher};
-use std::io::{ErrorKind, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::files;
 use crate::server::Server;
 
 const FILE: &str = "account.json";
@@ -26,6 +26,21 @@ struct Saved {
     /// The account by machine, as the server knows the machine.
     #[serde(default)]
     logins: BTreeMap<String, String>,
+    /// The security keys that have signed this person in here.
+    #[serde(default)]
+    keys: Vec<Known>,
+}
+
+/// A security key that can unlock this device without the network. Nothing in it is secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Known {
+    /// What the key calls the sign-in that it was registered for.
+    pub credential: Vec<u8>,
+    /// Who it was registered with, and the page that asked.
+    pub relying_party: String,
+    pub origin: String,
+    /// Its public key is one of these.
+    pub public: Vec<Vec<u8>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -59,6 +74,9 @@ impl Account {
     }
 
     pub fn set_email(&mut self, email: String) {
+        if self.saved.email.as_ref() != Some(&email) {
+            self.saved.keys.clear();
+        }
         self.saved.email = Some(email);
         self.save();
     }
@@ -72,6 +90,17 @@ impl Account {
         self.save();
     }
 
+    /// The keys that unlock the device for this person.
+    pub fn keys(&self) -> &[Known] {
+        &self.saved.keys
+    }
+
+    pub fn set_key(&mut self, key: Known) {
+        self.saved.keys.retain(|known| known.credential != key.credential);
+        self.saved.keys.push(key);
+        self.save();
+    }
+
     pub fn logins(&self) -> &BTreeMap<String, String> {
         &self.saved.logins
     }
@@ -81,18 +110,9 @@ impl Account {
         self.save();
     }
 
-    /// Replaces the file in one step, so a power cut leaves the old or the new one.
     fn save(&self) {
-        let path = self.dir.join(FILE);
-        let temporary = self.dir.join(format!("{FILE}.new"));
-        let write = || -> std::io::Result<()> {
-            let mut file = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&temporary)?;
-            file.write_all(&serde_json::to_vec(&self.saved)?)?;
-            file.sync_all()?;
-            fs::rename(&temporary, &path)?;
-            File::open(&self.dir)?.sync_all()
-        };
-        write().unwrap_or_else(|e| panic!("cannot save {}: {e}", path.display()));
+        let json = serde_json::to_vec(&self.saved).expect("an account is JSON");
+        files::replace(&self.dir, FILE, &json).unwrap_or_else(|e| panic!("cannot save {}: {e}", self.dir.join(FILE).display()));
     }
 }
 
@@ -151,6 +171,21 @@ mod tests {
         assert_eq!(Account::load(&dir, "https://a.example").unwrap().session(), None);
         let access = Access { server: Server::parse("https://a.example").unwrap(), state_directory: dir };
         assert_eq!((access.login("a1").as_deref(), access.login("b2")), (Some("ada"), None));
+    }
+
+    #[test]
+    fn keys_belong_to_the_person() {
+        let dir = crate::testing::temporary_directory("keys");
+        let mut account = Account::load(&dir, "https://a.example").unwrap();
+        let key = |credential, public| Known { credential: vec![credential], relying_party: "a".into(), origin: "https://a".into(), public: vec![vec![public]] };
+        account.set_email("person@example.com".into());
+        account.set_key(key(1, 1));
+        account.set_key(key(2, 2));
+        account.set_key(key(1, 3));
+        account.set_email("person@example.com".into());
+        assert_eq!(Account::load(&dir, "https://a.example").unwrap().keys(), [key(2, 2), key(1, 3)]);
+        account.set_email("another@example.com".into());
+        assert_eq!(Account::load(&dir, "https://a.example").unwrap().keys(), []);
     }
 
     /// Before there were terminals.

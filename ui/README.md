@@ -12,6 +12,9 @@ machines there. Its screens, with their place in the design:
 | Home: sessions, Rebase and machines, and opening or ending a session | `src/home.rs` | `Home.dc.html`, `HomeEmpty.dc.html`, `Sessions.dc.html`, `SessionPicker.dc.html`, Dialog |
 | A terminal on a machine | `src/terminal.rs`, and `kit/src/terminal/` for the terminal itself | the `term-*` colours and `mono-body` |
 | Wi-Fi: the networks, then a password | `src/networks.rs` | `Main.dc.html`, `WiFiJoin.dc.html` |
+| The lock screen | `src/panel.rs` | none yet; made like SignIn |
+| The time zone | `src/timezone.rs`, and `src/zones.rs` for which there are | none yet; made like the list of networks |
+| The power menu | `src/power.rs` | none yet; made from ListRow and Dialog |
 | The top bar on all of them | `src/topbar.rs` | TopBar |
 
 The Wi-Fi list opens by itself before sign-in when there is no network. Later, the
@@ -39,7 +42,7 @@ D29). Rebase is built with it too, so it looks the same and needs no sign-in of 
 
 ## How it fits together
 
-Three threads do everything that waits. They send events to `src/model.rs`, which decides
+Four threads do everything that waits. They send events to `src/model.rs`, which decides
 what the screen shows. The screens only draw the model.
 
 | Thread | What it does |
@@ -47,9 +50,28 @@ what the screen shows. The screens only draw the model.
 | `src/worker.rs` | Signs in: the server (`src/signin.rs`, `kit/src/server.rs`) and the key (`src/key.rs`) |
 | `src/wifi.rs` | Talks to iwd over the system D-Bus: scans, joins, and answers iwd when it asks for a password |
 | `src/sessions.rs` | Starts sessions and hears from them |
+| `src/guard.rs` | Talks to the guard (below) |
 
-`src/join.rs` is the part of the model behind the Wi-Fi screens, and `src/desk.rs` the part
-behind sessions and the list of machines.
+`src/join.rs` is the part of the model behind the Wi-Fi screens, `src/desk.rs` the part
+behind sessions and the list of machines, and `src/lock.rs` the part behind the lock screen and
+the power menu.
+
+### The guard
+
+`guard/` is `sunday-guard`, the one program here that runs as root (decisions D30). It keeps the
+device locked, puts it to sleep and switches it off, and it reads the power button and the keys
+for brightness and volume. The volume itself is Home's. Home tells it what the person wants, over `SUNDAY_RUN/sunday-guard/home`: `Ask`s
+one way and `Say`s the other (`guard/src/lib.rs`), each a line of JSON. `guard/src/watch.rs`
+decides, and its tests say how.
+
+Never run it on a build host: it would hold that computer's consoles, and could switch it off.
+
+### Sounds
+
+`src/cues.rs` says which of Chime's sounds goes with what, `src/model.rs` notices when, and
+`src/sound.rs` plays them with ALSA's library (decisions D22 and D31). `src/volume.rs` is the
+volume. Only the sounds for the battery and for a new session are played when Home's console, tty1,
+isn't on the screen. On a build host that is always so.
 
 ### Sessions
 
@@ -115,16 +137,20 @@ shadow once more each time a part of the panel changes.
 | `SUNDAY_UI_SCALE` | yes | Logical-to-physical scale. `1.5` on the Framework 13's 2256×1504 panel gives the design's 1504×1003 artboards. |
 | `SUNDAY_RUN` | yes | The directory with the sessions' sockets, `sunday-sessions/<console>`, and a directory `sunday-session-<console>` for each that runs. `/run` on the device. |
 | `RUST_LOG` | no | Log filter for env_logger, for example `info`. |
-| `TZ` | no | Overrides `/etc/localtime` for the clock. The program stops if neither gives a time zone. |
+| `TZ` | no | Overrides `/etc/localtime` for the clock, until a time zone is chosen. The program stops if neither gives one. |
 
-The battery comes from `/sys/class/power_supply`. The item is left out when there is
-no system battery. The program stops with a message on a second system battery,
-an unreadable attribute, or a `status` other than Charging, Discharging,
-Not charging or Full.
+The battery comes from `/sys/class/power_supply` (`guard/src/battery.rs`). The item is left out
+when there is no system battery. It is also left out while the battery can't be read, and the log
+says why: a second system battery, a missing attribute, or a value that the kernel doesn't
+document. Right after a sleep that passes by itself.
+
+The notices about it are in `kit/src/battery.rs`, for every program that fills a console. The file
+`SUNDAY_RUN/sunday-guard/power-off-at` says when the guard switches the device off.
 
 ### On a build host
 
-Building needs libudev's development files (`libudev-dev` on Debian and Ubuntu). A key
+Building needs the development files of libudev and ALSA (`libudev-dev` and `libasound2-dev` on
+Debian and Ubuntu). A key
 plugged in to the build host works if udev lets your user open it.
 
 `tools/dev-display` starts a headless sway at the panel's size and serves it over VNC
@@ -142,6 +168,13 @@ device, the screen then offers to delete it (decisions D27).
 
 With an empty `SUNDAY_RUN`, opening a session says that it can't be started: that takes the
 sockets and a logind that may switch consoles. Rebase is started as `rebase`, from the `PATH`.
+
+Home shows nothing before it has heard from the guard. A stand-in remembers whether the device is
+locked, and does nothing else (`examples/fake-guard.rs`; with `locked`, it starts locked):
+
+```bash
+SUNDAY_RUN=$PWD/target/run cargo run --features software --example fake-guard
+```
 
 Screenshot with `WAYLAND_DISPLAY=wayland-1 grim shot.png`.
 

@@ -26,49 +26,62 @@ compile_error!("build with exactly one renderer: --features gpu or --features so
 #[cfg(all(feature = "gpu", feature = "software"))]
 compile_error!("build with exactly one renderer, not both: gpu and software are exclusive");
 
-mod battery;
 mod caps_lock;
 mod clock;
+mod cues;
 mod desk;
 #[cfg(test)]
 mod fake_iwd;
+mod guard;
 mod home;
 mod join;
 mod key;
+mod known;
+mod lock;
 mod model;
 mod networks;
 mod panel;
+mod power;
 mod session;
 mod sessions;
 mod signin;
+mod sound;
 mod terminal;
+mod timezone;
 #[cfg(test)]
 mod testing;
 mod topbar;
 mod wifi;
 mod worker;
+mod volume;
+mod zones;
 
 use std::path::Path;
 use std::time::Duration;
 
 use iced::keyboard::{self, key::Named};
 use iced::widget::operation::{self, RelativeOffset};
-use iced::widget::column;
+use iced::widget::stack;
 use iced::{Element, Event, Subscription, Task, event, mouse, time, window};
 
 use sunday_kit::environment::{access, required, scale};
-use sunday_kit::{account, icons, server, style, threads, widgets};
+use sunday_kit::{account, battery, icons, server, style, threads, widgets};
 
 use account::Access;
-use battery::{Battery, Reading};
+use battery::{News, Notice};
 use clock::Clock;
 use desk::Towards;
 use join::{Row, Screen};
 use model::{Control, Model, Now, Phase, Press};
-use style::tokens::text_style;
+use sound::Sound;
+use style::tokens::size;
+use volume::Volume;
+use zones::Zones;
 
 const NETWORK_INTERFACES: &str = "/sys/class/net";
 const LIGHTS: &str = "/sys/class/leds";
+/// Where Home runs (package/sunday-ui/sunday-ui.service).
+const HOME_CONSOLE: &str = "tty1";
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -76,6 +89,10 @@ pub enum Message {
     Worker(worker::Event),
     Wifi(wifi::Event),
     Sessions(sessions::Event),
+    Guard(guard::Event),
+    Battery(News),
+    /// The screen is about to be drawn.
+    Frame,
     /// The text field changed.
     Typed(String),
     Press(Control),
@@ -83,6 +100,8 @@ pub enum Message {
     PressIn(Press),
     /// A row in the list of networks was clicked.
     Choose(Row),
+    /// A time zone was clicked.
+    Zone(String),
     /// Tab, or Shift+Tab.
     Move { back: bool },
     /// Enter or Space.
@@ -107,8 +126,9 @@ struct State {
     now: Now,
     clock: Clock,
     clock_label: String,
-    battery: Option<(Battery, Reading)>,
+    battery: News,
     caps_lock: bool,
+    sound: Sound,
 }
 
 impl State {
@@ -116,39 +136,44 @@ impl State {
         let setup = access();
         log::info!("server {}", setup.server.origin());
         let now = Now::read();
-        let clock = Clock::system();
+        let clock = match zones::remembered(&setup.state_directory).map(|zone| Clock::of(&zone)) {
+            Some(Ok(clock)) => clock,
+            // The clock names the zone then, and another one can be chosen.
+            Some(Err(why)) => {
+                log::error!("the time zone that was chosen can't be used: {why}");
+                Clock::system()
+            }
+            None => Clock::system(),
+        };
         let clock_label = clock.label(now.calendar);
-        let battery = Battery::find().map(|b| {
-            let r = b.read();
-            (b, r)
-        });
-        match &battery {
-            Some((_, r)) => log::info!("battery: {}% {:?}", r.percent, r.charge),
-            None => log::info!("no system battery; the top bar leaves the battery item out"),
-        }
         let caps_lock = caps_lock::is_on(Path::new(LIGHTS));
-        let mut model = Model::new();
+        let volume = Volume::remembered(&setup.state_directory);
+        let mut model = Model::new(Zones::new(zones::load()), volume);
         model.set_cable(wifi::cable_connected(Path::new(NETWORK_INTERFACES)), now);
-        State { setup, model, now, clock, clock_label, battery, caps_lock }
+        State { setup, model, now, clock, clock_label, battery: News::default(), caps_lock, sound: Sound::start(volume) }
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
         self.now = Now::read();
         let focus = (self.model.focus, self.model.field());
+        let volume = self.model.volume;
         // The keys that can move to a row out of view. A click is on one in view.
         let by_key = matches!(message, Message::Step(_) | Message::Back | Message::Activate | Message::Letters(_) | Message::Move { .. });
         match message {
             Message::Tick => {
                 self.clock_label = self.clock.label(self.now.calendar);
-                if let Some((b, r)) = &mut self.battery {
-                    *r = b.read();
-                }
                 self.caps_lock = caps_lock::is_on(Path::new(LIGHTS));
                 self.model.set_cable(wifi::cable_connected(Path::new(NETWORK_INTERFACES)), self.now);
             }
             Message::Worker(event) => self.model.hear(event, self.now),
             Message::Wifi(event) => self.model.hear_wifi(event, self.now),
             Message::Sessions(event) => self.model.hear_sessions(event, self.now),
+            Message::Guard(event) => self.model.hear_guard(event, self.now),
+            Message::Battery(news) => {
+                self.battery = news;
+                self.model.hear_battery(news);
+            }
+            Message::Frame => self.model.lock.frame(),
             Message::Typed(text) => self.model.typed(text),
             Message::Press(control) => self.model.press(control),
             Message::PressIn(press) => self.model.press_in(press),
@@ -156,6 +181,7 @@ impl State {
             Message::Delete => self.model.delete(),
             Message::Move { back } => self.model.move_focus(back),
             Message::Activate => self.model.activate(),
+            Message::Zone(name) => self.model.zones.choose(name),
             Message::Choose(row) => self.model.choose(row),
             Message::Step(step) => self.model.step(step),
             Message::Back => self.model.back(),
@@ -172,6 +198,16 @@ impl State {
                 return Task::none();
             }
         }
+        if let Some(zone) = self.model.zones.take_chosen() {
+            self.set_zone(&zone);
+        }
+        if self.model.volume != volume {
+            self.sound.set(self.model.volume);
+            if let Err(e) = self.model.volume.remember(&self.setup.state_directory) {
+                log::error!("the volume can't be saved: {e}");
+            }
+        }
+        self.play();
         let scroll = |list, y| operation::snap_to(list, RelativeOffset { x: 0.0, y });
         let scroll = match self.model.focus {
             Some(Control::Networks) if by_key => scroll(networks::LIST, self.model.wifi.position()),
@@ -189,8 +225,36 @@ impl State {
         Task::batch([scroll, keyboard])
     }
 
+    /// Plays what there is to hear now. What belongs to Home's screens isn't heard over a session.
+    fn play(&mut self) {
+        let cues = std::mem::take(&mut self.model.cues);
+        if cues.is_empty() {
+            return;
+        }
+        let on_home = sunday_guard::shown_console().map(|console| console == HOME_CONSOLE).unwrap_or_else(|e| {
+            log::error!("which console is on the screen: {e}");
+            false
+        });
+        for cue in cues.into_iter().filter(|cue| on_home || !cue.only_on_home()) {
+            self.sound.play(cue);
+        }
+    }
+
+    fn set_zone(&mut self, zone: &str) {
+        match Clock::of(zone).and_then(|clock| zones::remember(&self.setup.state_directory, zone).map(|()| clock)) {
+            Ok(clock) => {
+                self.clock_label = clock.label(self.now.calendar);
+                self.clock = clock;
+                self.model.back();
+            }
+            Err(why) => self.model.zones.failed(why),
+        }
+    }
+
     fn view(&self) -> Element<'_, Message> {
-        let battery = self.battery.as_ref().map(|(_, r)| *r);
+        let battery = self.battery;
+        // Home itself has a banner for it.
+        let mut notice = matches!(battery.notice, Some(Notice::Ending(..) | Notice::Cancelled(_)));
         let panel = || panel::View {
             host: self.setup.server.host(),
             clock: &self.clock,
@@ -198,28 +262,37 @@ impl State {
             battery,
             model: &self.model,
         };
-        match self.model.wifi.screen() {
-            Some(Screen::List) => return networks::list(panel()),
-            Some(Screen::Password(entry)) => return networks::password(panel(), entry, self.caps_lock),
-            Some(Screen::Name { typed, problem }) => return networks::name(panel(), typed, problem.as_deref()),
-            None => {}
-        }
-        match &self.model.phase {
-            Phase::Starting => {
-                let here = style::styled("Sunday", text_style::LABEL).into();
-                column![topbar::view(here, &self.clock_label, battery, &self.model)].into()
+        let screen = match (self.model.wifi.screen(), &self.model.phase) {
+            _ if !self.model.lock.is_known() => panel::starting(panel()),
+            (Some(Screen::List), _) => networks::list(panel()),
+            (Some(Screen::Password(entry)), _) => networks::password(panel(), entry, self.caps_lock),
+            (Some(Screen::Name { typed, problem }), _) => networks::name(panel(), typed, problem.as_deref()),
+            (None, _) if let Some(ask) = &self.model.zones.ask => timezone::view(panel(), ask, self.now.calendar),
+            (None, Phase::Starting) => panel::starting(panel()),
+            (None, Phase::Email { typed, problem }) => panel::email(panel(), typed, problem.as_deref()),
+            (None, Phase::Key(key)) => panel::key(panel(), key),
+            (None, Phase::Home { .. }) if self.model.locked_screen() => panel::locked(panel()),
+            (None, Phase::Home { list }) => {
+                notice &= matches!(battery.notice, Some(Notice::Cancelled(_)));
+                home::view(home::View {
+                    clock: &self.clock,
+                    clock_label: &self.clock_label,
+                    battery,
+                    model: &self.model,
+                    list: list.as_ref(),
+                    now: self.now.calendar,
+                })
             }
-            Phase::Email { typed, problem } => panel::email(panel(), typed, problem.as_deref()),
-            Phase::Key(key) => panel::key(panel(), key),
-            Phase::Home { list } => home::view(home::View {
-                clock: &self.clock,
-                clock_label: &self.clock_label,
-                battery,
-                model: &self.model,
-                list: list.as_ref(),
-                now: self.now.calendar,
-            }),
-        }
+        };
+        let screen = match &self.model.lock.menu {
+            Some(menu) => power::over(screen, menu, &self.model),
+            None => screen,
+        };
+        let battery = battery.notice.filter(|_| notice).map(|notice| battery::view(notice, None));
+        let volume = self.model.volume_changed().then(|| volume::notice(self.model.volume, self.sound.problem()));
+        let notices: Vec<_> = battery.into_iter().chain(volume).collect();
+        let notices = (!notices.is_empty()).then(|| widgets::notices(size::TOPBAR_HEIGHT, notices));
+        stack![screen].extend(notices).into()
     }
 
     /// The clock shows minutes; a one-second tick puts a new minute on screen
@@ -230,6 +303,9 @@ impl State {
             Subscription::run_with(self.setup.clone(), worker::start).map(Message::Worker),
             Subscription::run(wifi::start).map(Message::Wifi),
             Subscription::run(sessions::start).map(Message::Sessions),
+            Subscription::run(guard::start).map(Message::Guard),
+            Subscription::run(battery::start).map(Message::Battery),
+            if self.model.lock.is_uncovered() { window::frames().map(|_| Message::Frame) } else { Subscription::none() },
             event::listen_with(input),
         ])
     }
@@ -257,7 +333,7 @@ fn input(event: Event, status: event::Status, _: window::Id) -> Option<Message> 
             _ => None,
         },
         Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Character(_), text: Some(text), modifiers, .. })
-            if !used && !modifiers.command() && !modifiers.alt() =>
+            if !used && !modifiers.command() && !modifiers.alt() && !modifiers.logo() =>
         {
             Some(Message::Letters(text.to_string()))
         }

@@ -20,9 +20,9 @@ and why, and it overrides anything else in the repo.
 | `external.desc`, `Config.in`, `external.mk` | The files Buildroot requires for an external tree; `external.mk` also builds kbd's optional programs for `setlogcons` |
 | `configs/sunday_framework13_defconfig` | The build configuration for the Framework 13 (12th-gen Intel) |
 | `board/framework13/` | Kernel fragment, disk layout, boot entries, root filesystem overlay, post-build and post-image scripts |
-| `package/` | Buildroot packages of our own: `sunday-ui`, Rebase (an editor for your machines), and the mouse pointers they use |
+| `package/` | Buildroot packages of our own: `sunday-ui` with its guard, Rebase (an editor for your machines), and the mouse pointers they use |
 | `patches/` | Our patches to Buildroot's packages, by package name |
-| `ui/` | `sunday-ui`, Sunday's own screens in Rust and iced (see [ui/README.md](ui/README.md)) |
+| `ui/` | `sunday-ui`, Sunday's own screens in Rust and iced, and `sunday-guard`, which locks the device and switches it off (see [ui/README.md](ui/README.md)) |
 | `tools/import-design-system` | Copies the design system's tokens and icons into `ui/kit/design/` |
 | `tools/dev-display` | A headless Wayland display, viewed over VNC, for running `sunday-ui` on a build host |
 | `local/server.env` | The address of your compute-agent-server (gitignored; you create it) |
@@ -99,6 +99,14 @@ Shift+Page Up. Shift and the mouse select text where a program uses the mouse it
 the Home button at the right end of its bottom line leads back, as Ctrl+Alt+F1 does; it stays
 as you left it. It has the files of your machines and terminals on them, in tabs. On Home, Del
 on its tile closes it, and asks first if something isn't saved (decisions D29).
+
+**The clock** shows UTC at first. Press it to choose your time zone by city or country.
+
+**Locking.** The button at the right end of the top bar, and the laptop's power button, open a
+menu with Lock, Sleep, Restart and Power off. Super+L locks at once. Sunday also locks after 10
+minutes without use, before every sleep, and when it starts. A touch on your security key
+unlocks it, also without a network. While it is locked, no other console can be shown, the
+maintenance login included (decisions D30).
 
 **Signing in** takes your email, asked once, and a touch on a security key, once a day
 (decisions D24). Before the first time, in [aut.hair](https://github.com/austinkregel/aut.hair)

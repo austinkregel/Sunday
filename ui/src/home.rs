@@ -10,7 +10,7 @@ use iced::{Alignment, Border, Element, Length};
 use jiff::Timestamp;
 
 use crate::Message;
-use crate::battery::Reading;
+use crate::battery::{self, News, Notice};
 use crate::clock::Clock;
 use crate::desk::{COLUMNS, RowButton, Sheet, Stop, Terminal, Tile};
 use crate::icons::{Icon, drawn, icon};
@@ -37,7 +37,7 @@ const CHOICE_HEIGHT: f32 = 64.0;
 pub struct View<'a> {
     pub clock: &'a Clock,
     pub clock_label: &'a str,
-    pub battery: Option<Reading>,
+    pub battery: News,
     pub model: &'a Model,
     /// The machines, once the server has sent them.
     pub list: Option<&'a List>,
@@ -109,8 +109,8 @@ fn hints<'a>(model: &Model) -> Vec<Element<'a, Message>> {
 
 fn main<'a>(v: &View<'a>) -> Element<'a, Message> {
     let mut content = column![].width(size::CONTENT_MAX);
-    if v.model.wifi.no_network() || v.model.outage().is_some() {
-        content = content.push(trouble(v)).push(space().height(sp::S6));
+    if let Some(banner) = trouble(v) {
+        content = content.push(banner).push(space().height(sp::S6));
     }
     content = content.extend([
         row![styled("Sessions", ts::HEADING), space().width(Length::Fill), how_to_switch()].align_y(Alignment::Center).into(),
@@ -264,7 +264,12 @@ fn pressed_tile<'a>(lines: iced::widget::Column<'a, Message>, stop: Stop, at: Op
 }
 
 /// There is no network, or the server has stopped answering.
-fn trouble<'a>(v: &View<'a>) -> Element<'a, Message> {
+/// One at a time, and what is worse comes first.
+fn trouble<'a>(v: &View<'a>) -> Option<Element<'a, Message>> {
+    if let Some(notice @ (Notice::Critical(_) | Notice::Ending(..))) = v.battery.notice {
+        let (strong, more) = battery::words(notice);
+        return Some(widgets::banner(Icon::BatteryEmpty, strong, more, None));
+    }
     let press = |label, control| widgets::push(label, Kind::Secondary, v.model.focus == Some(control), Message::Press(control));
     if v.model.wifi.no_network() {
         let showing = match v.list {
@@ -272,14 +277,15 @@ fn trouble<'a>(v: &View<'a>) -> Element<'a, Message> {
             None => "Sunday needs Wi-Fi to get your machines.".to_owned(),
         };
         let choose = press("Choose a network", Control::ChooseNetwork);
-        return widgets::banner(Icon::WifiOff, "No network.".to_owned(), showing, Some(choose));
+        return Some(widgets::banner(Icon::WifiOff, "No network.".to_owned(), showing, Some(choose)));
     }
+    v.model.outage()?;
     let showing = match v.list {
         Some(list) => format!("Showing the list from {}. Sunday keeps trying.", v.clock.time(list.at)),
         None => "Sunday keeps trying.".to_owned(),
     };
     let retry = press("Try now", Control::Retry);
-    widgets::banner(Icon::Alert, "Can't reach your machine list.".to_owned(), showing, Some(retry))
+    Some(widgets::banner(Icon::Alert, "Can't reach your machine list.".to_owned(), showing, Some(retry)))
 }
 
 /// No list yet. Once the banner says why, there is nothing to add.
@@ -466,7 +472,7 @@ fn picker<'a>(v: &View<'a>, machine: &'a Machine, account: &'a str, problem: Opt
 }
 
 /// One below the other, as many as there is room for.
-fn names(all: &[String]) -> String {
+pub fn names(all: &[String]) -> String {
     const MOST: usize = 6;
     if all.len() <= MOST {
         return all.join("\n");

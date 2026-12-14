@@ -1,0 +1,402 @@
+//! What the guard does about what it hears. Nothing here touches the device or looks at the
+//! clock; main.rs does both.
+
+use std::time::{Duration, Instant};
+
+use sunday_guard::battery::{Charge, EMPTY, Reading};
+use sunday_guard::{Ask, Say, Turn};
+
+/// Nobody has used the device for this long: it locks itself, or goes dark if there is nothing
+/// to lock.
+pub const LOCKS_AFTER: Duration = Duration::from_secs(10 * 60);
+/// The lock screen goes dark when nobody does anything on it.
+pub const DARK_AFTER: Duration = Duration::from_secs(60);
+/// How long sleep waits for Home to cover the screen. logind gives 5 seconds in all.
+pub const COVERS_WITHIN: Duration = Duration::from_secs(2);
+/// The press that wakes the device can arrive after it is awake. It asks for nothing more.
+const WAKING: Duration = Duration::from_secs(2);
+/// How long an empty battery's device stays on after it has said so.
+pub const ENDS_AFTER: Duration = Duration::from_secs(60);
+/// Switching off takes a moment, in which the battery is as empty as before.
+const ENDING: Duration = Duration::from_secs(60);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Heard {
+    Home(Ask),
+    /// A Home has connected. It knows nothing yet.
+    Came,
+    PowerButton,
+    /// The keys that lock.
+    LockKeys,
+    /// A key for brightness.
+    Brighter(bool),
+    /// Somebody used the keyboard or the touchpad.
+    Used,
+    /// The device is about to sleep, and waits for `Act::LetSleep`; or is awake again.
+    Sleeping(bool),
+    Volume(Turn),
+    /// From time to time, also when nothing has changed.
+    Battery(Reading),
+    /// The last `Act::Lock` didn't work. The consoles can be switched.
+    NotLocked,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Act {
+    Say(Say),
+    /// Remember, also after a restart, whether there is somebody to lock for.
+    Owned(bool),
+    /// Put Home on the screen, and keep it there.
+    Lock,
+    Unlock,
+    ShowHome,
+    Light(bool),
+    Brighter(bool),
+    Sleep,
+    /// What sleep waits for is done.
+    LetSleep,
+    /// Be asked before the next sleep.
+    HoldSleep,
+    Restart,
+    PowerOff,
+    /// Say everywhere that the device switches off after this time, or that it doesn't.
+    Announce(Option<Duration>),
+}
+
+pub struct Watch {
+    owned: bool,
+    locked: bool,
+    /// Home shows the lock screen, as far as it has said.
+    covered: bool,
+    /// Sleep waits until then at the latest.
+    sleeps_by: Option<Instant>,
+    used: Instant,
+    woke: Option<Instant>,
+    dark: bool,
+    /// The battery is empty, and the device is switched off then.
+    ends: Option<Instant>,
+    /// It was told to switch off, at this time.
+    ended: Option<Instant>,
+}
+
+impl Watch {
+    pub fn new(owned: bool, locked: bool, now: Instant) -> Watch {
+        Watch { owned, locked, covered: false, sleeps_by: None, used: now, woke: None, dark: false, ends: None, ended: None }
+    }
+
+    pub fn hear(&mut self, heard: Heard, now: Instant) -> Vec<Act> {
+        match heard {
+            Heard::Came => {
+                self.covered = false;
+                vec![Act::Say(Say::Locked(self.locked))]
+            }
+            Heard::Home(ask) => self.asked(ask, now),
+            Heard::PowerButton => {
+                let waking = self.woke.is_some_and(|woke| now.duration_since(woke) < WAKING);
+                let was_dark = self.dark;
+                let mut acts = self.use_it(now);
+                // Like any key, on a dark screen it only brings back the light.
+                if !waking && !was_dark {
+                    acts.extend([Act::ShowHome, Act::Say(Say::PowerButton)]);
+                }
+                acts
+            }
+            Heard::LockKeys => {
+                let mut acts = self.use_it(now);
+                acts.extend(self.lock(now));
+                acts
+            }
+            // Home has the sounds, and shows the volume.
+            Heard::Volume(turn) => {
+                let mut acts = self.use_it(now);
+                acts.push(Act::Say(Say::Volume(turn)));
+                acts
+            }
+            Heard::Brighter(up) => {
+                let mut acts = self.use_it(now);
+                acts.push(Act::Brighter(up));
+                acts
+            }
+            Heard::Used => self.use_it(now),
+            Heard::Sleeping(true) => {
+                let mut acts = self.lock(now);
+                if self.locked && !self.covered {
+                    self.sleeps_by = Some(now + COVERS_WITHIN);
+                } else {
+                    acts.push(Act::LetSleep);
+                }
+                acts
+            }
+            Heard::Sleeping(false) => {
+                (self.sleeps_by, self.woke) = (None, Some(now));
+                let mut acts = self.use_it(now);
+                acts.extend([Act::HoldSleep, Act::Say(Say::Awake)]);
+                acts
+            }
+            Heard::Battery(reading) => self.battery(reading, now),
+            Heard::NotLocked => {
+                self.locked = false;
+                let mut acts = vec![Act::Say(Say::Locked(false))];
+                // It sleeps anyway: a device that stays on in a bag is worse.
+                acts.extend(self.sleeps_by.take().map(|_| Act::LetSleep));
+                acts
+            }
+        }
+    }
+
+    fn asked(&mut self, ask: Ask, now: Instant) -> Vec<Act> {
+        match ask {
+            Ask::Owned(owned) if owned == self.owned => Vec::new(),
+            Ask::Owned(owned) => {
+                self.owned = owned;
+                let mut acts = vec![Act::Owned(owned)];
+                if !owned {
+                    // Nobody could unlock it any more.
+                    acts.extend(self.unlock(now));
+                }
+                acts
+            }
+            Ask::Lock => self.lock(now),
+            Ask::Unlock => self.unlock(now),
+            Ask::Covered => {
+                self.covered = self.locked;
+                self.sleeps_by.take().map(|_| Act::LetSleep).into_iter().collect()
+            }
+            Ask::Sleep => vec![Act::Sleep],
+            Ask::Restart => vec![Act::Restart],
+            Ask::PowerOff => vec![Act::PowerOff],
+        }
+    }
+
+    /// An empty battery would stop the device in the middle of what it writes.
+    fn battery(&mut self, reading: Reading, now: Instant) -> Vec<Act> {
+        let empties = reading.charge == Charge::Discharging;
+        if empties && reading.percent <= EMPTY && self.ends.is_none() && self.ended.is_none_or(|at| now >= at + ENDING) {
+            self.ends = Some(now + ENDS_AFTER);
+            // So that it can be seen.
+            let mut acts = self.use_it(now);
+            acts.push(Act::Announce(Some(ENDS_AFTER)));
+            acts
+        } else if !empties && reading.charge != Charge::Unknown && self.ends.take().is_some() {
+            vec![Act::Announce(None)]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn lock(&mut self, now: Instant) -> Vec<Act> {
+        if self.locked || !self.owned {
+            return Vec::new();
+        }
+        (self.locked, self.covered) = (true, false);
+        // It shows for a while before it goes dark, also after nobody was there for long.
+        self.used = now;
+        vec![Act::Lock, Act::Say(Say::Locked(true))]
+    }
+
+    fn unlock(&mut self, now: Instant) -> Vec<Act> {
+        if !std::mem::take(&mut self.locked) {
+            return Vec::new();
+        }
+        self.used = now;
+        vec![Act::Unlock, Act::Say(Say::Locked(false))]
+    }
+
+    fn use_it(&mut self, now: Instant) -> Vec<Act> {
+        self.used = now;
+        if std::mem::take(&mut self.dark) { vec![Act::Light(true)] } else { Vec::new() }
+    }
+
+    /// When `tick` has something to do, if nothing is heard before.
+    pub fn next(&self) -> Option<Instant> {
+        let quiet = match (self.locked, self.owned) {
+            (true, _) => (!self.dark).then(|| self.used + DARK_AFTER),
+            (false, true) => Some(self.used + LOCKS_AFTER),
+            (false, false) => (!self.dark).then(|| self.used + LOCKS_AFTER),
+        };
+        quiet.into_iter().chain(self.sleeps_by).chain(self.ends).min()
+    }
+
+    pub fn tick(&mut self, now: Instant) -> Vec<Act> {
+        let mut acts = Vec::new();
+        if self.sleeps_by.is_some_and(|by| now >= by) {
+            self.sleeps_by = None;
+            log::warn!("Home didn't cover the screen in time; sleeping with the consoles locked");
+            acts.push(Act::LetSleep);
+        }
+        if self.ends.is_some_and(|at| now >= at) {
+            (self.ends, self.ended) = (None, Some(now));
+            acts.push(Act::PowerOff);
+        }
+        let quiet = now.duration_since(self.used);
+        if !self.locked && self.owned && quiet >= LOCKS_AFTER {
+            acts.extend(self.lock(now));
+        } else if !self.dark && quiet >= if self.locked { DARK_AFTER } else { LOCKS_AFTER } {
+            self.dark = true;
+            acts.push(Act::Light(false));
+        }
+        acts
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LOCKED: [Act; 2] = [Act::Lock, Act::Say(Say::Locked(true))];
+    const UNLOCKED: [Act; 2] = [Act::Unlock, Act::Say(Say::Locked(false))];
+
+    fn after(now: Instant, seconds: u64) -> Instant {
+        now + Duration::from_secs(seconds)
+    }
+
+    #[test]
+    fn locks_when_asked_and_only_for_somebody() {
+        let now = Instant::now();
+        let mut watch = Watch::new(false, false, now);
+        assert_eq!(watch.hear(Heard::Home(Ask::Lock), now), []);
+        assert_eq!(watch.hear(Heard::Home(Ask::Owned(true)), now), [Act::Owned(true)]);
+        assert_eq!(watch.hear(Heard::Home(Ask::Owned(true)), now), []);
+        assert_eq!(watch.hear(Heard::Home(Ask::Lock), now), LOCKED);
+        assert_eq!(watch.hear(Heard::Home(Ask::Lock), now), []);
+        // Another Home, after the first one ended.
+        assert_eq!(watch.hear(Heard::Came, now), [Act::Say(Say::Locked(true))]);
+        assert_eq!(watch.hear(Heard::Home(Ask::Unlock), now), UNLOCKED);
+        assert_eq!(watch.hear(Heard::Home(Ask::Unlock), now), []);
+    }
+
+    #[test]
+    fn nobody_left_means_nothing_to_lock() {
+        let now = Instant::now();
+        let mut watch = Watch::new(true, true, now);
+        let acts = watch.hear(Heard::Home(Ask::Owned(false)), now);
+        assert_eq!(acts, [&[Act::Owned(false)][..], &UNLOCKED].concat());
+    }
+
+    #[test]
+    fn locks_itself_and_then_goes_dark() {
+        let start = Instant::now();
+        let mut watch = Watch::new(true, false, start);
+        assert_eq!(watch.hear(Heard::Used, after(start, 5)), []);
+        assert_eq!(watch.next(), Some(after(start, 605)));
+        assert_eq!(watch.tick(after(start, 604)), []);
+        let locked = after(start, 605);
+        assert_eq!(watch.tick(locked), LOCKED);
+        assert_eq!(watch.next(), Some(after(locked, 60)), "the lock screen can be seen first");
+        assert_eq!(watch.tick(after(locked, 60)), [Act::Light(false)]);
+        assert_eq!(watch.next(), None, "there is nothing left to wait for");
+        assert_eq!(watch.hear(Heard::Used, after(locked, 90)), [Act::Light(true)]);
+        assert_eq!(watch.hear(Heard::Used, after(locked, 91)), []);
+        assert_eq!(watch.next(), Some(after(locked, 151)));
+    }
+
+    #[test]
+    fn with_nobody_signed_in_it_only_goes_dark() {
+        let start = Instant::now();
+        let mut watch = Watch::new(false, false, start);
+        assert_eq!(watch.tick(after(start, 600)), [Act::Light(false)]);
+        assert_eq!(watch.next(), None);
+        assert_eq!(watch.hear(Heard::Home(Ask::Owned(true)), after(start, 700)), [Act::Owned(true)]);
+        assert!(watch.next().is_some());
+    }
+
+    #[test]
+    fn sleep_waits_until_the_screen_is_covered() {
+        let now = Instant::now();
+        let mut watch = Watch::new(true, false, now);
+        assert_eq!(watch.hear(Heard::Home(Ask::Sleep), now), [Act::Sleep]);
+        assert_eq!(watch.hear(Heard::Sleeping(true), now), LOCKED);
+        assert_eq!(watch.hear(Heard::Home(Ask::Covered), now), [Act::LetSleep]);
+        assert_eq!(watch.hear(Heard::Home(Ask::Covered), now), []);
+        assert_eq!(watch.hear(Heard::Sleeping(false), after(now, 3600)), [Act::HoldSleep, Act::Say(Say::Awake)]);
+
+        // It is locked and covered already.
+        assert_eq!(watch.hear(Heard::Sleeping(true), after(now, 3700)), [Act::LetSleep]);
+    }
+
+    #[test]
+    fn sleep_does_not_wait_for_ever() {
+        let now = Instant::now();
+        let mut watch = Watch::new(true, false, now);
+        watch.hear(Heard::Sleeping(true), now);
+        assert_eq!(watch.next(), Some(now + COVERS_WITHIN));
+        assert_eq!(watch.tick(now + COVERS_WITHIN), [Act::LetSleep]);
+
+        let mut nobody = Watch::new(false, false, now);
+        assert_eq!(nobody.hear(Heard::Sleeping(true), now), [Act::LetSleep]);
+
+        let mut failing = Watch::new(true, false, now);
+        failing.hear(Heard::Sleeping(true), now);
+        assert_eq!(failing.hear(Heard::NotLocked, now), [Act::Say(Say::Locked(false)), Act::LetSleep]);
+    }
+
+    #[test]
+    fn the_power_button_asks_unless_it_wakes() {
+        let now = Instant::now();
+        let mut watch = Watch::new(true, false, now);
+        let asks = [Act::ShowHome, Act::Say(Say::PowerButton)];
+        assert_eq!(watch.hear(Heard::PowerButton, now), asks);
+        watch.hear(Heard::Sleeping(true), now);
+        watch.hear(Heard::Home(Ask::Covered), now);
+        watch.hear(Heard::Sleeping(false), after(now, 100));
+        assert_eq!(watch.hear(Heard::PowerButton, after(now, 101)), [], "it was what woke it");
+        assert_eq!(watch.hear(Heard::PowerButton, after(now, 110)), asks);
+        assert_eq!(watch.tick(after(now, 170)), [Act::Light(false)]);
+        assert_eq!(watch.hear(Heard::PowerButton, after(now, 180)), [Act::Light(true)]);
+    }
+
+    #[test]
+    fn an_empty_battery_switches_it_off() {
+        let now = Instant::now();
+        let at = |percent, charge| Heard::Battery(Reading { percent, charge });
+        let mut watch = Watch::new(false, false, now);
+        assert_eq!(watch.hear(at(4, Charge::Discharging), now), []);
+        assert_eq!(watch.hear(at(3, Charge::Charging), now), []);
+        assert_eq!(watch.hear(at(3, Charge::Discharging), now), [Act::Announce(Some(ENDS_AFTER))]);
+        assert_eq!(watch.hear(at(3, Charge::Discharging), after(now, 5)), [], "it doesn't start again");
+        assert_eq!(watch.hear(at(4, Charge::Discharging), after(now, 6)), [], "only the charger calls it off");
+        assert_eq!(watch.hear(at(3, Charge::Unknown), after(now, 7)), []);
+        assert_eq!(watch.hear(at(3, Charge::Charging), after(now, 10)), [Act::Announce(None)]);
+        assert_eq!(watch.tick(after(now, 61)), []);
+
+        let start = after(now, 100);
+        watch.hear(at(2, Charge::Discharging), start);
+        assert_eq!(watch.next(), Some(after(start, 60)));
+        assert_eq!(watch.tick(after(start, 60)), [Act::PowerOff]);
+        assert_eq!(watch.hear(at(2, Charge::Discharging), after(start, 65)), [], "it is switching off");
+        assert_eq!(watch.hear(at(2, Charge::Discharging), after(start, 125)), [Act::Announce(Some(ENDS_AFTER))], "or not, and then it tries again");
+    }
+
+    #[test]
+    fn a_dark_screen_lights_up_for_the_empty_battery() {
+        let now = Instant::now();
+        let mut watch = Watch::new(true, true, now);
+        watch.tick(after(now, 60));
+        let empty = Heard::Battery(Reading { percent: 3, charge: Charge::Discharging });
+        assert_eq!(watch.hear(empty, after(now, 70)), [Act::Light(true), Act::Announce(Some(ENDS_AFTER))]);
+    }
+
+    #[test]
+    fn keys_lock_it() {
+        let now = Instant::now();
+        assert_eq!(Watch::new(true, false, now).hear(Heard::LockKeys, now), LOCKED);
+        assert_eq!(Watch::new(false, false, now).hear(Heard::LockKeys, now), []);
+    }
+
+    #[test]
+    fn the_volume_is_homes() {
+        let now = Instant::now();
+        let mut watch = Watch::new(true, true, now);
+        watch.tick(after(now, 60));
+        assert_eq!(watch.hear(Heard::Volume(Turn::Up), after(now, 61)), [Act::Light(true), Act::Say(Say::Volume(Turn::Up))]);
+        assert_eq!(watch.hear(Heard::Volume(Turn::Off), after(now, 62)), [Act::Say(Say::Volume(Turn::Off))], "locked or not");
+    }
+
+    #[test]
+    fn brightness_is_also_use() {
+        let now = Instant::now();
+        let mut watch = Watch::new(true, true, now);
+        watch.tick(after(now, 60));
+        assert_eq!(watch.hear(Heard::Brighter(true), after(now, 70)), [Act::Light(true), Act::Brighter(true)]);
+    }
+}

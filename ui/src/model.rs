@@ -7,23 +7,34 @@ use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 
+use crate::cues::{self, Cue};
 use crate::desk::{self, Desk, RowButton, Sheet, Stop, Terminal, Towards};
+use crate::guard;
 use crate::join::{Row, Screen, Step as RowStep, Wifi};
+use crate::lock::{Lock, Menu, Way};
 use crate::server::Machine;
 use crate::sessions;
 use crate::signin::Step;
-use crate::wifi;
+use crate::session::State;
+use crate::wifi::{self, JoinError};
 use crate::worker::{Command, Event, Handle};
+use crate::volume::Volume;
+use crate::zones::Zones;
+use sunday_guard::{Ask, Say};
 
 /// A server has to be silent for this long, or the network gone, before the screen says
 /// so: a short blip isn't worth an alarm.
 const OUTAGE_AFTER: Duration = Duration::from_secs(15);
+/// How long the volume is shown after it was changed.
+const VOLUME_FOR: Duration = Duration::from_secs(2);
 
 /// The controls a person can move to and press.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Control {
     /// The network, in the top bar.
     Network,
+    /// The clock there, which asks for the time zone.
+    Clock,
     /// The text field; no screen has two.
     Field,
     /// Shows or hides the password in the field.
@@ -47,6 +58,19 @@ pub enum Control {
     EndSession,
     /// The other way out of the question before that: to what would be lost.
     ShowSession,
+    /// Opens the power menu, from the top bar.
+    Power,
+    /// What is in it.
+    LockNow,
+    Sleep,
+    Restart,
+    PowerOff,
+    /// Restart or switch off, although something would be lost.
+    Anyway,
+    /// Unlock with a key that is new here, by signing in.
+    Anew,
+    /// Back from there to a key that is known.
+    Known,
 }
 
 /// A press on something inside one of Home's two lists.
@@ -116,6 +140,8 @@ pub struct Model {
     settled: Vec<Control>,
     pub wifi: Wifi,
     pub desk: Desk,
+    pub lock: Lock,
+    pub zones: Zones,
     /// What had the keyboard before something opened over Home.
     beneath: Option<Control>,
     /// A request is on its way.
@@ -128,16 +154,33 @@ pub struct Model {
     /// Commands the worker hasn't heard yet. Until it has, what it reports is about
     /// something the person has already moved on from.
     unheard: usize,
+    pub volume: Volume,
+    volume_until: Option<Instant>,
+    /// What there is to hear, until it is taken from here.
+    pub cues: Vec<Cue>,
+    battery: cues::Battery,
+    sounded: Sounded,
+}
+
+/// What was heard last, for what has an end that can be heard too.
+#[derive(Default)]
+struct Sounded {
+    no_network: bool,
+    /// Somebody joined a network, and the next thing is that it is there.
+    joined: bool,
+    no_server: bool,
 }
 
 impl Model {
-    pub fn new() -> Model {
+    pub fn new(zones: Zones, volume: Volume) -> Model {
         Model {
             phase: Phase::Starting,
             focus: None,
             settled: Vec::new(),
             wifi: Wifi::default(),
             desk: Desk::default(),
+            lock: Lock::default(),
+            zones,
             beneath: None,
             trying: false,
             recovered: None,
@@ -145,6 +188,11 @@ impl Model {
             try_started: None,
             worker: None,
             unheard: 0,
+            volume,
+            volume_until: None,
+            cues: Vec::new(),
+            battery: cues::Battery::default(),
+            sounded: Sounded::default(),
         }
     }
 
@@ -157,16 +205,35 @@ impl Model {
     /// What can be pressed now, in Tab order.
     pub fn controls(&self) -> Vec<Control> {
         use Control::*;
+        match &self.lock.menu {
+            Some(Menu::Choose { .. }) => return self.lock.can_lock().then_some(LockNow).into_iter().chain([Sleep, Restart, PowerOff]).collect(),
+            // What isn't saved can only be seen while the device is open.
+            Some(Menu::Sure(_)) if self.lock.is_open() => return vec![Cancel, Anyway, ShowSession],
+            Some(Menu::Sure(_)) => return vec![Cancel, Anyway],
+            None => {}
+        }
+        if !self.lock.is_known() {
+            return Vec::new();
+        }
         match self.wifi.screen() {
             Some(Screen::List) => {
                 let close = self.wifi.can_close().then_some(Close);
                 let networks = (!self.wifi.rows().is_empty()).then_some(Networks);
-                return close.into_iter().chain(networks).collect();
+                return [Power].into_iter().chain(close).chain(networks).collect();
             }
-            Some(_) if self.wifi.joining() => return vec![Cancel],
-            Some(Screen::Name { .. }) => return vec![Field, Cancel, Continue],
-            Some(Screen::Password(_)) => return vec![Field, Show, Cancel, Continue],
+            Some(_) if self.wifi.joining() => return vec![Power, Cancel],
+            Some(Screen::Name { .. }) => return vec![Power, Field, Cancel, Continue],
+            Some(Screen::Password(_)) => return vec![Power, Field, Show, Cancel, Continue],
             None => {}
+        }
+        let top = self.wifi.known().then_some(Network).into_iter();
+        if self.zones.ask.is_some() {
+            return top.chain([Power, Close, Field]).collect();
+        }
+        // The clock on a locked device is its owner's.
+        let top = top.chain(self.lock.is_open().then_some(Clock)).chain([Power]);
+        if self.locked_screen() {
+            return top.chain([Anew]).chain(self.lock.key.stopped.is_some().then_some(Retry)).collect();
         }
         if let Some(sheet) = self.sheet() {
             return match sheet {
@@ -196,8 +263,21 @@ impl Model {
             Phase::Home { .. } => &[Sessions, Machines],
             _ => &[],
         };
+        let allowed = |control: &Control| *control != ChangeEmail || self.can_change_email();
+        let of_phase = of_phase.iter().copied().filter(allowed);
+        let known = (matches!(self.phase, Phase::Key(_)) && self.lock.can_go_back()).then_some(Known);
         // The top bar comes first.
-        self.wifi.known().then_some(Network).into_iter().chain(of_phase.iter().chain(lists).copied()).collect()
+        top.chain(known).chain(of_phase).chain(lists.iter().copied()).collect()
+    }
+
+    /// The device is locked, and a key that is known here opens it.
+    pub fn locked_screen(&self) -> bool {
+        self.lock.is_locked() && matches!(self.phase, Phase::Home { .. })
+    }
+
+    /// Somebody else who signs in must not find what the person before them has open.
+    pub fn can_change_email(&self) -> bool {
+        !self.lock.is_locked() || self.desk.running() == 0
     }
 
     pub fn machines(&self) -> &[Machine] {
@@ -213,7 +293,7 @@ impl Model {
 
     /// What lies over Home, unless the Wi-Fi screens lie over both.
     pub fn sheet(&self) -> Option<&Sheet> {
-        self.desk.sheet.as_ref().filter(|_| self.wifi.screen().is_none() && matches!(self.phase, Phase::Home { .. }))
+        self.desk.sheet.as_ref().filter(|_| self.lock.is_open() && self.wifi.screen().is_none() && self.zones.ask.is_none() && matches!(self.phase, Phase::Home { .. }))
     }
 
     /// The machine the picker is for.
@@ -244,6 +324,7 @@ impl Model {
             (Some(Screen::Password(_)), _) => Some("password"),
             (Some(Screen::Name { .. }), _) => Some("network-name"),
             (Some(Screen::List), _) => None,
+            (None, _) if self.zones.ask.is_some() => Some("time-zone"),
             (None, Phase::Email { .. }) => Some("email"),
             (None, _) => self.controls().contains(&Control::Field).then_some("account"),
         }
@@ -259,9 +340,12 @@ impl Model {
         if !self.focus.is_some_and(|f| controls.contains(&f)) {
             use Control::*;
             self.focus = match self.phase {
+                _ if self.lock.menu.is_some() => controls.first().copied(),
                 _ if self.wifi.screen().is_some() => [Field, Networks, Cancel].into_iter().find(|c| controls.contains(c)),
+                _ if self.zones.ask.is_some() => Some(Field),
                 Phase::Email { .. } => Some(Field),
                 Phase::Key(_) => [ChooseNetwork, Retry].into_iter().find(|c| controls.contains(c)),
+                Phase::Home { .. } if self.locked_screen() => controls.contains(&Retry).then_some(Retry),
                 Phase::Home { .. } => [Choice, Cancel, ChooseNetwork, Machines].into_iter().find(|c| controls.contains(c)),
                 Phase::Starting => None,
             };
@@ -274,7 +358,41 @@ impl Model {
             outage.shown = outage.shown || now.steady.duration_since(outage.since) >= OUTAGE_AFTER;
         }
         self.wifi.tick(now.steady, OUTAGE_AFTER, !matches!(self.phase, Phase::Home { .. }));
+        self.volume_until = self.volume_until.filter(|until| now.steady < *until);
         self.settle();
+        self.sound();
+    }
+
+    /// Whether to show the volume.
+    pub fn volume_changed(&self) -> bool {
+        self.volume_until.is_some()
+    }
+
+    /// What is heard about the network and the server. One cause is heard once: without a
+    /// network, nothing is said of the server, nor of the sessions that go with it.
+    fn sound(&mut self) {
+        let no_network = self.wifi.no_network();
+        if no_network && !self.sounded.no_network {
+            self.cues.push(Cue::NetworkLost);
+            self.sounded.no_network = true;
+        } else if self.wifi.online() && (self.sounded.no_network || self.sounded.joined) {
+            self.cues.push(Cue::NetworkThere);
+            (self.sounded.no_network, self.sounded.joined) = (false, false);
+        }
+        if self.outage().is_some() && !self.trying && !self.sounded.no_server {
+            self.cues.push(Cue::ServerLost);
+            self.sounded.no_server = true;
+        }
+    }
+
+    pub fn hear_battery(&mut self, news: crate::battery::News) {
+        self.cues.extend(self.battery.hear(news));
+    }
+
+    /// Nobody waits for the server any more.
+    fn forget_outage(&mut self) {
+        self.outage = None;
+        self.sounded.no_server = false;
     }
 
     /// Puts what the screen shows in order after a change.
@@ -283,7 +401,7 @@ impl Model {
         if matches!(self.desk.sheet, Some(Sheet::Open { .. })) && self.wifi.screen().is_none() && self.picked().is_none() {
             self.desk.sheet = None;
         }
-        if self.desk.sheet.is_none() && self.beneath.is_some() {
+        if self.desk.sheet.is_none() && self.lock.menu.is_none() && self.zones.ask.is_none() && self.beneath.is_some() {
             self.focus = self.beneath.take();
         }
         // The rows stay where they are while the keyboard is among them.
@@ -297,13 +415,35 @@ impl Model {
     }
 
     pub fn hear_sessions(&mut self, event: sessions::Event, now: Now) {
+        let before: Vec<(u8, State)> = self.desk.tiles().map(|(slot, tile)| (slot, tile.state.clone())).collect();
         self.desk.hear(event);
+        for (slot, state) in before {
+            match (state, self.desk.tile(slot).map(|tile| &tile.state)) {
+                (State::Connecting, Some(State::Connected)) => self.cues.push(Cue::SessionConnected),
+                (State::Connected | State::Reconnecting { .. } | State::SignedOut { .. }, Some(State::Ended { .. })) if !self.wifi.no_network() => {
+                    self.cues.push(Cue::SessionDropped);
+                }
+                _ => {}
+            }
+        }
         self.tick(now);
     }
 
     pub fn hear_wifi(&mut self, event: wifi::Event, now: Now) {
         let joining = self.wifi.joining();
+        let answer = match &event {
+            wifi::Event::Answer { result, .. } => Some(result.clone()),
+            _ => None,
+        };
         let back = self.wifi.hear(event, now.steady);
+        match answer {
+            // An answer to something older changes nothing.
+            Some(_) if joining == self.wifi.joining() => {}
+            Some(Ok(())) => self.sounded.joined = true,
+            // That only asks for the password.
+            Some(Err(JoinError::NeedsPassword)) | None => {}
+            Some(Err(_)) => self.cues.push(Cue::JoinFailed),
+        }
         // It didn't work, and the panel waits for something else to be typed.
         if joining && !self.wifi.joining() && self.wifi.screen().is_some() && self.field().is_some() {
             self.focus = Some(Control::Field);
@@ -327,7 +467,12 @@ impl Model {
 
     pub fn hear(&mut self, event: Event, now: Now) {
         match event {
-            Event::Ready(handle) => self.worker = Some(handle),
+            Event::Ready(handle) => {
+                self.worker = Some(handle);
+                if self.lock.is_locked() {
+                    self.send(Command::Locked(true));
+                }
+            }
             Event::Logins(accounts) => self.desk.accounts = accounts,
             Event::Heard => self.unheard -= 1,
             event if self.unheard == 0 => self.apply(event, now),
@@ -347,15 +492,29 @@ impl Model {
                     return;
                 }
                 self.phase = Phase::Email { typed: current, problem };
+                if self.lock.is_open() {
+                    self.lock.owned(false);
+                }
             }
             Event::SigningIn { email } => match &self.phase {
                 // The same wait for a key, with a fresh challenge.
                 Phase::Key(key) if key.email == email && key.stopped.is_none() => {}
                 _ => self.phase = Phase::Key(KeyPhase { email, ..KeyPhase::default() }),
             },
+            Event::Unlocking { email } => {
+                self.trying = false;
+                self.forget_outage();
+                if !matches!(self.phase, Phase::Home { .. }) {
+                    self.phase = Phase::Home { list: None };
+                }
+                self.lock.waits_for_key(email);
+            }
+            Event::Unlocked => self.lock.ask(Ask::Unlock),
             Event::Step(step) => {
-                self.answered();
-                if let Phase::Key(key) = &mut self.phase {
+                if !self.locked_screen() {
+                    self.answered();
+                }
+                if let Some(key) = self.key() {
                     key.step = Some(step);
                     if step == Step::Checking {
                         key.unknown_key = false;
@@ -364,21 +523,28 @@ impl Model {
                 }
             }
             Event::UnknownKey => {
-                if let Phase::Key(key) = &mut self.phase {
+                if let Some(key) = self.key() {
                     key.unknown_key = true;
                     key.step = Some(Step::InsertKey);
                 }
             }
             Event::Stopped(reason) => {
                 self.answered();
-                if let Phase::Key(key) = &mut self.phase {
+                if matches!(self.phase, Phase::Key(_)) {
+                    self.cues.push(Cue::SignInFailed);
+                }
+                if let Some(key) = self.key() {
                     key.stopped = Some(reason);
                 }
             }
             Event::SignedIn => {
+                if matches!(self.phase, Phase::Key(_)) {
+                    self.cues.push(Cue::SignedIn);
+                }
                 if !matches!(self.phase, Phase::Home { .. }) {
                     self.phase = Phase::Home { list: None };
                 }
+                self.lock.owned(true);
             }
             Event::Machines(mut machines) => {
                 self.answered();
@@ -410,9 +576,104 @@ impl Model {
         }
     }
 
+    /// What the screen says about the key it waits for.
+    fn key(&mut self) -> Option<&mut KeyPhase> {
+        let locked = self.lock.is_locked();
+        match &mut self.phase {
+            Phase::Key(key) => Some(key),
+            Phase::Home { .. } if locked => Some(&mut self.lock.key),
+            _ => None,
+        }
+    }
+
+    pub fn hear_guard(&mut self, event: guard::Event, now: Now) {
+        match event {
+            guard::Event::Here(handle) => self.lock.begin(handle),
+            guard::Event::Gone(why) => self.lock.gone(why),
+            guard::Event::Said(Say::Locked(locked)) => {
+                let before = self.lock.is_locked();
+                self.lock.set(locked);
+                if locked {
+                    self.cover();
+                }
+                // Also when nothing changed: the last thing the worker heard may have been that
+                // the key was right, when there was no guard to unlock it.
+                if (locked || before) && self.worker.is_some() {
+                    self.send(Command::Locked(locked));
+                }
+            }
+            // A second press puts the menu away.
+            guard::Event::Said(Say::PowerButton) if self.lock.menu.is_some() => self.lock.menu = None,
+            guard::Event::Said(Say::PowerButton) => self.open_menu(None),
+            guard::Event::Said(Say::Failed { what, why }) => {
+                // The key was right, and it is locked anyway. Another touch can try again.
+                if self.lock.is_locked() && self.worker.is_some() {
+                    self.send(Command::Locked(true));
+                }
+                self.lock.menu = None;
+                self.settle();
+                self.open_menu(Some(format!("Sunday can't {what}: {why}.")));
+            }
+            guard::Event::Said(Say::Volume(turn)) => {
+                self.volume.turn(turn);
+                self.volume_until = Some(now.steady + VOLUME_FOR);
+            }
+            // What was going on before it slept says nothing about now.
+            guard::Event::Said(Say::Awake) if self.worker.is_some() => self.retry(),
+            guard::Event::Said(Say::Awake) => {}
+        }
+        self.tick(now);
+    }
+
+    /// The device is locked, so whatever was open on the screen goes away.
+    fn cover(&mut self) {
+        (self.lock.menu, self.zones.ask, self.desk.sheet, self.beneath, self.focus) = (None, None, None, None, None);
+        while self.wifi.screen().is_some() && self.wifi.can_close() {
+            self.wifi.back();
+        }
+    }
+
+    fn open_menu(&mut self, problem: Option<String>) {
+        // Only one thing at a time lies over the screen.
+        if self.desk.sheet.take().is_some() {
+            self.settle();
+        }
+        self.lock.menu = Some(Menu::Choose { problem });
+        let first = self.controls()[0];
+        self.lay_over(first);
+    }
+
+    /// Something for the guard, from the power menu.
+    fn ask_guard(&mut self, ask: Ask) {
+        match self.lock.gone_why() {
+            Some(why) => self.lock.menu = Some(Menu::Choose { problem: Some(format!("Sunday can't do this now, because its guard isn't there: {why}.")) }),
+            None => {
+                self.lock.menu = None;
+                self.lock.ask(ask);
+            }
+        }
+    }
+
+    /// Files with changes that are lost if the device is switched off.
+    pub fn unsaved(&self) -> Vec<String> {
+        self.desk.tiles().flat_map(|(_, tile)| tile.unsaved.iter().cloned()).collect()
+    }
+
+    fn leave(&mut self, way: Way) {
+        if self.unsaved().is_empty() || self.lock.menu == Some(Menu::Sure(way)) {
+            self.ask_guard(way.ask());
+        } else {
+            self.lock.menu = Some(Menu::Sure(way));
+            self.focus = Some(Control::Cancel);
+        }
+    }
+
     /// Something answered, so an outage is over.
     fn answered(&mut self) {
         self.trying = false;
+        if std::mem::take(&mut self.sounded.no_server) {
+            self.cues.push(Cue::ServerBack);
+        }
         if let Some(outage) = self.outage.take()
             && outage.shown
         {
@@ -429,6 +690,8 @@ impl Model {
     pub fn typed(&mut self, text: String) {
         if self.wifi.screen().is_some() {
             self.wifi.typed(text);
+        } else if self.zones.ask.is_some() {
+            self.zones.typed(text);
         } else if let Phase::Email { typed, problem } = &mut self.phase {
             *typed = text;
             *problem = None;
@@ -440,7 +703,7 @@ impl Model {
     }
 
     fn retry(&mut self) {
-        if let Phase::Key(key) = &mut self.phase {
+        if let Some(key) = self.key() {
             key.stopped = None;
             key.step = None;
         }
@@ -457,6 +720,12 @@ impl Model {
     /// The arrow keys, which only mean something in a list.
     pub fn step(&mut self, towards: Towards) {
         match self.focus {
+            _ if matches!(self.lock.menu, Some(Menu::Choose { .. })) => match towards {
+                Towards::Up | Towards::Down => self.move_focus(towards == Towards::Up),
+                Towards::First => self.focus = self.controls().first().copied(),
+                Towards::Last => self.focus = self.controls().last().copied(),
+                Towards::Left | Towards::Right => {}
+            },
             Some(Control::Networks) => self.wifi.step(match towards {
                 Towards::Up => RowStep::Up,
                 Towards::Down => RowStep::Down,
@@ -464,6 +733,11 @@ impl Model {
                 Towards::Last => RowStep::Last,
                 Towards::Left | Towards::Right => return,
             }),
+            Some(Control::Field) if self.zones.ask.is_some() && self.wifi.screen().is_none() => match towards {
+                Towards::Up | Towards::Down => self.zones.step(towards == Towards::Down),
+                // These are for the text.
+                _ => {}
+            },
             Some(Control::Sessions) => self.desk.step_tiles(towards),
             Some(Control::Machines) => {
                 if let Phase::Home { list: Some(list) } = &self.phase {
@@ -504,9 +778,10 @@ impl Model {
 
     /// Esc.
     pub fn back(&mut self) {
-        if self.wifi.screen().is_some() {
+        if self.lock.menu.take().is_some() {
+        } else if self.wifi.screen().is_some() {
             self.wifi.back();
-        } else {
+        } else if self.zones.ask.take().is_none() {
             self.desk.sheet = None;
         }
         self.settle();
@@ -514,7 +789,7 @@ impl Model {
 
     /// Enter on something in Home's lists, or a click.
     pub fn press_in(&mut self, press: Press) {
-        if self.sheet().is_some() {
+        if self.sheet().is_some() || !self.lock.is_open() || self.lock.menu.is_some() {
             return;
         }
         match press {
@@ -616,6 +891,11 @@ impl Model {
                     self.desk.end(slot);
                 }
             }
+            Control::ShowSession if self.lock.menu.take().is_some() => {
+                if let Some((slot, _)) = self.desk.tiles().find(|(_, tile)| !tile.unsaved.is_empty()) {
+                    self.desk.show(slot);
+                }
+            }
             Control::ShowSession => {
                 if let Some(Sheet::End(slot)) = self.desk.sheet.take() {
                     self.desk.show(slot);
@@ -642,6 +922,11 @@ impl Model {
                     return;
                 }
                 self.phase = Phase::Key(KeyPhase { email: email.clone(), ..KeyPhase::default() });
+                if self.lock.is_locked() {
+                    // Nobody has shown that these are theirs, and now nobody can.
+                    self.desk.close_all();
+                }
+                self.lock.forget_key();
                 self.send(Command::Email(email));
             }
             Control::ChangeEmail => {
@@ -650,6 +935,30 @@ impl Model {
                 self.send(Command::ChangeEmail);
             }
             Control::Retry => self.retry(),
+            Control::Clock => {
+                self.zones.open();
+                self.lay_over(Control::Field);
+            }
+            Control::Power => self.open_menu(None),
+            Control::LockNow => self.ask_guard(Ask::Lock),
+            Control::Sleep => self.ask_guard(Ask::Sleep),
+            Control::Restart => self.leave(Way::Restart),
+            Control::PowerOff => self.leave(Way::PowerOff),
+            Control::Anyway => {
+                if let Some(Menu::Sure(way)) = self.lock.menu {
+                    self.leave(way);
+                }
+            }
+            Control::Anew => {
+                let email = self.lock.key.email.clone();
+                self.phase = Phase::Key(KeyPhase { email, ..KeyPhase::default() });
+                self.send(Command::Anew(true));
+            }
+            Control::Known => {
+                self.phase = Phase::Home { list: None };
+                self.forget_outage();
+                self.send(Command::Anew(false));
+            }
         }
         self.settle();
     }
@@ -702,9 +1011,14 @@ mod tests {
 
     fn model() -> (Model, std::sync::mpsc::Receiver<Command>) {
         let (handle, commands) = test_handle();
-        let mut m = Model::new();
+        let mut m = Model::new(Zones::default(), Volume::default());
         m.hear(Event::Ready(handle), now());
+        said(&mut m, Say::Locked(false));
         (m, commands)
+    }
+
+    fn said(m: &mut Model, words: Say) {
+        m.hear_guard(guard::Event::Said(words), now());
     }
 
     fn failed() -> Event {
@@ -720,6 +1034,58 @@ mod tests {
             Phase::Key(key) => key,
             other => panic!("expected the key phase, found {other:?}"),
         }
+    }
+
+    fn heard(m: &mut Model) -> Vec<Cue> {
+        std::mem::take(&mut m.cues)
+    }
+
+    #[test]
+    fn the_server_is_heard_to_go_and_come_back() {
+        let (mut m, _commands) = model();
+        let t = now();
+        m.hear(signing_in(), t);
+        m.hear(Event::Trying, t);
+        m.hear(failed(), t);
+        assert_eq!(heard(&mut m), []);
+        m.tick(later(t, 16));
+        assert_eq!(heard(&mut m), [Cue::ServerLost]);
+        m.hear(Event::Trying, later(t, 17));
+        m.hear(failed(), later(t, 18));
+        assert_eq!(heard(&mut m), [], "more of the same");
+        m.hear(Event::Step(Step::InsertKey), later(t, 20));
+        assert_eq!(heard(&mut m), [Cue::ServerBack]);
+        m.hear(Event::Stopped("declined".into()), later(t, 21));
+        m.hear(signing_in(), later(t, 22));
+        m.hear(Event::SignedIn, later(t, 23));
+        assert_eq!(heard(&mut m), [Cue::SignInFailed, Cue::SignedIn]);
+        m.hear(Event::SignedIn, later(t, 24));
+        assert_eq!(heard(&mut m), [], "it was signed in");
+    }
+
+    #[test]
+    fn a_short_silence_of_the_server_is_not_heard() {
+        let (mut m, _commands) = model();
+        let t = now();
+        m.hear(signing_in(), t);
+        m.hear(Event::Trying, t);
+        m.hear(failed(), t);
+        m.hear(Event::Step(Step::InsertKey), later(t, 3));
+        assert_eq!(heard(&mut m), []);
+    }
+
+    #[test]
+    fn the_volume_keys_show_the_volume_for_a_moment() {
+        let (mut m, _commands) = model();
+        let t = now();
+        assert!(!m.volume_changed());
+        m.hear_guard(guard::Event::Said(Say::Volume(sunday_guard::Turn::Up)), t);
+        assert_eq!(m.volume.level(), Some(0.6));
+        assert!(m.volume_changed());
+        m.tick(later(t, 1));
+        assert!(m.volume_changed());
+        m.tick(later(t, 2));
+        assert!(!m.volume_changed());
     }
 
     #[test]
@@ -773,7 +1139,7 @@ mod tests {
         m.hear(failed(), later(start, 1));
         m.tick(later(start, 14));
         assert!(m.outage().is_none());
-        assert_eq!(m.controls(), [Control::ChangeEmail]);
+        assert_eq!(m.controls(), [Control::Clock, Control::Power, Control::ChangeEmail]);
 
         m.tick(later(start, 15));
         assert!(m.outage().is_some());
@@ -781,7 +1147,7 @@ mod tests {
 
         // While it tries again there is nothing to retry.
         m.hear(Event::Trying, later(start, 16));
-        assert_eq!(m.controls(), [Control::ChangeEmail]);
+        assert_eq!(m.controls(), [Control::Clock, Control::Power, Control::ChangeEmail]);
         assert_eq!(m.focus, None);
         m.hear(failed(), later(start, 17));
         assert!(m.outage().is_some(), "still the same outage");
@@ -827,7 +1193,11 @@ mod tests {
         m.hear(Event::AskEmail { current: String::new(), problem: None }, now());
         for (back, expected) in [
             (false, Control::Continue),
+            (false, Control::Clock),
+            (false, Control::Power),
             (false, Control::Field),
+            (true, Control::Power),
+            (true, Control::Clock),
             (true, Control::Continue),
             (true, Control::Field),
         ] {
@@ -840,7 +1210,7 @@ mod tests {
         m.tick(now());
         assert_eq!(m.focus, None);
         m.move_focus(false);
-        assert_eq!(m.focus, Some(Control::Field));
+        assert_eq!(m.focus, Some(Control::Clock));
     }
 
     fn wifi_state(m: &mut Model, networks: &[wifi::Network], now: Now) {
@@ -868,7 +1238,7 @@ mod tests {
         m.hear(failed(), t);
         wifi_state(&mut m, &[bramble(wifi::Link::Offline)], t);
         assert_eq!(m.wifi.screen(), Some(&Screen::List));
-        assert_eq!((m.controls(), m.focus), (vec![Control::Networks], Some(Control::Networks)));
+        assert_eq!((m.controls(), m.focus), (vec![Control::Power, Control::Networks], Some(Control::Networks)));
 
         m.activate();
         assert_eq!((m.field(), m.focus), (Some("password"), Some(Control::Field)));
@@ -877,15 +1247,17 @@ mod tests {
         m.activate();
         assert_eq!(m.focus, Some(Control::Show), "the keyboard stays on the button");
         m.press(Control::Continue);
-        assert_eq!((m.controls(), m.focus), (vec![Control::Cancel], Some(Control::Cancel)));
+        assert_eq!((m.controls(), m.focus), (vec![Control::Power, Control::Cancel], Some(Control::Cancel)));
         assert!(commands.try_recv().is_err(), "nothing to retry yet");
 
         // Sign-in goes on at once, without the wait it was in.
         m.hear_wifi(wifi::Event::Answer { number: 1, result: Ok(()) }, t);
+        assert_eq!(heard(&mut m), []);
         wifi_state(&mut m, &[bramble(wifi::Link::Online)], t);
+        assert_eq!(heard(&mut m), [Cue::NetworkThere]);
         assert_eq!(m.wifi.screen(), None);
         assert!(matches!(commands.try_recv(), Ok(Command::Retry)));
-        assert_eq!(m.controls(), [Control::Network, Control::ChangeEmail]);
+        assert_eq!(m.controls(), [Control::Network, Control::Clock, Control::Power, Control::ChangeEmail]);
         assert_eq!(m.focus, None, "nothing a key could press by typing");
     }
 
@@ -899,6 +1271,7 @@ mod tests {
         m.typed("wrong horse".into());
         m.press(Control::Continue);
         m.hear_wifi(wifi::Event::Answer { number: 1, result: Err(wifi::JoinError::Failed) }, t);
+        assert_eq!(heard(&mut m), [Cue::JoinFailed]);
         assert_eq!(m.focus, Some(Control::Field));
         m.back();
         assert_eq!(m.focus, Some(Control::Networks));
@@ -917,11 +1290,20 @@ mod tests {
         wifi_state(&mut m, &[bramble(wifi::Link::Offline)], t);
         m.tick(later(t, 15));
         assert!(m.wifi.no_network() && m.outage().is_none());
+        assert_eq!(heard(&mut m), [Cue::NetworkLost], "and nothing of the server");
         assert_eq!(m.focus, Some(Control::ChooseNetwork));
         m.activate();
         assert_eq!(m.wifi.screen(), Some(&Screen::List));
         m.back();
         assert_eq!((m.wifi.screen(), m.focus), (None, Some(Control::ChooseNetwork)));
+
+        // It is back. Only when the server still doesn't answer is there more to hear.
+        wifi_state(&mut m, &[bramble(wifi::Link::Online)], later(t, 30));
+        assert_eq!(heard(&mut m), [Cue::NetworkThere]);
+        for event in [Event::Heard, Event::Trying, failed()] {
+            m.hear(event, later(t, 31));
+        }
+        assert_eq!(heard(&mut m), [Cue::ServerLost]);
     }
 
     fn home(ids: &[&str]) -> (Model, std::sync::mpsc::Receiver<Command>, std::sync::mpsc::Receiver<sessions::Command>) {
@@ -944,9 +1326,28 @@ mod tests {
     }
 
     #[test]
+    fn a_session_is_heard_to_begin_and_to_break_off() {
+        use crate::session::State;
+        let (mut m, _commands, _sessions) = home(&["studio"]);
+        let mut says = |state| {
+            m.hear_sessions(sessions::Event::Report { slot: 2, report: desk::tests::report("studio", Some(1), state) }, now());
+            heard(&mut m)
+        };
+        assert_eq!(says(State::Connected), [], "it ran before Home was started");
+        assert_eq!(says(State::Reconnecting { since: 5, why: "no answer".into() }), []);
+        assert_eq!(says(State::Connected), []);
+        assert_eq!(says(State::Ended { why: "studio closed it".into() }), [Cue::SessionDropped]);
+        assert_eq!(says(State::Connecting), []);
+        assert_eq!(says(State::Connected), [Cue::SessionConnected]);
+        m.hear_sessions(sessions::Event::Report { slot: 2, report: desk::tests::report("studio", Some(1), State::Finished) }, now());
+        m.hear_sessions(sessions::Event::Gone(2), now());
+        assert_eq!(heard(&mut m), [], "the person ended it");
+    }
+
+    #[test]
     fn asks_for_the_account_once() {
         let (mut m, commands, sessions) = home(&["attic", "studio"]);
-        assert_eq!((m.controls(), m.focus), (vec![Control::Sessions, Control::Machines], Some(Control::Machines)));
+        assert_eq!((m.controls(), m.focus), (vec![Control::Clock, Control::Power, Control::Sessions, Control::Machines], Some(Control::Machines)));
         m.step(Towards::Down);
         m.activate();
         assert_eq!((m.controls(), m.focus), (vec![Control::Choice, Control::Field, Control::Open], Some(Control::Field)));
@@ -1022,7 +1423,7 @@ mod tests {
         m.hear(Event::Machines(["annex", "studio", "attic"].map(desk::tests::machine).into()), now());
         assert_eq!(names(&m), ["attic", "studio", "annex"]);
         m.move_focus(false);
-        assert_eq!((m.focus, names(&m)), (Some(Control::Sessions), vec!["studio", "annex", "attic"]));
+        assert_eq!((m.focus, names(&m)), (Some(Control::Clock), vec!["studio", "annex", "attic"]));
     }
 
     #[test]
@@ -1092,6 +1493,233 @@ mod tests {
 
         // The picker goes with its machine.
         m.hear(Event::Machines(vec![]), now());
-        assert_eq!((m.sheet(), m.controls()), (None, vec![Control::Sessions]));
+        assert_eq!((m.sheet(), m.controls()), (None, vec![Control::Clock, Control::Power, Control::Sessions]));
+    }
+
+    /// Somebody is signed in, and the guard can be told things.
+    fn guarded(ids: &[&str]) -> (Model, std::sync::mpsc::Receiver<Command>, std::sync::mpsc::Receiver<sessions::Command>, std::sync::mpsc::Receiver<Ask>) {
+        let (mut m, commands, sessions) = home(ids);
+        let (handle, asked) = guard::test_handle();
+        m.hear_guard(guard::Event::Here(handle), now());
+        assert_eq!(asked.try_recv(), Ok(Ask::Owned(true)), "a guard that has just started knows nothing");
+        (m, commands, sessions, asked)
+    }
+
+    fn lock(m: &mut Model, commands: &std::sync::mpsc::Receiver<Command>) {
+        said(m, Say::Locked(true));
+        assert!(matches!(commands.try_recv(), Ok(Command::Locked(true))));
+        m.hear(Event::Heard, now());
+        m.hear(Event::Unlocking { email: "sam@example.com".into() }, now());
+        m.hear(Event::Step(Step::InsertKey), now());
+    }
+
+    fn unsaved(m: &mut Model, names: &[&str]) {
+        let unsaved = names.iter().map(|name| (*name).to_owned()).collect();
+        let report = Report { open: Open::Rebase, started: Some(1), state: crate::session::State::Connected, unsaved };
+        m.hear_sessions(sessions::Event::Report { slot: 2, report }, now());
+    }
+
+    #[test]
+    fn nothing_can_be_pressed_before_the_guard_has_spoken() {
+        let (handle, commands) = test_handle();
+        let mut m = Model::new(Zones::default(), Volume::default());
+        m.hear(Event::Ready(handle), now());
+        m.hear(Event::SignedIn, now());
+        m.hear(Event::Machines(vec![desk::tests::machine("studio")]), now());
+        assert_eq!((m.controls(), m.focus), (vec![], None));
+        m.press_in(Press::Row("studio".into()));
+        assert_eq!(m.desk.sheet, None);
+
+        // The worker was there first, so it hears of the lock now.
+        said(&mut m, Say::Locked(true));
+        assert!(matches!(commands.try_recv(), Ok(Command::Locked(true))));
+        assert!(m.locked_screen());
+
+        // And the other way round.
+        let (handle, commands) = test_handle();
+        let mut m = Model::new(Zones::default(), Volume::default());
+        said(&mut m, Say::Locked(true));
+        m.hear(Event::Ready(handle), now());
+        assert!(matches!(commands.try_recv(), Ok(Command::Locked(true))));
+    }
+
+    #[test]
+    fn a_touch_unlocks() {
+        let (mut m, commands, _sessions, asked) = guarded(&["studio"]);
+        m.press_in(Press::Row("studio".into()));
+        assert!(m.sheet().is_some());
+        m.press(Control::Power);
+        assert_eq!(m.lock.menu, None, "the picker comes first");
+        lock(&mut m, &commands);
+        assert_eq!((m.sheet(), &m.lock.menu, m.focus), (None, &None, None), "a key that types presses nothing");
+        assert_eq!(m.controls(), [Control::Power, Control::Anew]);
+        m.press_in(Press::Row("studio".into()));
+        assert_eq!(m.desk.sheet, None);
+
+        m.hear(Event::UnknownKey, now());
+        assert!(m.lock.key.unknown_key);
+        m.hear(Event::Unlocking { email: "sam@example.com".into() }, now());
+        assert!(m.lock.key.unknown_key, "it is the same wait");
+        m.hear(Event::Step(Step::Checking), now());
+        m.hear(Event::Unlocked, now());
+        assert_eq!(asked.try_recv(), Ok(Ask::Unlock));
+        assert!(m.locked_screen(), "the guard decides");
+        said(&mut m, Say::Locked(false));
+        assert!(!m.locked_screen());
+        assert!(matches!(commands.try_recv(), Ok(Command::Locked(false))));
+        assert_eq!(m.focus, Some(Control::Machines));
+    }
+
+    /// The key was right, but nothing unlocked. Another touch has to be able to.
+    #[test]
+    fn a_touch_that_did_nothing_can_be_repeated() {
+        let (mut m, commands, _sessions, _asked) = guarded(&[]);
+        lock(&mut m, &commands);
+        m.hear(Event::Unlocked, now());
+        said(&mut m, Say::Failed { what: "unlock".into(), why: "no".into() });
+        assert!(matches!(commands.try_recv(), Ok(Command::Locked(true))));
+        assert!(matches!(&m.lock.menu, Some(Menu::Choose { problem: Some(_) })));
+
+        m.hear_guard(guard::Event::Gone("it ended".into()), now());
+        said(&mut m, Say::Locked(true));
+        assert!(matches!(commands.try_recv(), Ok(Command::Locked(true))), "the guard was started again");
+    }
+
+    #[test]
+    fn the_guard_hears_when_the_lock_screen_can_be_seen() {
+        let (mut m, commands, _sessions, asked) = guarded(&[]);
+        m.lock.frame();
+        lock(&mut m, &commands);
+        assert!(m.lock.is_uncovered());
+        m.lock.frame();
+        assert!(asked.try_recv().is_err());
+        m.lock.frame();
+        assert_eq!(asked.try_recv(), Ok(Ask::Covered));
+        assert!(!m.lock.is_uncovered());
+        m.lock.frame();
+        assert!(asked.try_recv().is_err());
+    }
+
+    #[test]
+    fn signing_in_unlocks_too_and_there_is_a_way_back() {
+        let (mut m, commands, _sessions, _asked) = guarded(&[]);
+        lock(&mut m, &commands);
+        m.press(Control::Anew);
+        assert!(matches!(commands.try_recv(), Ok(Command::Anew(true))));
+        m.hear(Event::Heard, now());
+        m.hear(signing_in(), now());
+        assert_eq!(m.controls(), [Control::Power, Control::Known, Control::ChangeEmail]);
+        m.press(Control::Known);
+        assert!(matches!(commands.try_recv(), Ok(Command::Anew(false))));
+        assert!(m.locked_screen());
+    }
+
+    /// Somebody else can sign in, but not into what is open.
+    #[test]
+    fn what_is_open_stays_with_its_person() {
+        let (mut m, commands, sessions, _asked) = guarded(&[]);
+        connected(&mut m, 2, "studio");
+        lock(&mut m, &commands);
+        m.press(Control::Anew);
+        m.hear(Event::Heard, now());
+        m.hear(signing_in(), now());
+        assert_eq!(m.controls(), [Control::Power, Control::Known]);
+        m.hear_sessions(sessions::Event::Report { slot: 2, report: desk::tests::report("studio", Some(1), crate::session::State::Finished) }, now());
+        m.hear_sessions(sessions::Event::Gone(2), now());
+        assert!(m.controls().contains(&Control::ChangeEmail));
+        assert!(sessions.try_recv().is_err());
+    }
+
+    #[test]
+    fn the_power_menu_lies_over_everything() {
+        let (mut m, _commands, _sessions, asked) = guarded(&["studio"]);
+        m.press_in(Press::Row("studio".into()));
+        said(&mut m, Say::PowerButton);
+        assert_eq!(m.sheet(), None);
+        assert_eq!((m.controls(), m.focus), (vec![Control::LockNow, Control::Sleep, Control::Restart, Control::PowerOff], Some(Control::LockNow)));
+        m.step(Towards::Down);
+        assert_eq!(m.focus, Some(Control::Sleep));
+        m.step(Towards::Last);
+        m.step(Towards::Down);
+        assert_eq!(m.focus, Some(Control::LockNow));
+        m.back();
+        assert_eq!((&m.lock.menu, m.focus), (&None, Some(Control::Machines)));
+
+        for (control, ask) in [(Control::LockNow, Ask::Lock), (Control::Sleep, Ask::Sleep), (Control::Restart, Ask::Restart), (Control::PowerOff, Ask::PowerOff)] {
+            said(&mut m, Say::PowerButton);
+            m.press(control);
+            assert_eq!((&m.lock.menu, asked.try_recv()), (&None, Ok(ask)));
+        }
+        said(&mut m, Say::PowerButton);
+        said(&mut m, Say::PowerButton);
+        assert_eq!(m.lock.menu, None, "the second press puts it away");
+    }
+
+    #[test]
+    fn with_nobody_signed_in_there_is_nothing_to_lock() {
+        let (mut m, _commands) = model();
+        m.hear(Event::AskEmail { current: String::new(), problem: None }, now());
+        m.press(Control::Power);
+        assert_eq!(m.controls(), [Control::Sleep, Control::Restart, Control::PowerOff]);
+        m.back();
+        assert_eq!(m.focus, Some(Control::Field));
+    }
+
+    #[test]
+    fn asks_before_what_is_not_saved_is_lost() {
+        let (mut m, commands, sessions, asked) = guarded(&[]);
+        unsaved(&mut m, &["a.txt"]);
+        m.press(Control::Power);
+        m.press(Control::PowerOff);
+        assert!(asked.try_recv().is_err());
+        assert_eq!((m.controls(), m.focus), (vec![Control::Cancel, Control::Anyway, Control::ShowSession], Some(Control::Cancel)));
+        m.press(Control::ShowSession);
+        assert!(matches!(sessions.try_recv(), Ok(sessions::Command::Show(2))));
+        assert_eq!(m.lock.menu, None);
+
+        m.press(Control::Power);
+        m.press(Control::Restart);
+        m.press(Control::Anyway);
+        assert_eq!(asked.try_recv(), Ok(Ask::Restart));
+
+        // Locked, it can't be shown.
+        lock(&mut m, &commands);
+        m.press(Control::Power);
+        m.press(Control::PowerOff);
+        assert_eq!(m.controls(), [Control::Cancel, Control::Anyway]);
+    }
+
+    #[test]
+    fn says_why_the_guard_cannot() {
+        let (mut m, _commands, _sessions, asked) = guarded(&[]);
+        said(&mut m, Say::Failed { what: "go to sleep".into(), why: "it is busy".into() });
+        assert_eq!(m.lock.menu, Some(Menu::Choose { problem: Some("Sunday can't go to sleep: it is busy.".into()) }));
+        m.hear_guard(guard::Event::Gone("it ended".into()), now());
+        m.press(Control::Sleep);
+        assert!(matches!(&m.lock.menu, Some(Menu::Choose { problem: Some(why) }) if why.contains("it ended")));
+        assert!(asked.try_recv().is_err());
+    }
+
+    #[test]
+    fn the_clock_asks_for_the_time_zone() {
+        let (mut m, _commands, _sessions) = home(&["studio"]);
+        m.zones = Zones::new(vec![crate::zones::Zone { name: "Asia/Tokyo".into(), place: "Tokyo".into(), about: "Japan".into() }]);
+        m.press(Control::Clock);
+        assert_eq!((m.field(), m.focus), (Some("time-zone"), Some(Control::Field)));
+        assert_eq!(m.controls(), [Control::Power, Control::Close, Control::Field]);
+        m.typed("japan".into());
+        m.step(Towards::Down);
+        assert_eq!(m.zones.selected().as_deref(), Some("Asia/Tokyo"));
+        m.back();
+        assert_eq!((&m.zones.ask, m.focus), (&None, Some(Control::Machines)));
+
+        // It goes away when the device locks, and can't be opened there.
+        m.press(Control::Clock);
+        said(&mut m, Say::PowerButton);
+        m.back();
+        assert_eq!(m.focus, Some(Control::Field));
+        said(&mut m, Say::Locked(true));
+        assert_eq!(m.zones.ask, None);
+        assert!(!m.controls().contains(&Control::Clock));
     }
 }

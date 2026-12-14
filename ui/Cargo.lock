@@ -83,6 +83,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "alsa"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a9ac1191fb06551d826553d32e4eed845bf1a1f94868925580256217364ce001"
+dependencies = [
+ "alsa-sys",
+ "bitflags 2.13.2",
+ "cfg-if",
+ "libc",
+]
+
+[[package]]
+name = "alsa-sys"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0320138053ef93099f168102c37b46ac0b9c53affc56ef7696633ad5477e2be"
+dependencies = [
+ "cc",
+ "libc",
+ "pkg-config",
+]
+
+[[package]]
 name = "android-activity"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3960,6 +3983,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
+name = "sunday-guard"
+version = "0.1.0"
+dependencies = [
+ "async-io",
+ "env_logger",
+ "futures-lite",
+ "log",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "zbus",
+]
+
+[[package]]
 name = "sunday-kit"
 version = "0.1.0"
 dependencies = [
@@ -3973,6 +4010,7 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "sunday-guard",
  "ttf-parser",
  "tungstenite",
  "ureq",
@@ -3984,18 +4022,22 @@ dependencies = [
 name = "sunday-ui"
 version = "0.1.0"
 dependencies = [
+ "alsa",
  "async-io",
  "authenticator",
  "base64 0.22.1",
+ "ecdsa",
  "env_logger",
  "iced",
  "jiff",
  "log",
+ "p256",
  "percent-encoding",
  "rustix 1.1.6",
  "serde",
  "serde_json",
  "sha2",
+ "sunday-guard",
  "sunday-kit",
  "tungstenite",
  "ureq",

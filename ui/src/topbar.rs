@@ -7,10 +7,11 @@ use iced::widget::{button, container, row, space};
 use iced::{Alignment, Border, Element, Length};
 
 use crate::Message;
-use crate::battery::{Charge, Reading};
-use crate::icons::{Icon, icon};
+use crate::battery::{Charge, News, Notice, Reading};
+use crate::icons::{Icon, drawn, icon};
 use crate::join::Wifi;
 use crate::model::{Control, Model};
+use crate::power;
 use crate::style::tokens::{radius, size, space as sp, text_style as ts};
 use crate::style::{PALETTE, styled, styled_weight};
 use crate::widgets::focus_ring;
@@ -20,19 +21,22 @@ const ITEM_HEIGHT: f32 = 28.0;
 const ITEM_GAP: f32 = 6.0;
 pub const ICON: f32 = 18.0;
 
-/// The bar: what is showing on the left; the network, the battery and the clock on the
-/// right.
-pub fn view<'a>(here: Element<'a, Message>, clock: &'a str, battery: Option<Reading>, model: &'a Model) -> Element<'a, Message> {
+/// The bar: what is showing on the left; the network, the battery, the clock and the power
+/// menu on the right.
+pub fn view<'a>(here: Element<'a, Message>, clock: &'a str, battery: News, model: &'a Model) -> Element<'a, Message> {
     let mut bar = row![here, space().width(Length::Fill)]
         .spacing(sp::S4)
         .align_y(Alignment::Center);
-    if model.wifi.known() {
+    if model.wifi.known() && model.lock.is_known() {
         bar = bar.push(network_item(model));
     }
-    if let Some(reading) = battery {
-        bar = bar.push(battery_item(reading));
+    if let Some(reading) = battery.reading {
+        bar = bar.push(battery_item(reading, matches!(battery.notice, Some(Notice::Ending(..)))));
     }
-    bar = bar.push(item(None, styled_weight(clock, ts::CAPTION, Weight::Semibold)));
+    bar = bar.push(pressed(styled_weight(clock, ts::CAPTION, Weight::Semibold), model.zones.ask.is_some(), model, Control::Clock));
+    if model.lock.is_known() {
+        bar = bar.push(power_item(model));
+    }
     container(bar)
         .height(size::TOPBAR_HEIGHT)
         .padding([0.0, sp::S4])
@@ -83,7 +87,19 @@ fn network_state(wifi: &Wifi) -> (Option<Icon>, &str) {
 fn network_item(model: &Model) -> Element<'_, Message> {
     let (glyph, label) = network_state(&model.wifi);
     let here = model.wifi.screen().is_some();
-    let control = button(container(inside(glyph.map(|g| icon(g, ICON, PALETTE.ink)), styled(label, ts::CAPTION))).center_y(Length::Fill))
+    pressed(inside(glyph.map(|g| icon(g, ICON, PALETTE.ink)), styled(label, ts::CAPTION)), here, model, Control::Network)
+}
+
+/// Opens the power menu.
+fn power_item(model: &Model) -> Element<'_, Message> {
+    pressed(drawn(power::POWER, ICON, PALETTE.ink), model.lock.menu.is_some(), model, Control::Power)
+}
+
+/// An item that opens something, and has a fill while that is `here`. Where it can't, it only
+/// shows what it shows.
+fn pressed<'a>(inside: impl Into<Element<'a, Message>>, here: bool, model: &Model, opens: Control) -> Element<'a, Message> {
+    let can = !here && model.controls().contains(&opens);
+    let control = button(container(inside).center_y(Length::Fill))
         .height(ITEM_HEIGHT)
         .padding([0.0, sp::S2])
         .style(move |_, status| {
@@ -99,8 +115,8 @@ fn network_item(model: &Model) -> Element<'_, Message> {
                 ..button::Style::default()
             }
         })
-        .on_press_maybe((!here).then_some(Message::Press(Control::Network)));
-    focus_ring(control, radius::MD, model.focus == Some(Control::Network))
+        .on_press_maybe(can.then_some(Message::Press(opens)));
+    focus_ring(control, radius::MD, model.focus == Some(opens))
 }
 
 /// Icon for a level, from the TopBar steps.
@@ -115,17 +131,19 @@ fn level_icon(percent: u8) -> Icon {
     }
 }
 
-/// The battery item's icon, label and whether it takes the critical style.
-fn battery_state(r: Reading) -> (Icon, String, bool) {
+/// The battery item's icon, label and whether it takes the critical style. At the end, the
+/// device is about to switch off.
+fn battery_state(r: Reading, ending: bool) -> (Icon, String, bool) {
     let p = r.percent;
     // `critical` is the TopBar's low style: status-error colour at weight 600.
-    // At 3% and below the design shows "Shutting down" with a countdown; nothing
-    // shuts the device down yet, so that state is not shown.
+    if ending {
+        return (Icon::BatteryEmpty, format!("{p}% · Shutting down"), true);
+    }
     match r.charge {
         Charge::Charging => (Icon::BatteryCharging, format!("{p}% · Charging"), false),
         Charge::Full => (Icon::BatteryCharging, format!("{p}% · Charged"), false),
         // The TopBar preview's "Battery 82%, not charging" shows the level alone.
-        Charge::NotCharging => (level_icon(p), format!("{p}%"), false),
+        Charge::NotCharging | Charge::Unknown => (level_icon(p), format!("{p}%"), false),
         Charge::Discharging => match p {
             0..=10 => (Icon::BatteryEmpty, format!("{p}% · Almost empty, plug in now"), true),
             11..=20 => (Icon::BatteryLow, format!("{p}% · Low"), false),
@@ -134,8 +152,8 @@ fn battery_state(r: Reading) -> (Icon, String, bool) {
     }
 }
 
-fn battery_item<'a>(r: Reading) -> Element<'a, Message> {
-    let (glyph, label, critical) = battery_state(r);
+fn battery_item<'a>(r: Reading, ending: bool) -> Element<'a, Message> {
+    let (glyph, label, critical) = battery_state(r, ending);
     let color = if critical { PALETTE.status_error } else { PALETTE.ink };
     let weight = if critical { Weight::Semibold } else { ts::CAPTION.weight };
     item(
@@ -149,7 +167,7 @@ mod tests {
     use super::*;
 
     fn state(percent: u8, charge: Charge) -> (Icon, String, bool) {
-        battery_state(Reading { percent, charge })
+        battery_state(Reading { percent, charge }, false)
     }
 
     /// The TopBar component's level steps and labels, on battery.
@@ -176,6 +194,8 @@ mod tests {
         ] {
             assert_eq!(state(p, Charge::Discharging), (icon, label.to_owned(), critical), "{p}%");
         }
+        let empty = Reading { percent: 3, charge: Charge::Discharging };
+        assert_eq!(battery_state(empty, true), (BatteryEmpty, "3% · Shutting down".to_owned(), true));
     }
 
     #[test]

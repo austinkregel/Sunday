@@ -1,0 +1,19 @@
+[package]
+name = "sunday-guard"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "The part of Sunday that runs as root: the lock, sleep and power, and the keys for both"
+
+[dependencies]
+async-io.workspace = true
+env_logger = "0.11"
+futures-lite = "2.6"
+log.workspace = true
+rustix.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# logind, which puts the device to sleep and switches it off
+zbus = { workspace = true, features = ["proxy"] }

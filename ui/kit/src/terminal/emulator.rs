@@ -114,19 +114,25 @@ pub struct Scrolled {
 pub struct Shared {
     emulator: Arc<Mutex<Emulator>>,
     happenings: UnboundedSender<Happening>,
-    look: Arc<Look>,
+    look: Arc<Mutex<Arc<Look>>>,
     /// A `Changed` is on its way, so another would be no use.
     told: Arc<AtomicBool>,
 }
 
 impl Shared {
     pub fn new(happenings: UnboundedSender<Happening>, look: Look) -> Shared {
-        Shared { emulator: Arc::new(Mutex::new(Emulator::new(FIRST_SIZE))), happenings, look: Arc::new(look), told: Arc::default() }
+        Shared { emulator: Arc::new(Mutex::new(Emulator::new(FIRST_SIZE))), happenings, look: Arc::new(Mutex::new(Arc::new(look))), told: Arc::default() }
     }
 
     /// How it looks, which is also how it answers a program that asks for its colours.
-    pub fn look(&self) -> &Look {
-        &self.look
+    pub fn look(&self) -> Arc<Look> {
+        self.look.lock().expect("no thread panics with it").clone()
+    }
+
+    /// Gives it another look from now on. The screen finds out with its next frame how many
+    /// lines and columns that leaves room for.
+    pub fn set_look(&self, look: Look) {
+        *self.look.lock().expect("no thread panics with it") = Arc::new(look);
     }
 
     pub fn lock(&self) -> MutexGuard<'_, Emulator> {
@@ -220,14 +226,14 @@ impl Shared {
             match want {
                 Event::PtyWrite(answer) => answers.push(answer),
                 Event::ColorRequest(index, format) => {
-                    let [r, g, b, _] = self.look.color_number(index, emulator.term.colors()).into_rgba8();
+                    let [r, g, b, _] = self.look().color_number(index, emulator.term.colors()).into_rgba8();
                     answers.push(format(Rgb { r, g, b }));
                 }
                 Event::TextAreaSizeRequest(format) => answers.push(format(WindowSize {
                     num_lines: emulator.size.rows,
                     num_cols: emulator.size.cols,
-                    cell_width: self.look.cell_width().round() as u16,
-                    cell_height: self.look.line_height as u16,
+                    cell_width: self.look().cell_width().round() as u16,
+                    cell_height: self.look().line_height as u16,
                 })),
                 Event::ClipboardStore(which, text) => self.tell(Happening::Copied(kind(which), text)),
                 Event::Bell => self.tell(Happening::Bell),
@@ -330,6 +336,10 @@ mod tests {
         assert_eq!(answers(&first), expected(&sunday));
         assert_eq!(answers(&second), expected(&other));
         assert_ne!(expected(&sunday), expected(&other));
+        // Another one later is everybody's who has the terminal.
+        let same = first.clone();
+        first.set_look(other.clone());
+        assert_eq!(answers(&same), expected(&other));
     }
 
     #[test]

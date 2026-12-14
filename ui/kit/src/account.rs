@@ -117,6 +117,12 @@ impl Access {
         let account = Account::load(&self.state_directory, &self.server.origin());
         account.unwrap_or_else(|e| panic!("{e}")).session().map(str::to_owned)
     }
+
+    /// The account that Home used last on a machine.
+    pub fn login(&self, machine: &str) -> Option<String> {
+        let account = Account::load(&self.state_directory, &self.server.origin());
+        account.unwrap_or_else(|e| panic!("{e}")).logins().get(machine).cloned()
+    }
 }
 
 #[cfg(test)]
@@ -143,6 +149,8 @@ mod tests {
         again.set_login("a1".into(), "ada".into());
         assert_eq!(Account::load(&dir, "https://a.example").unwrap().logins()["a1"], "ada");
         assert_eq!(Account::load(&dir, "https://a.example").unwrap().session(), None);
+        let access = Access { server: Server::parse("https://a.example").unwrap(), state_directory: dir };
+        assert_eq!((access.login("a1").as_deref(), access.login("b2")), (Some("ada"), None));
     }
 
     /// Before there were terminals.

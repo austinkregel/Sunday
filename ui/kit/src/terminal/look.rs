@@ -54,6 +54,9 @@ pub struct Look {
     pub background: Color,
     pub cursor: Color,
     pub selection: Color,
+    /// What was found, and the one of them that is being looked at.
+    pub found: Color,
+    pub found_here: Color,
     /// The colours of the numbers 0 to 15.
     pub ansi: [Color; 16],
 }
@@ -74,6 +77,9 @@ impl Look {
             background: p.term_bg,
             cursor: p.term_cursor,
             selection: p.term_selection,
+            // Nothing is looked for in Sunday's own terminals yet.
+            found: p.term_selection,
+            found_here: p.term_selection,
             ansi: [
                 p.term_ansi_0, p.term_ansi_1, p.term_ansi_2, p.term_ansi_3, p.term_ansi_4, p.term_ansi_5, p.term_ansi_6, p.term_ansi_7,
                 p.term_ansi_8, p.term_ansi_9, p.term_ansi_10, p.term_ansi_11, p.term_ansi_12, p.term_ansi_13, p.term_ansi_14, p.term_ansi_15,

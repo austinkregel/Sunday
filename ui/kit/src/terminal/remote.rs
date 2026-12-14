@@ -201,6 +201,8 @@ pub struct Follower<'a, S> {
     attached: bool,
     /// The machine was asked for it, and hasn't answered.
     asked: bool,
+    /// It is to be ended as soon as the machine answers.
+    ending: bool,
     /// Something was typed, so there has been a person.
     used: bool,
 }
@@ -219,7 +221,7 @@ impl<'a, S: Screen> Follower<'a, S> {
     pub fn new(access: &'a Access, reports: &'a dyn Reports, wishes: &'a Mailbox<Wish>, screen: S, place: &Place, session: String) -> Self {
         let (machine, name) = (place.machine.clone(), place.name.clone());
         let state = State::Connecting;
-        Follower { access, reports, wishes, screen, machine, name, session, state, size: None, offset: 0, old: 0, attached: false, asked: false, used: false }
+        Follower { access, reports, wishes, screen, machine, name, session, state, size: None, offset: 0, old: 0, attached: false, asked: false, ending: false, used: false }
     }
 
     /// Reports each state, the last one too, and returns it.
@@ -251,6 +253,8 @@ impl<'a, S: Screen> Follower<'a, S> {
             self.asked = false;
             let done = match over {
                 Over::Done(state) => return state,
+                // Nobody is there to see it come back.
+                _ if self.ending => return State::Finished,
                 Over::Lost(why) => {
                     self.lost(why);
                     self.wait(Instant::now() + backoff.wait())
@@ -306,6 +310,9 @@ impl<'a, S: Screen> Follower<'a, S> {
             match link.next(self.wishes, until)? {
                 Next::Time => {
                     if ask_again.is_some_and(|at| at <= Instant::now()) {
+                        if self.ending {
+                            return Ok(Over::Done(State::Finished));
+                        }
                         self.lost("it doesn't answer".to_owned());
                         self.attach(link, &mut ask_again)?;
                     }
@@ -323,6 +330,10 @@ impl<'a, S: Screen> Follower<'a, S> {
                         ask_again = None;
                         self.asked = false;
                         self.attached = true;
+                        if self.ending {
+                            self.end(link)?;
+                            continue;
+                        }
                         self.old = end;
                         let gap = offset != self.offset;
                         if gap {
@@ -350,6 +361,7 @@ impl<'a, S: Screen> Follower<'a, S> {
                         self.lost("the connection to it was lost".to_owned());
                         ask_again = Some(Instant::now() + ANSWER_WITHIN);
                     }
+                    About::Refused { session: Some(session), .. } if session == self.session && self.ending => return Ok(Over::Done(State::Finished)),
                     About::Refused { session: Some(session), message } if session == self.session => {
                         self.attached = false;
                         self.asked = false;
@@ -424,11 +436,8 @@ impl<'a, S: Screen> Follower<'a, S> {
                     self.resize(link, false)?;
                 }
             }
-            Wish::End if self.attached => {
-                // The answer is shell_closed.
-                link.send("shell_close", json!({ "session": self.session }))?;
-                self.used = true;
-            }
+            Wish::End if self.attached => self.end(link)?,
+            Wish::End if self.asked && !self.ending => self.ending = true,
             Wish::End | Wish::LetGo => {
                 // Lets go of it at once, instead of when the server notices.
                 link.send("shell_detach", json!({ "session": self.session }))?;
@@ -436,6 +445,12 @@ impl<'a, S: Screen> Follower<'a, S> {
             }
         }
         Ok(None)
+    }
+
+    /// The answer is shell_closed.
+    fn end(&mut self, link: &mut Link) -> Result<(), String> {
+        self.used = true;
+        link.send("shell_close", json!({ "session": self.session }))
     }
 
     /// The end of the terminal. After a person ended it there is nothing to say; an end that

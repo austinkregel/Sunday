@@ -118,6 +118,8 @@ fn update(session: &mut Session, message: Message) -> Task<Message> {
         Message::Happened(Happening::Copied(Kind::Standard, text)) => return clipboard::write(text),
         Message::Happened(Happening::Copied(Kind::Primary, text)) => return clipboard::write_primary(text),
         Message::Happened(Happening::State(state)) => session.state = state.into(),
+        // It was opened before this, and Home is told by the session's own thread.
+        Message::Happened(Happening::Opened(_) | Happening::Gone) => {}
         Message::Happened(Happening::Over) => return iced::exit(),
         Message::FlashOver => session.flash = false,
         // The terminal is over, and the notice says what Enter does.
@@ -140,6 +142,8 @@ fn view(session: &Session) -> Element<'_, Message> {
         focused: true,
         on_focus: None,
         reserved: None,
+        on_scroll: None,
+        on_menu: None,
         on_type: Message::Type,
         on_size: Message::Size,
     };

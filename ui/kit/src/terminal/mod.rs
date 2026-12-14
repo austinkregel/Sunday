@@ -4,11 +4,14 @@
 //! What the machine prints goes into an emulator (`Shared`), which the `Screen` widget draws
 //! in the program's `Look`, and takes the keys and the mouse for. `connect` opens a terminal,
 //! and a `Follower` keeps to it from then on, coming back to it after every interruption.
-//! `start` does both on a thread of its own, for a program with several terminals.
+//! `start` does both on a thread of its own, for a program with several terminals. Such a
+//! program also `keep`s those it will go back to, so that no other takes them.
 
 mod boxes;
 mod emulator;
+mod find;
 mod glyphs;
+mod kept;
 mod keys;
 mod look;
 mod open;
@@ -21,7 +24,9 @@ use std::thread;
 
 use iced::futures::channel::mpsc::{UnboundedReceiver, unbounded};
 
-pub use emulator::{Happening, Shared, Size};
+pub use emulator::{Happening, Scrolled, Shared, Size};
+pub use find::Found;
+pub use kept::{keep, kept};
 pub use look::{Look, Typeface};
 pub use open::{Opened, Which, connect};
 pub use remote::{Reports, State, Wish};
@@ -51,13 +56,14 @@ pub struct Terminal {
     pub wishes: Sender<Wish>,
 }
 
-/// Opens a terminal, and follows it on a thread of its own. What happens is on the channel,
-/// which ends after `Happening::Over`. A terminal that can't be opened ends with
-/// `State::Ended`.
+/// Opens a new terminal, or goes back to the one with this session id, and follows it on a
+/// thread of its own. What happens is on the channel, which ends after `Happening::Over`. A
+/// terminal that can't be opened ends with `State::Ended`.
 ///
-/// It attaches to the terminal, lets go of it and attaches again, as `connect` and `Follower`
-/// do between two programs: a terminal is looked at before anyone is shown it.
-pub fn start(access: Access, place: Place, which: Which, look: Look, reports: impl Reports + Send + 'static) -> (Terminal, UnboundedReceiver<Happening>) {
+/// It attaches to a new one, lets go of it and attaches again, as `connect` and `Follower` do
+/// between two programs: a terminal is looked at before anyone is shown it. One that is gone
+/// back to was looked at then, and is waited for if its machine is away.
+pub fn start(access: Access, place: Place, session: Option<String>, look: Look) -> (Terminal, UnboundedReceiver<Happening>) {
     let (happenings, happened) = unbounded();
     let screen = Shared::new(happenings, look);
     let (wishes, mailbox) = mailbox();
@@ -66,17 +72,24 @@ pub fn start(access: Access, place: Place, which: Which, look: Look, reports: im
         .name("terminal".into())
         .spawn(move || {
             let _guard = AbortOnPanic;
-            let told = Told { screen: &screen, reports: &reports };
-            match connect(&access, &place, &which, &mailbox) {
-                Ok(Some(Opened { terminal, size })) => {
-                    // What was wished of its size while it opened is for its follower.
-                    if let Some((cols, rows)) = size {
-                        wishes.send(Wish::Size { cols, rows });
+            let session = match session {
+                Some(session) => Ok(session),
+                None => match connect(&access, &place, &Which::New, &mailbox) {
+                    Ok(Some(Opened { terminal, size })) => {
+                        // What was wished of its size while it opened is for its follower.
+                        if let Some((cols, rows)) = size {
+                            wishes.send(Wish::Size { cols, rows });
+                        }
+                        screen.tell(Happening::Opened(terminal.session.clone()));
+                        Ok(terminal.session)
                     }
-                    follow(&access, &place, terminal.session, &mailbox, &screen, &reports);
-                }
-                Ok(None) => told.state(&State::Finished),
-                Err(why) => told.state(&State::Ended { why }),
+                    Ok(None) => Err(State::Finished),
+                    Err(why) => Err(State::Ended { why }),
+                },
+            };
+            match session {
+                Ok(session) => drop(Follower::new(&access, &screen, &mailbox, screen.clone(), &place, session).run()),
+                Err(state) => screen.state(&state),
             }
             screen.tell(Happening::Over);
         })
@@ -90,6 +103,16 @@ pub fn follow(access: &Access, place: &Place, session: String, wishes: &Mailbox<
     Follower::new(access, &Told { screen, reports }, wishes, screen.clone(), place, session).run()
 }
 
+impl Reports for Shared {
+    fn state(&self, state: &State) {
+        self.tell(Happening::State(state.clone()));
+    }
+
+    fn gone(&self) {
+        self.tell(Happening::Gone);
+    }
+}
+
 /// Passes what a follower reports on to the screen's own thread, too.
 struct Told<'a> {
     screen: &'a Shared,
@@ -98,11 +121,12 @@ struct Told<'a> {
 
 impl Reports for Told<'_> {
     fn state(&self, state: &State) {
-        self.screen.tell(Happening::State(state.clone()));
+        self.screen.state(state);
         self.reports.state(state);
     }
 
     fn gone(&self) {
+        self.screen.gone();
         self.reports.gone();
     }
 }

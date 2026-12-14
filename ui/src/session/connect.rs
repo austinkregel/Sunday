@@ -44,7 +44,9 @@ pub fn run(slot: &str, access: impl FnOnce() -> Access) {
     let report = Report { open: Open::Terminal(login.clone()), started: None, state: State::Connecting, unsaved: Vec::new() };
     let control = Control::start(listener, Some(home), report, move |order| orders.send(Wish::from(order)));
     // The one asked for, if it is there, else the last one left open, else a new one.
-    let opened = match terminal::connect(&access, &login.place(), &Which::Asked(login.resume.clone()), &mailbox) {
+    // Those in Rebase's tabs are Rebase's.
+    let which = terminal::kept(&access.state_directory).map(|kept| Which::LeftOpen { asked: login.resume.clone(), kept });
+    let opened = match which.and_then(|which| terminal::connect(&access, &login.place(), &which, &mailbox)) {
         Ok(Some(opened)) => opened.terminal,
         Ok(None) => return control.state(State::Finished),
         Err(why) => return control.state(State::Failed { why }),

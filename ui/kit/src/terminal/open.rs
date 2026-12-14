@@ -2,6 +2,7 @@
 //! to, to see that it is alive and whose it is, and let go of again, so that whatever follows
 //! it (`Follower`) can attach to it.
 
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
@@ -25,11 +26,9 @@ const PRINTED_MAX: usize = 2000;
 pub enum Which {
     /// A new one.
     New,
-    /// This one, by its session id. That it is gone is an error.
-    This(String),
-    /// The one asked for, if it is there; else the last one left open by the same account;
-    /// else a new one.
-    Asked(Option<String>),
+    /// The one asked for, by its session id, if it is there; else the last one left open by the
+    /// same account that isn't another program's to go back to (`kept`); else a new one.
+    LeftOpen { asked: Option<String>, kept: BTreeSet<String> },
 }
 
 /// A terminal that is open, and left alone.
@@ -99,7 +98,7 @@ impl Opening<'_> {
         match self.which {
             // There is nothing to look for among the others.
             Which::New => self.take_one()?,
-            Which::This(_) | Which::Asked(_) => self.link.send("shell_list", json!({ "clientId": place.machine, "requestId": LIST }))?,
+            Which::LeftOpen { .. } => self.link.send("shell_list", json!({ "clientId": place.machine, "requestId": LIST }))?,
         }
         loop {
             let said = match self.link.next(wishes, Some(until))? {
@@ -219,7 +218,6 @@ impl Opening<'_> {
                 self.held = Some(Held { listed, ours: false });
                 Ok(())
             }
-            None if matches!(which, Which::This(_)) => Err(format!("the terminal on {} is gone", place.name)),
             None => self.link.send("shell_start", json!({ "clientId": place.machine, "user": place.user })),
         }
     }
@@ -231,15 +229,17 @@ fn last_line(printed: &str) -> Option<String> {
     printed.lines().rev().map(words).find(|line| !line.is_empty())
 }
 
-/// The terminal that is wanted among those left open, taken out. For `Asked`, that is the one
-/// asked for or else the last one the account opened.
+/// The terminal that is wanted among those left open, taken out: the one asked for, or else the
+/// last one the account opened.
 fn left_open(terminals: &mut Vec<Listed>, user: &str, which: &Which) -> Option<Listed> {
     let named = |session: &str| terminals.iter().position(|t| t.session == session);
-    let last = || (0..terminals.len()).filter(|at| terminals[*at].user == user).max_by_key(|at| terminals[*at].started);
     let found = match which {
         Which::New => None,
-        Which::This(session) => named(session),
-        Which::Asked(asked) => asked.as_deref().and_then(named).or_else(last),
+        Which::LeftOpen { asked, kept } => {
+            let is_free = |it: &Listed| it.user == user && !kept.contains(&it.session);
+            let last = || (0..terminals.len()).filter(|at| is_free(&terminals[*at])).max_by_key(|at| terminals[*at].started);
+            asked.as_deref().and_then(named).or_else(last)
+        }
     };
     found.map(|at| terminals.swap_remove(at))
 }
@@ -256,24 +256,27 @@ mod tests {
     fn finds_the_one_left_open() {
         let listed = |session: &str, user: &str, started| Listed { session: session.into(), user: user.into(), started };
         let there = || vec![listed("a", "ada", 1), listed("b", "ada", 2), listed("c", "root", 3)];
-        let asked = |asked: Option<&str>| Which::Asked(asked.map(str::to_owned));
+        let asked = |asked: Option<&str>| Which::LeftOpen { asked: asked.map(str::to_owned), kept: BTreeSet::new() };
         let found = |user: &str, which| left_open(&mut there(), user, &which).map(|t| t.session);
         assert_eq!(found("ada", asked(None)).as_deref(), Some("b"));
         assert_eq!(found("ada", asked(Some("a"))).as_deref(), Some("a"));
         assert_eq!(found("ada", asked(Some("gone"))).as_deref(), Some("b"));
         assert_eq!(found("sam", asked(None)), None);
+        // A new one is wanted, whatever is there.
+        assert_eq!(found("ada", Which::New), None);
     }
 
     #[test]
-    fn finds_what_was_named_or_nothing() {
-        let listed = |session: &str, user: &str, started| Listed { session: session.into(), user: user.into(), started };
-        let there = || vec![listed("a", "ada", 1), listed("c", "root", 3)];
-        let found = |which| left_open(&mut there(), "ada", &which).map(|t| t.session);
-        // Another account's terminal is the one that was named.
-        assert_eq!(found(Which::This("c".into())).as_deref(), Some("c"));
-        assert_eq!(found(Which::This("gone".into())), None);
-        // A new one is wanted, whatever is there.
-        assert_eq!(found(Which::New), None);
+    fn leaves_alone_what_another_program_goes_back_to() {
+        let listed = |session: &str, started| Listed { session: session.into(), user: "ada".into(), started };
+        let found = |asked: Option<&str>, kept: &[&str]| {
+            let which = Which::LeftOpen { asked: asked.map(str::to_owned), kept: kept.iter().map(|it| (*it).to_owned()).collect() };
+            left_open(&mut vec![listed("a", 1), listed("b", 2)], "ada", &which).map(|t| t.session)
+        };
+        assert_eq!(found(None, &["b"]).as_deref(), Some("a"));
+        assert_eq!(found(None, &["a", "b"]), None);
+        // Whoever names one knows it.
+        assert_eq!(found(Some("b"), &["b"]).as_deref(), Some("b"));
     }
 
     #[test]

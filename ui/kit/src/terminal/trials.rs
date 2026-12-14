@@ -1,6 +1,7 @@
 //! `Follower`, `connect` and `start`, against a server that is a script. Each test says what the
 //! server does and what it expects to be sent, one message at a time.
 
+use std::collections::BTreeSet;
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -545,6 +546,26 @@ fn asks_the_machine_to_end_it() {
 }
 
 #[test]
+fn ends_it_as_soon_as_the_machine_answers() {
+    for refused in [false, true] {
+        let rig = Rig::start(if refused { "ending_refused" } else { "ending_early" }, None);
+        rig.wishes.send(Wish::End);
+        let mut peer = rig.fake.accept();
+        peer.expect_attach(0);
+        peer.expect_quiet();
+        if refused {
+            // Nobody waits for the machine to come back.
+            peer.say("shell_error", json!({ "message": "Client offline", "clientId": MACHINE, "session": SESSION }));
+        } else {
+            peer.attached(0, 5);
+            assert_eq!(peer.expect("shell_close"), json!({ "session": SESSION }));
+            peer.closed("operator closed");
+        }
+        assert_eq!(rig.done.recv_timeout(PATIENCE), Ok(State::Finished));
+    }
+}
+
+#[test]
 fn lets_go_of_it_when_closed() {
     let rig = Rig::start("letting_go", None);
     let mut peer = rig.attach();
@@ -594,7 +615,7 @@ impl Connecting {
 
     /// The terminal that was asked for, else the last one left open, else a new one.
     fn start(name: &str) -> (Connecting, Peer) {
-        let (connecting, mut peer) = Connecting::begin(name, Which::Asked(None));
+        let (connecting, mut peer) = Connecting::begin(name, Which::LeftOpen { asked: None, kept: BTreeSet::from(["kept".to_owned()]) });
         assert_eq!(peer.expect("shell_list"), json!({ "clientId": MACHINE, "requestId": "open terminals" }));
         (connecting, peer)
     }
@@ -734,40 +755,6 @@ fn opens_a_new_terminal_without_looking_at_the_others() {
 }
 
 #[test]
-fn goes_back_to_the_terminal_it_is_told_to() {
-    let (connecting, mut peer) = Connecting::begin("told_to", Which::This("old".into()));
-    assert_eq!(peer.expect("shell_list"), json!({ "clientId": MACHINE, "requestId": "open terminals" }));
-    // The one it is told to is not the last one.
-    peer.say("shell_list_result", listing(json!([
-        { "session": "old", "user": "ada", "started": 5 },
-        { "session": "newer", "user": "ada", "started": 8 },
-    ])));
-    assert_eq!(peer.expect("shell_attach"), json!({ "clientId": MACHINE, "session": "old", "offset": 0 }));
-    peer.say("shell_attached", json!({ "session": "old", "user": "ada", "offset": 0, "end": 0 }));
-    assert_eq!(peer.expect("shell_detach"), json!({ "session": "old" }));
-    peer.say("shell_detached", json!({ "session": "old", "reason": "detached" }));
-    assert_eq!(connecting.result().unwrap().expect("a terminal").terminal.session, "old");
-}
-
-#[test]
-fn says_that_the_terminal_it_is_told_to_open_is_gone() {
-    let (connecting, mut peer) = Connecting::begin("told_to_gone", Which::This("old".into()));
-    peer.expect("shell_list");
-    // It starts no other in its place: that would be waited for, and not come.
-    peer.say("shell_list_result", listing(json!([{ "session": "newer", "user": "ada", "started": 8 }])));
-    assert_eq!(connecting.result().unwrap_err(), "the terminal on studio is gone");
-}
-
-#[test]
-fn says_that_the_terminal_it_is_told_to_open_has_ended() {
-    let (connecting, mut peer) = Connecting::begin("told_to_ended", Which::This("old".into()));
-    peer.expect("shell_list");
-    peer.say("shell_list_result", listing(json!([{ "session": "old", "user": "ada", "started": 5 }])));
-    ended(&mut peer, "old");
-    assert_eq!(connecting.result().unwrap_err(), "the terminal on studio is gone");
-}
-
-#[test]
 fn keeps_the_size_that_was_wished_for_while_opening() {
     let (connecting, mut peer) = Connecting::start("size_meanwhile");
     peer.say("shell_list_result", listing(json!([])));
@@ -784,16 +771,6 @@ fn keeps_the_size_that_was_wished_for_while_opening() {
 }
 
 // --- start ----------------------------------------------------------------------------
-
-impl Reports for Arc<Told> {
-    fn state(&self, state: &State) {
-        (**self).state(state);
-    }
-
-    fn gone(&self) {
-        (**self).gone();
-    }
-}
 
 /// What a program is told until the terminal's thread is over.
 fn until_over(happened: &mut UnboundedReceiver<Happening>) -> Vec<Happening> {
@@ -825,8 +802,7 @@ fn access_for(name: &str, fake: &Fake) -> Access {
 #[test]
 fn opens_and_follows_on_a_thread_of_its_own() {
     let fake = Fake::bind();
-    let told = Arc::new(Told::default());
-    let (terminal, mut happened) = start(access_for("start_follows", &fake), place(), Which::New, Look::sunday(), told.clone());
+    let (terminal, mut happened) = start(access_for("start_follows", &fake), place(), None, Look::sunday());
     terminal.wishes.send(Wish::Size { cols: 100, rows: 30 });
 
     let mut peer = fake.accept();
@@ -842,24 +818,34 @@ fn opens_and_follows_on_a_thread_of_its_own() {
     peer.attached(0, 0);
     peer.expect_resize(100, 30);
     peer.output("hi", 2);
-    told.until(&["connected"]);
+    peer.expect_quiet();
     terminal.wishes.send(Wish::LetGo);
     assert_eq!(peer.expect("shell_detach"), json!({ "session": SESSION }));
 
     let happenings = until_over(&mut happened);
     assert_eq!(states(&happenings), [State::Connected, State::Finished]);
+    assert!(matches!(&happenings[0], Happening::Opened(session) if session == SESSION), "{happenings:?}");
     assert!(happenings.iter().any(|happening| matches!(happening, Happening::Changed)), "{happenings:?}");
-    assert_eq!(told.states.lock().unwrap().clone(), [State::Connected, State::Finished]);
-    assert!(!told.gone.load(Ordering::SeqCst));
+    assert!(!happenings.iter().any(|happening| matches!(happening, Happening::Gone)), "{happenings:?}");
+}
+
+#[test]
+fn goes_back_to_a_terminal_on_a_thread_of_its_own() {
+    let fake = Fake::bind();
+    let (_terminal, mut happened) = start(access_for("start_again", &fake), place(), Some(SESSION.into()), Look::sunday());
+    let mut peer = fake.accept();
+    peer.expect_attach(0);
+    peer.closed("the terminal has ended");
+    let happenings = until_over(&mut happened);
+    assert!(matches!(&happenings[..], [Happening::Gone, Happening::State(State::Ended { why })] if why == "the terminal has ended"), "{happenings:?}");
 }
 
 #[test]
 fn says_that_a_terminal_could_not_be_opened() {
     let fake = Fake::bind();
-    let (_terminal, mut happened) = start(access_for("start_fails", &fake), place(), Which::This("old".into()), Look::sunday(), Arc::new(Told::default()));
+    let (_terminal, mut happened) = start(access_for("start_fails", &fake), place(), None, Look::sunday());
     let mut peer = fake.accept();
-    peer.expect("shell_list");
-    peer.say("shell_list_result", listing(json!([])));
-    let why = "the terminal on studio is gone".to_owned();
-    assert_eq!(states(&until_over(&mut happened)), [State::Ended { why }]);
+    peer.expect("shell_start");
+    peer.say("shell_error", json!({ "message": "Client offline", "clientId": MACHINE }));
+    assert_eq!(states(&until_over(&mut happened)), [State::Ended { why: "Client offline".into() }]);
 }

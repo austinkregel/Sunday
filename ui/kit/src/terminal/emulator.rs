@@ -7,14 +7,17 @@ use std::time::Instant;
 
 use alacritty_terminal::Term;
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
-use alacritty_terminal::grid::Dimensions;
-use alacritty_terminal::term::{ClipboardType, Config};
+use alacritty_terminal::grid::{Dimensions, Scroll};
+use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
+use alacritty_terminal::term::{ClipboardType, Config, TermMode};
 use alacritty_terminal::vte::ansi::{Processor, Rgb};
 use iced::advanced::clipboard;
 use iced::futures::channel::mpsc::UnboundedSender;
 
-use super::Look;
+use super::find::Finding;
 use super::remote::{self, State};
+use super::{Look, keys};
 
 /// Lines kept above the screen. The machine keeps the last megabyte or more.
 const SCROLLBACK: usize = 10_000;
@@ -27,7 +30,11 @@ pub enum Happening {
     Bell,
     /// A program on the machine put this on the clipboard.
     Copied(clipboard::Kind, String),
+    /// A new terminal is there, with this session id.
+    Opened(String),
     State(State),
+    /// The terminal is gone for good: there is nothing to go back to.
+    Gone,
     /// The session is over.
     Over,
 }
@@ -70,24 +77,36 @@ pub struct Emulator {
     parser: Processor,
     wants: Wants,
     size: Size,
+    /// The machine was told the size.
+    is_sized: bool,
+    pub(super) finding: Option<Finding>,
 }
 
 impl Emulator {
     fn new(size: Size) -> Emulator {
         let wants = Wants::default();
         let config = Config { scrolling_history: SCROLLBACK, ..Config::default() };
-        Emulator { term: Term::new(config, &size, wants.clone()), parser: Processor::new(), wants, size }
+        Emulator { term: Term::new(config, &size, wants.clone()), parser: Processor::new(), wants, size, is_sized: false, finding: None }
     }
 
-    /// True if it has another size now.
+    /// True if it has another size now, or the first that is more than a guess.
     pub fn resize(&mut self, size: Size) -> bool {
-        if size == self.size {
+        if std::mem::replace(&mut self.is_sized, true) && size == self.size {
             return false;
         }
         self.size = size;
         self.term.resize(size);
         true
     }
+}
+
+/// How far a terminal is scrolled, in lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Scrolled {
+    /// Lines that can't be seen, above and below.
+    pub above: usize,
+    pub below: usize,
+    pub shown: usize,
 }
 
 /// The terminal, shared by the thread that hears from the machine and the one that draws.
@@ -128,6 +147,65 @@ impl Shared {
     /// A `Changed` has arrived, and what there is now will be drawn.
     pub fn noticed(&self) {
         self.told.store(false, Ordering::SeqCst);
+        let emulator = &mut *self.lock();
+        if let Some(finding) = &mut emulator.finding {
+            finding.again(&emulator.term);
+        }
+    }
+
+    /// Whether a shell waits for a command: it says that pasted text may come, as bash, zsh and
+    /// fish do at their prompt, and only there. Other shells are never seen to wait.
+    pub fn is_at_prompt(&self) -> bool {
+        let mode = *self.lock().term.mode();
+        mode.contains(TermMode::BRACKETED_PASTE) && !mode.contains(TermMode::ALT_SCREEN)
+    }
+
+    pub fn selected(&self) -> Option<String> {
+        self.lock().term.selection_to_string().filter(|text| !text.is_empty())
+    }
+
+    pub fn select_all(&self) {
+        let term = &mut self.lock().term;
+        let mut all = Selection::new(SelectionType::Simple, Point::new(term.topmost_line(), Column(0)), Side::Left);
+        all.update(Point::new(term.bottommost_line(), term.last_column()), Side::Right);
+        term.selection = Some(all);
+    }
+
+    /// What to type for text that is pasted.
+    pub fn pasted(&self, text: &str) -> String {
+        keys::paste(text, *self.lock().term.mode())
+    }
+
+    pub fn scrolled(&self) -> Scrolled {
+        let emulator = self.lock();
+        let grid = emulator.term.grid();
+        Scrolled { above: grid.history_size() - grid.display_offset(), below: grid.display_offset(), shown: grid.screen_lines() }
+    }
+
+    /// Leaves this many lines below what is seen, or as many as there are.
+    pub fn scroll_to(&self, below: usize) {
+        let term = &mut self.lock().term;
+        let (below, now) = (below.min(term.grid().history_size()), term.grid().display_offset());
+        term.scroll_display(Scroll::Delta(below as i32 - now as i32));
+    }
+
+    /// Takes away everything but the line with the cursor, which comes to the top. A program
+    /// that fills the screen has that drawn itself, and nothing above it: false then.
+    pub fn clear_away(&self) -> bool {
+        let mut emulator = self.lock();
+        let term = &mut emulator.term;
+        if term.mode().contains(TermMode::ALT_SCREEN) {
+            return false;
+        }
+        term.selection = None;
+        let (line, end) = (term.grid().cursor.point.line, Line(term.screen_lines() as i32));
+        let grid = term.grid_mut();
+        grid.scroll_up(&(Line(0)..end), line.0 as usize);
+        grid.cursor.point.line = Line(0);
+        grid.clear_history();
+        drop(emulator);
+        self.changed();
+        true
     }
 
     /// Does what the terminal wants, and returns its answers to the program. Nothing that was
@@ -184,7 +262,8 @@ impl remote::Screen for Shared {
 
     fn clear(&self) {
         let mut emulator = self.lock();
-        *emulator = Emulator::new(emulator.size);
+        let (is_sized, finding) = (emulator.is_sized, emulator.finding.take());
+        *emulator = Emulator { is_sized, finding, ..Emulator::new(emulator.size) };
         drop(emulator);
         self.changed();
     }
@@ -251,5 +330,39 @@ mod tests {
         assert_eq!(answers(&first), expected(&sunday));
         assert_eq!(answers(&second), expected(&other));
         assert_ne!(expected(&sunday), expected(&other));
+    }
+
+    #[test]
+    fn a_prompt_is_where_a_shell_says_that_pasted_text_may_come() {
+        let terminal = terminal(Look::sunday());
+        terminal.show("login: ada\r\nPassword: ", false);
+        assert!(!terminal.is_at_prompt());
+        terminal.show("\r\n\x1b[?2004hada@den:~$ ", false);
+        assert!(terminal.is_at_prompt());
+        assert_eq!(terminal.pasted("a\nb"), "\x1b[200~a\rb\x1b[201~");
+        // What runs switches it off, or fills the screen.
+        terminal.show("\x1b[?2004l", false);
+        assert!(!terminal.is_at_prompt());
+        terminal.show("\x1b[?2004h\x1b[?1049h", false);
+        assert!(!terminal.is_at_prompt());
+    }
+
+    #[test]
+    fn clearing_leaves_the_line_with_the_cursor() {
+        let terminal = terminal(Look::sunday());
+        terminal.show(&"line\r\n".repeat(100), false);
+        terminal.show("ada@den:~$ ls", false);
+        terminal.scroll_to(5);
+        assert_eq!(terminal.scrolled(), Scrolled { above: 72, below: 5, shown: 24 });
+        assert!(terminal.clear_away());
+        assert_eq!(terminal.scrolled(), Scrolled { above: 0, below: 0, shown: 24 });
+        terminal.select_all();
+        assert_eq!(terminal.selected().map(|text| text.trim_end().to_owned()), Some("ada@den:~$ ls".into()));
+        // The cursor went along.
+        terminal.show(" -l", false);
+        terminal.select_all();
+        assert_eq!(terminal.selected().map(|text| text.trim_end().to_owned()), Some("ada@den:~$ ls -l".into()));
+        terminal.show("\x1b[?1049h", false);
+        assert!(!terminal.clear_away());
     }
 }

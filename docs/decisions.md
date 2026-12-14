@@ -1375,6 +1375,21 @@ else can have changed the file, and only Rebase can show that.
 
 Nobody is asked when the device is switched off or restarted, or when Rebase crashes.
 
+**Terminals in Rebase (2026-12-14).** They are the kit's (D28), in Rebase's tabs and look. The
+user wanted them plain, as today's xterm. Decided while building it, not by the user:
+- Closing a tab ends its terminal. Closing Rebase doesn't: it goes back to them when it starts.
+- A terminal can only be followed from one place, and Home's Terminal goes to the last one that
+  was left open. So that it doesn't take one of Rebase's, Rebase keeps a list of its own in the
+  state directory (`kept-terminals.json`, `ui/kit/src/terminal/kept.rs`), and Home passes those
+  over. If the list can't be read, Home says so and opens nothing.
+- Rebase takes the account from its own list, else the one that Home used last there
+  (`Access::login`). It doesn't write to Home's.
+
+PROVEN on a build host with the real server, agent and Ubuntu's `login`: a password and a
+passwordless account, the agent and the server killed while a program ran, Rebase ended and
+started again, closing a tab ending what ran in it, and Home opening its own beside Rebase's.
+Not yet on the device.
+
 **Not decided:** where the library lives once Rebase's port is published. Rebase's repository
 is public, and Sunday's has no remote, so nobody else could build the port as it is now.
 

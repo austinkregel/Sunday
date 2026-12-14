@@ -58,6 +58,10 @@ pub struct Screen<'a, M> {
     /// Key presses that are the program's own and not the terminal's, such as one that
     /// switches between terminals. They are neither sent nor captured.
     pub reserved: Option<fn(&keyboard::Key, Modifiers) -> bool>,
+    /// What is published when it is scrolled from here.
+    pub on_scroll: Option<M>,
+    /// The right button was pressed, and no program on the machine wants to know.
+    pub on_menu: Option<fn(Point) -> M>,
     /// What the person typed, or a program asked for of the mouse.
     pub on_type: fn(String) -> M,
     pub on_size: fn(emulator::Size) -> M,
@@ -66,7 +70,6 @@ pub struct Screen<'a, M> {
 #[derive(Default)]
 struct State {
     held: Modifiers,
-    size: Option<emulator::Size>,
     /// Whether it had the focus when last looked at.
     focused: Option<bool>,
     click: Option<Click>,
@@ -104,11 +107,22 @@ impl<M: Clone> Screen<'_, M> {
 
     /// What a person types belongs to the bottom of the screen, where the cursor is.
     fn send(&self, text: String, shell: &mut Shell<'_, M>) {
-        let mut emulator = self.terminal.lock();
-        emulator.term.selection = None;
-        emulator.term.scroll_display(Scroll::Bottom);
-        drop(emulator);
+        self.terminal.lock().term.selection = None;
+        self.scroll(Scroll::Bottom, shell);
         shell.publish((self.on_type)(text));
+    }
+
+    fn scroll(&self, scroll: Scroll, shell: &mut Shell<'_, M>) {
+        let mut emulator = self.terminal.lock();
+        let before = emulator.term.grid().display_offset();
+        emulator.term.scroll_display(scroll);
+        if emulator.term.grid().display_offset() == before {
+            return;
+        }
+        shell.request_redraw();
+        if let Some(scrolled) = &self.on_scroll {
+            shell.publish(scrolled.clone());
+        }
     }
 
     /// True if the key is for this screen, and not for the machine.
@@ -138,21 +152,17 @@ impl<M: Clone> Screen<'_, M> {
             keyboard::Key::Named(Key::End) => Scroll::Bottom,
             _ => return false,
         };
-        let mut emulator = self.terminal.lock();
         // A program that fills the screen has nothing above it, and can use the keys.
-        if !shift || emulator.term.mode().contains(TermMode::ALT_SCREEN) {
+        if !shift || self.terminal.lock().term.mode().contains(TermMode::ALT_SCREEN) {
             return false;
         }
-        emulator.term.scroll_display(scroll);
-        drop(emulator);
-        shell.request_redraw();
+        self.scroll(scroll, shell);
         true
     }
 
     fn paste(&self, kind: clipboard::Kind, clipboard: &mut dyn Clipboard, shell: &mut Shell<'_, M>) {
         if let Some(text) = clipboard.read(kind) {
-            let mode = *self.terminal.lock().term.mode();
-            self.send(keys::paste(&text, mode), shell);
+            self.send(self.terminal.pasted(&text), shell);
         }
     }
 
@@ -168,8 +178,7 @@ impl<M: Clone> Screen<'_, M> {
             return;
         }
         let up = lines > 0.0;
-        let mut emulator = self.terminal.lock();
-        let mode = *emulator.term.mode();
+        let mode = *self.terminal.lock().term.mode();
         if mode.intersects(TermMode::MOUSE_MODE) && !state.held.shift() {
             let button = if up { Button::WheelUp } else { Button::WheelDown };
             if let Some(turn) = keys::mouse(button, Act::Press, column, line, state.held, mode) {
@@ -181,8 +190,7 @@ impl<M: Clone> Screen<'_, M> {
             let arrow = keys::key(&arrow, None, Modifiers::empty(), mode).expect("arrows have a sequence");
             shell.publish((self.on_type)(arrow.repeat(count)));
         } else {
-            emulator.term.scroll_display(Scroll::Delta(lines as i32));
-            shell.request_redraw();
+            self.scroll(Scroll::Delta(lines as i32), shell);
         }
     }
 
@@ -221,7 +229,12 @@ impl<M: Clone> Screen<'_, M> {
                 drop(emulator);
                 self.paste(clipboard::Kind::Primary, clipboard, shell);
             }
-            _ => {}
+            Button::Right => {
+                if let Some(menu) = self.on_menu {
+                    shell.publish(menu(at));
+                }
+            }
+            Button::WheelUp | Button::WheelDown | Button::None => {}
         }
     }
 
@@ -269,6 +282,10 @@ struct Run {
 }
 
 impl Run {
+    fn is_plain(&self) -> bool {
+        self.text.ends_with(|last: char| last.is_ascii())
+    }
+
     fn draw(self, renderer: &mut Renderer, look: &Look, origin: Point, clip: Rectangle) {
         let trimmed = self.text.trim_end();
         if trimmed.is_empty() {
@@ -284,7 +301,8 @@ impl Run {
                 font: self.font,
                 align_x: text::Alignment::Left,
                 align_y: alignment::Vertical::Top,
-                shaping: Shaping::Advanced,
+                // Plain text needs no shaping, and so letters don't join into other signs.
+                shaping: Shaping::Auto,
                 wrapping: Wrapping::None,
             },
             position,
@@ -335,8 +353,8 @@ impl<M: Clone> Screen<'_, M> {
         match event {
             Event::Window(window::Event::RedrawRequested(_)) => {
                 let size = self.size(bounds);
-                if state.size.replace(size) != Some(size) {
-                    self.terminal.lock().resize(size);
+                // It goes by what the terminal has: another can be shown here than before.
+                if self.terminal.lock().resize(size) {
                     shell.publish((self.on_size)(size));
                 }
                 let before = state.focused.replace(self.focused);
@@ -367,7 +385,8 @@ impl<M: Clone> Screen<'_, M> {
                         }
                         self.press(state, *button, bounds, at, clipboard, shell);
                     }
-                    mouse::Event::CursorMoved { .. } => self.moved(state, bounds, at, shell),
+                    // What was begun here goes on beside it.
+                    mouse::Event::CursorMoved { .. } if state.down.is_some() || cursor.is_over(bounds) => self.moved(state, bounds, at, shell),
                     mouse::Event::ButtonReleased(_) => self.release(state, bounds, at, clipboard, shell),
                     mouse::Event::WheelScrolled { delta } if cursor.is_over(bounds) => {
                         let (column, line, _) = self.under(bounds, at);
@@ -428,6 +447,7 @@ impl<M: Clone> Widget<M, Theme, Renderer> for Screen<'_, M> {
         let emulator = self.terminal.lock();
         let content = emulator.term.renderable_content();
         let changed = content.colors;
+        let found = emulator.finding.as_ref();
         fill(renderer, bounds, look.color_number(NamedColor::Background as usize, changed));
 
         let pixels = Pixels(self.scale);
@@ -457,6 +477,9 @@ impl<M: Clone> Widget<M, Theme, Renderer> for Screen<'_, M> {
             }
             if flags.contains(Flags::INVERSE) {
                 (ink, under, filled) = (under, ink, true);
+            }
+            if let Some(is_here) = found.and_then(|found| found.covers(cell.point)) {
+                (under, filled) = (if is_here { look.found_here } else { look.found }, true);
             }
             if content.selection.is_some_and(|selection| selection.contains(cell.point)) {
                 (under, filled) = (look.selection, true);
@@ -520,7 +543,7 @@ impl<M: Clone> Widget<M, Theme, Renderer> for Screen<'_, M> {
             // Only characters as wide as a cell can follow each other in one piece of text.
             let alone = !look.is_main(font) || wide > 1.0 || cell.zerowidth().is_some();
             match &mut run {
-                Some(run) if !alone && run.line == line && run.color == ink && run.font == font => run.text.push(character),
+                Some(run) if !alone && run.line == line && run.color == ink && run.font == font && run.is_plain() == character.is_ascii() => run.text.push(character),
                 _ => {
                     text.extend(run.take());
                     let mut content = String::from(character);
@@ -564,11 +587,13 @@ mod tests {
     use super::*;
     use crate::terminal::remote::Screen as _;
 
-    #[derive(Debug, Clone, PartialEq, Eq)]
+    #[derive(Debug, Clone, PartialEq)]
     enum Said {
         Typed(String),
         Sized(emulator::Size),
         Focused,
+        Scrolled,
+        Menu(Point),
     }
 
     type Reserved = Option<fn(&keyboard::Key, Modifiers) -> bool>;
@@ -595,6 +620,8 @@ mod tests {
                 focused,
                 on_focus: Some(Said::Focused),
                 reserved,
+                on_scroll: Some(Said::Scrolled),
+                on_menu: Some(Said::Menu),
                 on_type: Said::Typed,
                 on_size: Said::Sized,
             };
@@ -677,5 +704,60 @@ mod tests {
         assert_eq!(rig.deliver(true, None, redraw(), NOWHERE).0, [Said::Typed("\x1b[I".into())]);
         assert_eq!(rig.deliver(true, None, redraw(), NOWHERE).0, []);
         assert_eq!(rig.deliver(false, None, redraw(), NOWHERE).0, [Said::Typed("\x1b[O".into())]);
+    }
+
+    #[test]
+    fn another_terminal_in_the_same_place_hears_its_size() {
+        let mut rig = Rig::new();
+        let redraw = || Event::Window(window::Event::RedrawRequested(std::time::Instant::now()));
+        let [Said::Sized(size)] = rig.deliver(true, None, redraw(), NOWHERE).0[..] else { panic!("no size") };
+        assert_eq!(rig.deliver(true, None, redraw(), NOWHERE).0, []);
+        rig.terminal = Rig::new().terminal;
+        assert_eq!(rig.deliver(true, None, redraw(), NOWHERE).0, [Said::Sized(size)]);
+        // What the machine forgot the start of has its size still.
+        rig.terminal.clear();
+        assert_eq!(rig.deliver(true, None, redraw(), NOWHERE).0, []);
+    }
+
+    #[test]
+    fn a_program_hears_of_the_pointer_only_over_the_terminal() {
+        let mut rig = Rig::new();
+        rig.terminal.show("\x1b[?1003h\x1b[?1006h", false);
+        let to = |x: f32| (Event::Mouse(mouse::Event::CursorMoved { position: Point::new(x, 50.0) }), mouse::Cursor::Available(Point::new(x, 50.0)));
+        let typed = |said: Vec<Said>| matches!(said[..], [Said::Typed(_)]);
+        let (event, cursor) = to(100.0);
+        assert!(typed(rig.deliver(true, None, event, cursor).0));
+        let (event, cursor) = to(900.0);
+        assert_eq!(rig.deliver(true, None, event, cursor).0, []);
+        // A button that was pressed over it is the program's until it is let go.
+        let over = to(100.0).1;
+        assert_eq!(rig.deliver(true, None, Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)), over).0.len(), 2);
+        let (event, cursor) = to(900.0);
+        assert!(typed(rig.deliver(true, None, event, cursor).0));
+        assert!(typed(rig.deliver(true, None, Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)), cursor).0));
+    }
+
+    #[test]
+    fn a_menu_is_only_for_who_has_no_use_for_the_button() {
+        let mut rig = Rig::new();
+        let at = Point::new(100.0, 50.0);
+        let press = || Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right));
+        assert_eq!(rig.deliver(true, None, press(), mouse::Cursor::Available(at)).0, [Said::Focused, Said::Menu(at)]);
+        rig.terminal.show("\x1b[?1000h", false);
+        assert!(matches!(rig.deliver(true, None, press(), mouse::Cursor::Available(at)).0[..], [Said::Focused, Said::Typed(_)]));
+    }
+
+    #[test]
+    fn scrolling_is_told_when_there_is_something_to_see() {
+        let mut rig = Rig::new();
+        let over = mouse::Cursor::Available(Point::new(100.0, 50.0));
+        let wheel = |y| Event::Mouse(mouse::Event::WheelScrolled { delta: mouse::ScrollDelta::Lines { x: 0.0, y } });
+        assert_eq!(rig.deliver(true, None, wheel(1.0), over).0, []);
+        rig.terminal.show(&"line\r\n".repeat(100), false);
+        assert_eq!(rig.deliver(true, None, wheel(1.0), over).0, [Said::Scrolled]);
+        assert_eq!(rig.terminal.scrolled().below, 3);
+        // Whoever types wants to see what.
+        assert_eq!(rig.deliver(true, None, typed("a"), NOWHERE).0, [Said::Scrolled, Said::Typed("a".into())]);
+        assert_eq!(rig.terminal.scrolled().below, 0);
     }
 }

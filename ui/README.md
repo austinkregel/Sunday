@@ -76,11 +76,13 @@ program with several use it alike. `src/terminal.rs` shows one full screen.
 
 | In `kit/src/terminal/` | |
 |---|---|
-| `mod.rs` | `start`: opens a terminal and follows it on a thread of its own, with what happens on a channel. `follow` is the second half of that, on the calling thread |
+| `mod.rs` | `start`: opens a terminal, or goes back to a known one, and follows it on a thread of its own, with what happens on a channel. `follow` is the second half of that, on the calling thread |
 | `look.rs` | `Look`: the font, size, margin and colours that a terminal is shown and answers in. `Look::sunday` is the design's (`term-*`, `mono-body`) |
 | `emulator.rs`, `keys.rs` | what the machine prints goes in as a grid (`alacritty_terminal`); what is typed and done with the mouse comes out as the machine expects it |
-| `screen.rs`, `glyphs.rs`, `boxes.rs` | the widget. Only a focused one takes keys; a press of the mouse on it publishes `on_focus`; key presses that `reserved` calls the program's own are left alone |
-| `open.rs` | `connect`: a new terminal, a given one, or the one asked for, else the last one left open by the account, else a new one (`Which`) |
+| `screen.rs`, `glyphs.rs`, `boxes.rs` | the widget. Only a focused one takes keys; a press of the mouse on it publishes `on_focus`; key presses that `reserved` calls the program's own are left alone. It can tell a menu where the right button was pressed |
+| `find.rs` | looking for words in what was printed, the newest first |
+| `open.rs` | `connect`: a new terminal, or the one asked for, else the last one left open by the account, else a new one (`Which`) |
+| `kept.rs` | which terminals a program goes back to by itself, so that no other one takes them: those in Rebase's tabs |
 | `remote.rs` | the terminal on the machine: following its output, and coming back to it after every interruption. It reports each `State` to a `Reports`, and that the terminal is gone for good |
 | `trials.rs` | tests of `open.rs`, `remote.rs` and `start`, against a stand-in server |
 

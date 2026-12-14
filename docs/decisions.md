@@ -983,11 +983,9 @@ device. The ESP is FAT, which every OS reads, so it is the channel.
     sessions". Sounds held during a session are not replayed later; their visuals wait
     on Home.
   - **Escape dismisses the battery-low notice (user decision, 2026-12-09)**, as well
-    as its ✕. The 3% shutdown countdown cannot be dismissed. **Open:** while the
-    notice shows, an Escape taken by Sunday does not reach the session (vim, games,
-    remote dialogs); whether that first Escape is consumed or also passed through is
-    not decided. Like drawing the notice itself, catching the key needs the
-    compositor that owns the session (D8) to cooperate, which is not yet checked.
+    as its ✕. The 3% shutdown countdown cannot be dismissed. Whether the session gets
+    that Escape too was open. Since 2026-12-14 it does (D30): each program draws the
+    notice over itself, so the key can do both, and vim misses nothing.
   - **One cause, one fault sound.** A fault cue that is a consequence of a fault already
     sounded is suppressed (with Wi-Fi down: server unreachable, session dropped); the
     visuals still show. It is cause-based, not a time window, so two unrelated
@@ -1333,8 +1331,7 @@ tried under a user's systemd 255, with the program replaced.
 **Not shown yet:** any of it on the device, with logind, two Cages on one GPU and the wgpu
 renderer; a Mac; and the user's own server.
 
-**Left out:** notices about the battery over a session (the design's BatteryNotice), a
-clipboard shared between sessions, and characters that neither font has, such as emoji and
+**Left out:** a clipboard shared between sessions, and characters that neither font has, such as emoji and
 Chinese.
 
 ## D29: Rebase is an app on Sunday, built with Sunday's own parts (2026-12-13)
@@ -1411,6 +1408,7 @@ somebody walks away from the device.
 | Sleeps | Sleep in the power menu, and closing the lid, also on the charger. With another screen connected, the lid does nothing |
 | The power button | opens the power menu on Home, from any session: Lock, Sleep, Restart, Power off. Pressed again, it closes it. Held, the firmware switches the device off |
 | The screen goes dark | after 1 minute on the lock screen, or 10 with nobody signed in. Any key brings it back |
+| An empty battery | switches the device off at 3% without the charger, after a countdown of 60 seconds (D21) |
 | Brightness keys | 20 steps that look alike (`ui/guard/src/backlight.rs`). They never make the screen dark |
 
 With files open that aren't saved, Restart and Power off ask first and name them (D29). On a
@@ -1455,6 +1453,23 @@ that is what is used. The arch default config has neither `INTEL_IDLE` nor `INTE
 which the deep states of this processor and chipset need; both are in the fragment now.
 `sunday-report` shows how long the chipset itself slept. If that stays at 0, the battery empties
 quickly in a sleep.
+
+**The battery (the design's BatteryNotice and TopBar).** Home has it in the top bar and in a
+banner. Over a session there is a notice at 20%, at 10%, and while the device is about to switch
+off.
+- At 3% without the charger, the guard counts 60 seconds and switches the device off. It is the
+  guard's, not Home's, so it also happens when Home doesn't run. It writes the time to
+  `/run/sunday-guard/power-off-at`, and every program counts down by that. Only the charger calls
+  it off. If the device is still on a minute later, the countdown starts again.
+- A session fills its console with one program of Sunday's, so the program draws the notice over
+  itself. Nothing has to lie over the compositor, which the design had left open. A program that
+  isn't Sunday's, as for the desktops and games to come, will need another way.
+- The notice for "low" shows only as the battery falls that low, for 10 seconds. A program that
+  starts later doesn't repeat it.
+- **PROVEN (linux 7.3.7, `drivers/acpi/battery.c`):** while the battery isn't ready, as it can be
+  right after a sleep, every value is `ENODEV`. So a failed reading is logged and tried again. It
+  ended Home before.
+- Left out: the fading in and out.
 
 **Still to verify on the Framework:** all of the guard's work on the device itself. A build host
 shows only the decisions (tests) and the screens (with `examples/fake-guard.rs`).

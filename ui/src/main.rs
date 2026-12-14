@@ -26,7 +26,6 @@ compile_error!("build with exactly one renderer: --features gpu or --features so
 #[cfg(all(feature = "gpu", feature = "software"))]
 compile_error!("build with exactly one renderer, not both: gpu and software are exclusive");
 
-mod battery;
 mod caps_lock;
 mod clock;
 mod desk;
@@ -59,17 +58,19 @@ use std::time::Duration;
 
 use iced::keyboard::{self, key::Named};
 use iced::widget::operation::{self, RelativeOffset};
+use iced::widget::stack;
 use iced::{Element, Event, Subscription, Task, event, mouse, time, window};
 
 use sunday_kit::environment::{access, required, scale};
-use sunday_kit::{account, icons, server, style, threads, widgets};
+use sunday_kit::{account, battery, icons, server, style, threads, widgets};
 
 use account::Access;
-use battery::{Battery, Reading};
+use battery::{News, Notice};
 use clock::Clock;
 use desk::Towards;
 use join::{Row, Screen};
 use model::{Control, Model, Now, Phase, Press};
+use style::tokens::size;
 use zones::Zones;
 
 const NETWORK_INTERFACES: &str = "/sys/class/net";
@@ -82,6 +83,7 @@ pub enum Message {
     Wifi(wifi::Event),
     Sessions(sessions::Event),
     Guard(guard::Event),
+    Battery(News),
     /// The screen is about to be drawn.
     Frame,
     /// The text field changed.
@@ -117,7 +119,7 @@ struct State {
     now: Now,
     clock: Clock,
     clock_label: String,
-    battery: Option<(Battery, Reading)>,
+    battery: News,
     caps_lock: bool,
 }
 
@@ -136,18 +138,10 @@ impl State {
             None => Clock::system(),
         };
         let clock_label = clock.label(now.calendar);
-        let battery = Battery::find().map(|b| {
-            let r = b.read();
-            (b, r)
-        });
-        match &battery {
-            Some((_, r)) => log::info!("battery: {}% {:?}", r.percent, r.charge),
-            None => log::info!("no system battery; the top bar leaves the battery item out"),
-        }
         let caps_lock = caps_lock::is_on(Path::new(LIGHTS));
         let mut model = Model::new(Zones::new(zones::load()));
         model.set_cable(wifi::cable_connected(Path::new(NETWORK_INTERFACES)), now);
-        State { setup, model, now, clock, clock_label, battery, caps_lock }
+        State { setup, model, now, clock, clock_label, battery: News::default(), caps_lock }
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -158,9 +152,6 @@ impl State {
         match message {
             Message::Tick => {
                 self.clock_label = self.clock.label(self.now.calendar);
-                if let Some((b, r)) = &mut self.battery {
-                    *r = b.read();
-                }
                 self.caps_lock = caps_lock::is_on(Path::new(LIGHTS));
                 self.model.set_cable(wifi::cable_connected(Path::new(NETWORK_INTERFACES)), self.now);
             }
@@ -168,6 +159,7 @@ impl State {
             Message::Wifi(event) => self.model.hear_wifi(event, self.now),
             Message::Sessions(event) => self.model.hear_sessions(event, self.now),
             Message::Guard(event) => self.model.hear_guard(event, self.now),
+            Message::Battery(news) => self.battery = news,
             Message::Frame => self.model.lock.frame(),
             Message::Typed(text) => self.model.typed(text),
             Message::Press(control) => self.model.press(control),
@@ -225,7 +217,9 @@ impl State {
     }
 
     fn view(&self) -> Element<'_, Message> {
-        let battery = self.battery.as_ref().map(|(_, r)| *r);
+        let battery = self.battery;
+        // Home itself has a banner for it.
+        let mut notice = matches!(battery.notice, Some(Notice::Ending(..) | Notice::Cancelled(_)));
         let panel = || panel::View {
             host: self.setup.server.host(),
             clock: &self.clock,
@@ -243,19 +237,24 @@ impl State {
             (None, Phase::Email { typed, problem }) => panel::email(panel(), typed, problem.as_deref()),
             (None, Phase::Key(key)) => panel::key(panel(), key),
             (None, Phase::Home { .. }) if self.model.locked_screen() => panel::locked(panel()),
-            (None, Phase::Home { list }) => home::view(home::View {
-                clock: &self.clock,
-                clock_label: &self.clock_label,
-                battery,
-                model: &self.model,
-                list: list.as_ref(),
-                now: self.now.calendar,
-            }),
+            (None, Phase::Home { list }) => {
+                notice &= matches!(battery.notice, Some(Notice::Cancelled(_)));
+                home::view(home::View {
+                    clock: &self.clock,
+                    clock_label: &self.clock_label,
+                    battery,
+                    model: &self.model,
+                    list: list.as_ref(),
+                    now: self.now.calendar,
+                })
+            }
         };
-        match &self.model.lock.menu {
+        let screen = match &self.model.lock.menu {
             Some(menu) => power::over(screen, menu, &self.model),
             None => screen,
-        }
+        };
+        let notice = battery.notice.filter(|_| notice).map(|notice| widgets::notices(size::TOPBAR_HEIGHT, vec![battery::view(notice, None)]));
+        stack![screen].extend(notice).into()
     }
 
     /// The clock shows minutes; a one-second tick puts a new minute on screen
@@ -267,6 +266,7 @@ impl State {
             Subscription::run(wifi::start).map(Message::Wifi),
             Subscription::run(sessions::start).map(Message::Sessions),
             Subscription::run(guard::start).map(Message::Guard),
+            Subscription::run(battery::start).map(Message::Battery),
             if self.model.lock.is_uncovered() { window::frames().map(|_| Message::Frame) } else { Subscription::none() },
             event::listen_with(input),
         ])

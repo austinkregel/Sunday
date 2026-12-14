@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use iced::advanced::clipboard::Kind;
 use iced::futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use iced::widget::{column, container, row, stack};
-use iced::{Alignment, Element, Length, Task, clipboard};
+use iced::{Alignment, Element, Subscription, Task, clipboard};
 
 use crate::account::Access;
 use crate::icons::{Icon, icon};
@@ -18,16 +18,17 @@ use crate::session::connect::{HOME_VAR, REPORT_VAR};
 use crate::session::control::{self, Control};
 use crate::session::link::{Mailbox, Sender, mailbox};
 use crate::session::{Open, Report, State};
-use crate::style::tokens::{radius, shadow, size, space as sp, text_style as ts};
-use crate::style::{self, PALETTE, floating, kbd, pad, styled};
+use crate::style::tokens::{size, space as sp, text_style as ts};
+use crate::style::{self, PALETTE, kbd, styled};
 use crate::widgets::{self, Mark};
 use crate::threads::AbortOnPanic;
+use sunday_kit::battery;
 use sunday_kit::terminal::{self, Happening, Look, Screen, Shared, Size, Wish};
 
+/// What the Esc key types.
+const ESC: &str = "\x1b";
 /// How long the screen lights up for the bell.
 const FLASH: Duration = Duration::from_millis(120);
-/// Between notices and the edge of the screen.
-const NOTICE_TOP: f32 = sp::S4;
 
 #[derive(Debug, Clone)]
 enum Message {
@@ -35,6 +36,8 @@ enum Message {
     Type(String),
     Size(Size),
     FlashOver,
+    Battery(battery::News),
+    CloseBattery,
 }
 
 struct Session {
@@ -44,6 +47,7 @@ struct Session {
     state: State,
     flash: bool,
     scale: f32,
+    battery: battery::Shown,
 }
 
 pub fn run(access: Access) -> iced::Result {
@@ -66,6 +70,7 @@ pub fn run(access: Access) -> iced::Result {
         state: report.state.clone(),
         flash: false,
         scale,
+        battery: battery::Shown::default(),
     };
     let control = Control::start(listener, home, report, move |order| wishes.send(Wish::from(order)));
     thread::Builder::new()
@@ -80,6 +85,7 @@ pub fn run(access: Access) -> iced::Result {
     let start = Cell::new(Some((session, happened)));
     iced::application(move || begin(&start), update, view)
         .title(|session: &Session| session.name.clone())
+        .subscription(|_: &Session| Subscription::run(battery::start).map(Message::Battery))
         .theme(|_: &Session| style::theme())
         .scale_factor(move |_| scale)
         .settings(style::settings())
@@ -122,13 +128,21 @@ fn update(session: &mut Session, message: Message) -> Task<Message> {
         Message::Happened(Happening::Opened(_) | Happening::Gone) => {}
         Message::Happened(Happening::Over) => return iced::exit(),
         Message::FlashOver => session.flash = false,
+        Message::Battery(news) => session.battery.hear(news.notice),
+        Message::CloseBattery => session.battery.close(),
         // The terminal is over, and the notice says what Enter does.
         Message::Type(text) if matches!(session.state, State::Ended { .. }) => {
             if text == "\r" {
                 session.wishes.send(Wish::LetGo);
             }
         }
-        Message::Type(text) => session.wishes.send(Wish::Type(text)),
+        Message::Type(text) => {
+            // The machine gets the key as well: it is the terminal's, whatever lies over it.
+            if text == ESC {
+                session.battery.close();
+            }
+            session.wishes.send(Wish::Type(text));
+        }
         Message::Size(Size { cols, rows }) => session.wishes.send(Wish::Size { cols, rows }),
     }
     Task::none()
@@ -147,7 +161,11 @@ fn view(session: &Session) -> Element<'_, Message> {
         on_type: Message::Type,
         on_size: Message::Size,
     };
-    stack![screen].extend(notice(session)).into()
+    // An empty battery ends every session, so it comes first.
+    let battery = session.battery.notice().map(|notice| battery::view(notice, Some(Message::CloseBattery)));
+    let notices: Vec<_> = battery.into_iter().chain(notice(session)).collect();
+    let notices = (!notices.is_empty()).then(|| widgets::notices(0.0, notices));
+    stack![screen].extend(notices).into()
 }
 
 /// What a person needs to know over the terminal, in the form of BatteryNotice.
@@ -174,10 +192,5 @@ fn notice(session: &Session) -> Option<Element<'_, Message>> {
             (alert(p.status_error), format!("Ended: {why}"), way.spacing(sp::S1).align_y(Alignment::Center).into())
         }
     };
-    let words = column![styled(strong, ts::BODY_STRONG), more];
-    let notice = container(row![container(mark).center_y(ts::BODY.line_height), words].spacing(sp::S3))
-        .padding([pad(sp::S3), pad(sp::S4)])
-        .max_width(size::TOAST_MAX)
-        .style(floating(p.surface_raised, Some(p.line_strong), radius::LG, shadow::OVERLAY));
-    Some(container(notice).padding(iced::Padding { top: NOTICE_TOP, ..iced::Padding::ZERO }).center_x(Length::Fill).into())
+    Some(widgets::notice(mark, strong, more, None))
 }

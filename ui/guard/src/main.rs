@@ -24,7 +24,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use sunday_guard::backlight::{self, Backlight};
-use sunday_guard::{Say, say};
+use sunday_guard::battery::{self, Battery};
+use sunday_guard::{Say, announce_end, say};
 
 use console::Consoles;
 use power::Power;
@@ -33,7 +34,10 @@ use watch::{Act, Heard, Watch};
 /// systemd hands over the socket as the first descriptor after the standard ones
 /// (sd_listen_fds(3)).
 const SOCKET: RawFd = 3;
+const RUN: &str = "/run";
 const RUNTIME: &str = "/run/sunday-guard";
+/// The kernel asks the battery anew only once a second, and nothing here is in a hurry.
+const LOOK_AT_BATTERY: Duration = Duration::from_secs(5);
 
 /// The Home that is connected. A new one takes the place of the one before.
 type Home = Arc<Mutex<Option<UnixStream>>>;
@@ -74,6 +78,7 @@ fn main() {
     let asleep = guard.power.listen().unwrap_or_else(|e| panic!("cannot listen to logind: {e}"));
     work("logind", &heard, move |heard| asleep(&heard));
     work("input", &heard, |heard| input::run(&heard));
+    work("battery", &heard, |heard| -> io::Result<()> { watch_battery(&heard) });
     work("homes", &heard, move |heard| accept(&listener, &home, &heard));
 
     let mut watch = Watch::new(owned, locked, Instant::now());
@@ -82,6 +87,7 @@ fn main() {
     }
     // The guard before this one may have ended while the screen was dark.
     guard.act(Act::Light(true));
+    guard.act(Act::Announce(None));
     ready().unwrap_or_else(|e| panic!("cannot tell systemd that it is ready: {e}"));
     loop {
         let left = watch.next().map(|at| at.saturating_duration_since(Instant::now()));
@@ -129,6 +135,27 @@ fn work<E: Display + 'static>(name: &'static str, heard: &Sender<Heard>, does: i
             }
         })
         .unwrap_or_else(|e| panic!("cannot start a thread for {name}: {e}"));
+}
+
+/// Reports the battery from time to time. A reading can fail, as right after a sleep.
+fn watch_battery(heard: &Sender<Heard>) -> ! {
+    let mut failed = None;
+    loop {
+        let reading = Battery::find(Path::new(battery::DIRECTORY)).and_then(|battery| battery.map(|battery| battery.read()).transpose());
+        let why = match reading {
+            Ok(Some(reading)) => {
+                heard.send(Heard::Battery(reading)).expect("the guard listens as long as it runs");
+                None
+            }
+            Ok(None) => None,
+            Err(e) => Some(e.to_string()),
+        };
+        if let Some(why) = why.as_ref().filter(|_| why != failed) {
+            log::error!("the battery: {why}");
+        }
+        failed = why;
+        thread::sleep(LOOK_AT_BATTERY);
+    }
 }
 
 fn accept(listener: &UnixListener, home: &Home, heard: &Sender<Heard>) -> io::Result<()> {
@@ -181,6 +208,7 @@ impl Guard {
                 self.say(&words);
                 Ok(())
             }
+            Act::Announce(left) => announce_end(Path::new(RUN), left).map_err(reason),
             Act::Owned(true) => fs::write(&self.owned, "").map_err(reason),
             Act::Owned(false) => gone(&self.owned).map_err(reason),
             Act::Lock => {

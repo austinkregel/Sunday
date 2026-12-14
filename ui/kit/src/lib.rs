@@ -3,6 +3,7 @@
 //! it, and so is Rebase.
 
 pub mod account;
+pub mod battery;
 pub mod console;
 pub mod environment;
 pub mod files;

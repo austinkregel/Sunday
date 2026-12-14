@@ -132,10 +132,13 @@ shadow once more each time a part of the panel changes.
 | `RUST_LOG` | no | Log filter for env_logger, for example `info`. |
 | `TZ` | no | Overrides `/etc/localtime` for the clock, until a time zone is chosen. The program stops if neither gives one. |
 
-The battery comes from `/sys/class/power_supply`. The item is left out when there is
-no system battery. The program stops with a message on a second system battery,
-an unreadable attribute, or a `status` other than Charging, Discharging,
-Not charging or Full.
+The battery comes from `/sys/class/power_supply` (`guard/src/battery.rs`). The item is left out
+when there is no system battery. It is also left out while the battery can't be read, and the log
+says why: a second system battery, a missing attribute, or a value that the kernel doesn't
+document. Right after a sleep that passes by itself.
+
+The notices about it are in `kit/src/battery.rs`, for every program that fills a console. The file
+`SUNDAY_RUN/sunday-guard/power-off-at` says when the guard switches the device off.
 
 ### On a build host
 

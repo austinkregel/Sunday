@@ -6,7 +6,7 @@ use iced::widget::{column, container, row, space};
 use iced::{Alignment, Element, Length};
 
 use crate::Message;
-use crate::battery::Reading;
+use crate::battery::News;
 use crate::clock::Clock;
 use crate::icons::{Icon, icon};
 use crate::model::{Control, KeyPhase, Model};
@@ -26,7 +26,7 @@ pub struct View<'a> {
     pub host: &'a str,
     pub clock: &'a Clock,
     pub clock_label: &'a str,
-    pub battery: Option<Reading>,
+    pub battery: News,
     pub model: &'a Model,
 }
 

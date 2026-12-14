@@ -3,6 +3,7 @@
 
 use std::time::{Duration, Instant};
 
+use sunday_guard::battery::{Charge, EMPTY, Reading};
 use sunday_guard::{Ask, Say};
 
 /// Nobody has used the device for this long: it locks itself, or goes dark if there is nothing
@@ -14,6 +15,10 @@ pub const DARK_AFTER: Duration = Duration::from_secs(60);
 pub const COVERS_WITHIN: Duration = Duration::from_secs(2);
 /// The press that wakes the device can arrive after it is awake. It asks for nothing more.
 const WAKING: Duration = Duration::from_secs(2);
+/// How long an empty battery's device stays on after it has said so.
+pub const ENDS_AFTER: Duration = Duration::from_secs(60);
+/// Switching off takes a moment, in which the battery is as empty as before.
+const ENDING: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Heard {
@@ -29,6 +34,8 @@ pub enum Heard {
     Used,
     /// The device is about to sleep, and waits for `Act::LetSleep`; or is awake again.
     Sleeping(bool),
+    /// From time to time, also when nothing has changed.
+    Battery(Reading),
     /// The last `Act::Lock` didn't work. The consoles can be switched.
     NotLocked,
 }
@@ -51,6 +58,8 @@ pub enum Act {
     HoldSleep,
     Restart,
     PowerOff,
+    /// Say everywhere that the device switches off after this time, or that it doesn't.
+    Announce(Option<Duration>),
 }
 
 pub struct Watch {
@@ -63,11 +72,15 @@ pub struct Watch {
     used: Instant,
     woke: Option<Instant>,
     dark: bool,
+    /// The battery is empty, and the device is switched off then.
+    ends: Option<Instant>,
+    /// It was told to switch off, at this time.
+    ended: Option<Instant>,
 }
 
 impl Watch {
     pub fn new(owned: bool, locked: bool, now: Instant) -> Watch {
-        Watch { owned, locked, covered: false, sleeps_by: None, used: now, woke: None, dark: false }
+        Watch { owned, locked, covered: false, sleeps_by: None, used: now, woke: None, dark: false, ends: None, ended: None }
     }
 
     pub fn hear(&mut self, heard: Heard, now: Instant) -> Vec<Act> {
@@ -113,6 +126,7 @@ impl Watch {
                 acts.extend([Act::HoldSleep, Act::Say(Say::Awake)]);
                 acts
             }
+            Heard::Battery(reading) => self.battery(reading, now),
             Heard::NotLocked => {
                 self.locked = false;
                 let mut acts = vec![Act::Say(Say::Locked(false))];
@@ -147,6 +161,22 @@ impl Watch {
         }
     }
 
+    /// An empty battery would stop the device in the middle of what it writes.
+    fn battery(&mut self, reading: Reading, now: Instant) -> Vec<Act> {
+        let empties = reading.charge == Charge::Discharging;
+        if empties && reading.percent <= EMPTY && self.ends.is_none() && self.ended.is_none_or(|at| now >= at + ENDING) {
+            self.ends = Some(now + ENDS_AFTER);
+            // So that it can be seen.
+            let mut acts = self.use_it(now);
+            acts.push(Act::Announce(Some(ENDS_AFTER)));
+            acts
+        } else if !empties && reading.charge != Charge::Unknown && self.ends.take().is_some() {
+            vec![Act::Announce(None)]
+        } else {
+            Vec::new()
+        }
+    }
+
     fn lock(&mut self, now: Instant) -> Vec<Act> {
         if self.locked || !self.owned {
             return Vec::new();
@@ -177,7 +207,7 @@ impl Watch {
             (false, true) => Some(self.used + LOCKS_AFTER),
             (false, false) => (!self.dark).then(|| self.used + LOCKS_AFTER),
         };
-        quiet.into_iter().chain(self.sleeps_by).min()
+        quiet.into_iter().chain(self.sleeps_by).chain(self.ends).min()
     }
 
     pub fn tick(&mut self, now: Instant) -> Vec<Act> {
@@ -186,6 +216,10 @@ impl Watch {
             self.sleeps_by = None;
             log::warn!("Home didn't cover the screen in time; sleeping with the consoles locked");
             acts.push(Act::LetSleep);
+        }
+        if self.ends.is_some_and(|at| now >= at) {
+            (self.ends, self.ended) = (None, Some(now));
+            acts.push(Act::PowerOff);
         }
         let quiet = now.duration_since(self.used);
         if !self.locked && self.owned && quiet >= LOCKS_AFTER {
@@ -302,6 +336,37 @@ mod tests {
         assert_eq!(watch.hear(Heard::PowerButton, after(now, 110)), asks);
         assert_eq!(watch.tick(after(now, 170)), [Act::Light(false)]);
         assert_eq!(watch.hear(Heard::PowerButton, after(now, 180)), [Act::Light(true)]);
+    }
+
+    #[test]
+    fn an_empty_battery_switches_it_off() {
+        let now = Instant::now();
+        let at = |percent, charge| Heard::Battery(Reading { percent, charge });
+        let mut watch = Watch::new(false, false, now);
+        assert_eq!(watch.hear(at(4, Charge::Discharging), now), []);
+        assert_eq!(watch.hear(at(3, Charge::Charging), now), []);
+        assert_eq!(watch.hear(at(3, Charge::Discharging), now), [Act::Announce(Some(ENDS_AFTER))]);
+        assert_eq!(watch.hear(at(3, Charge::Discharging), after(now, 5)), [], "it doesn't start again");
+        assert_eq!(watch.hear(at(4, Charge::Discharging), after(now, 6)), [], "only the charger calls it off");
+        assert_eq!(watch.hear(at(3, Charge::Unknown), after(now, 7)), []);
+        assert_eq!(watch.hear(at(3, Charge::Charging), after(now, 10)), [Act::Announce(None)]);
+        assert_eq!(watch.tick(after(now, 61)), []);
+
+        let start = after(now, 100);
+        watch.hear(at(2, Charge::Discharging), start);
+        assert_eq!(watch.next(), Some(after(start, 60)));
+        assert_eq!(watch.tick(after(start, 60)), [Act::PowerOff]);
+        assert_eq!(watch.hear(at(2, Charge::Discharging), after(start, 65)), [], "it is switching off");
+        assert_eq!(watch.hear(at(2, Charge::Discharging), after(start, 125)), [Act::Announce(Some(ENDS_AFTER))], "or not, and then it tries again");
+    }
+
+    #[test]
+    fn a_dark_screen_lights_up_for_the_empty_battery() {
+        let now = Instant::now();
+        let mut watch = Watch::new(true, true, now);
+        watch.tick(after(now, 60));
+        let empty = Heard::Battery(Reading { percent: 3, charge: Charge::Discharging });
+        assert_eq!(watch.hear(empty, after(now, 70)), [Act::Light(true), Act::Announce(Some(ENDS_AFTER))]);
     }
 
     #[test]

@@ -13,7 +13,7 @@ async-io = "2.6"
 iced = { version = "0.14", default-features = false, features = ["svg", "advanced"] }
 jiff = "1.1"
 log = "0.4"
-rustix = { version = "1.1", features = ["event", "fs", "process", "rand"] }
+rustix = { version = "1.1", features = ["event", "fs", "process", "rand", "time"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["raw_value"] }
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }

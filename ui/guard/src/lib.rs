@@ -5,15 +5,54 @@
 //! It listens on a socket that only Home's user can connect to. Each message is a line of JSON.
 
 pub mod backlight;
+pub mod battery;
 
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 /// Where it listens, below the directory for what runs: /run on the device.
 pub fn socket(run: &Path) -> PathBuf {
     run.join("sunday-guard/home")
+}
+
+/// While the battery is so empty that the device is about to switch off, this file says when, in
+/// milliseconds of the kernel's monotonic clock. Any program may show it.
+fn end_file(run: &Path) -> PathBuf {
+    run.join("sunday-guard/power-off-at")
+}
+
+fn uptime() -> Duration {
+    let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    Duration::new(now.tv_sec.unsigned_abs(), u32::try_from(now.tv_nsec).expect("less than a second"))
+}
+
+/// Says that the device switches off after this time, or that it doesn't.
+pub fn announce_end(run: &Path, left: Option<Duration>) -> io::Result<()> {
+    let file = end_file(run);
+    match left {
+        Some(left) => std::fs::write(file, (uptime() + left).as_millis().to_string()),
+        None => match std::fs::remove_file(file) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            done => done,
+        },
+    }
+}
+
+/// How long it is until the device switches off, if it is about to.
+pub fn end(run: &Path) -> io::Result<Option<Duration>> {
+    match std::fs::read_to_string(end_file(run)) {
+        // It is written in two steps.
+        Ok(text) if text.is_empty() => Ok(None),
+        Ok(text) => {
+            let at = text.parse().map(Duration::from_millis).map_err(|e| io::Error::other(format!("{text:?}: {e}")))?;
+            Ok(Some(at.saturating_sub(uptime())))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// What Home asks for.
@@ -57,6 +96,22 @@ pub fn say(mut to: impl Write, message: &impl Serialize) -> std::io::Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_end_can_be_announced_and_called_off() {
+        let run = std::env::temp_dir().join(format!("sunday-end-{}", std::process::id()));
+        std::fs::create_dir_all(run.join("sunday-guard")).unwrap();
+        assert_eq!(end(&run).unwrap(), None);
+        announce_end(&run, Some(Duration::from_secs(60))).unwrap();
+        let left = end(&run).unwrap().unwrap();
+        assert!(left <= Duration::from_secs(60) && left > Duration::from_secs(50), "{left:?}");
+        announce_end(&run, Some(Duration::ZERO)).unwrap();
+        assert_eq!(end(&run).unwrap(), Some(Duration::ZERO));
+        announce_end(&run, None).unwrap();
+        announce_end(&run, None).unwrap();
+        assert_eq!(end(&run).unwrap(), None);
+        std::fs::remove_dir_all(run).unwrap();
+    }
 
     #[test]
     fn messages_are_lines() {

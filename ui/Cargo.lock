@@ -3987,6 +3987,7 @@ dependencies = [
  "rustls-platform-verifier",
  "serde",
  "serde_json",
+ "sunday-guard",
  "ttf-parser",
  "tungstenite",
  "ureq",

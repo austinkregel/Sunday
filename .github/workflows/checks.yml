@@ -1,0 +1,51 @@
+name: Checks
+
+# The tests of Sunday's programs (ui/README.md), for every change that is proposed and for
+# main. The image isn't built here.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  ui:
+    name: Sunday's programs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: ui
+    steps:
+      - uses: actions/checkout@v4
+
+      # libudev for security keys, ALSA for sound, the other two for windows. The tests of
+      # Wi-Fi start a dbus-daemon of their own.
+      - name: Install the libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libudev-dev libasound2-dev \
+            libwayland-dev libxkbcommon-dev dbus-daemon
+
+      - name: Install the Rust that .tool-versions names
+        run: |
+          version=$(sed -n 's/^rust //p' .tool-versions)
+          test -n "$version"
+          rustup toolchain install "$version" --profile minimal --component clippy
+          rustup default "$version"
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: ui
+
+      - run: cargo test --workspace --features software --locked
+      - run: cargo clippy --workspace --all-targets --features software --locked -- -D warnings
+      # What the device runs draws with the GPU
+      - run: cargo check --workspace --features gpu --locked

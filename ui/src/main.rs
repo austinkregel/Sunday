@@ -46,11 +46,13 @@ mod session;
 mod sessions;
 mod signin;
 mod terminal;
+mod timezone;
 #[cfg(test)]
 mod testing;
 mod topbar;
 mod wifi;
 mod worker;
+mod zones;
 
 use std::path::Path;
 use std::time::Duration;
@@ -68,6 +70,7 @@ use clock::Clock;
 use desk::Towards;
 use join::{Row, Screen};
 use model::{Control, Model, Now, Phase, Press};
+use zones::Zones;
 
 const NETWORK_INTERFACES: &str = "/sys/class/net";
 const LIGHTS: &str = "/sys/class/leds";
@@ -88,6 +91,8 @@ pub enum Message {
     PressIn(Press),
     /// A row in the list of networks was clicked.
     Choose(Row),
+    /// A time zone was clicked.
+    Zone(String),
     /// Tab, or Shift+Tab.
     Move { back: bool },
     /// Enter or Space.
@@ -121,7 +126,15 @@ impl State {
         let setup = access();
         log::info!("server {}", setup.server.origin());
         let now = Now::read();
-        let clock = Clock::system();
+        let clock = match zones::remembered(&setup.state_directory).map(|zone| Clock::of(&zone)) {
+            Some(Ok(clock)) => clock,
+            // The clock names the zone then, and another one can be chosen.
+            Some(Err(why)) => {
+                log::error!("the time zone that was chosen can't be used: {why}");
+                Clock::system()
+            }
+            None => Clock::system(),
+        };
         let clock_label = clock.label(now.calendar);
         let battery = Battery::find().map(|b| {
             let r = b.read();
@@ -132,7 +145,7 @@ impl State {
             None => log::info!("no system battery; the top bar leaves the battery item out"),
         }
         let caps_lock = caps_lock::is_on(Path::new(LIGHTS));
-        let mut model = Model::new();
+        let mut model = Model::new(Zones::new(zones::load()));
         model.set_cable(wifi::cable_connected(Path::new(NETWORK_INTERFACES)), now);
         State { setup, model, now, clock, clock_label, battery, caps_lock }
     }
@@ -163,6 +176,7 @@ impl State {
             Message::Delete => self.model.delete(),
             Message::Move { back } => self.model.move_focus(back),
             Message::Activate => self.model.activate(),
+            Message::Zone(name) => self.model.zones.choose(name),
             Message::Choose(row) => self.model.choose(row),
             Message::Step(step) => self.model.step(step),
             Message::Back => self.model.back(),
@@ -178,6 +192,9 @@ impl State {
                 self.model.clicked(yes);
                 return Task::none();
             }
+        }
+        if let Some(zone) = self.model.zones.take_chosen() {
+            self.set_zone(&zone);
         }
         let scroll = |list, y| operation::snap_to(list, RelativeOffset { x: 0.0, y });
         let scroll = match self.model.focus {
@@ -196,6 +213,17 @@ impl State {
         Task::batch([scroll, keyboard])
     }
 
+    fn set_zone(&mut self, zone: &str) {
+        match Clock::of(zone).and_then(|clock| zones::remember(&self.setup.state_directory, zone).map(|()| clock)) {
+            Ok(clock) => {
+                self.clock_label = clock.label(self.now.calendar);
+                self.clock = clock;
+                self.model.back();
+            }
+            Err(why) => self.model.zones.failed(why),
+        }
+    }
+
     fn view(&self) -> Element<'_, Message> {
         let battery = self.battery.as_ref().map(|(_, r)| *r);
         let panel = || panel::View {
@@ -210,6 +238,7 @@ impl State {
             (Some(Screen::List), _) => networks::list(panel()),
             (Some(Screen::Password(entry)), _) => networks::password(panel(), entry, self.caps_lock),
             (Some(Screen::Name { typed, problem }), _) => networks::name(panel(), typed, problem.as_deref()),
+            (None, _) if let Some(ask) = &self.model.zones.ask => timezone::view(panel(), ask, self.now.calendar),
             (None, Phase::Starting) => panel::starting(panel()),
             (None, Phase::Email { typed, problem }) => panel::email(panel(), typed, problem.as_deref()),
             (None, Phase::Key(key)) => panel::key(panel(), key),

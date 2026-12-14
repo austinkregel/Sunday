@@ -16,6 +16,7 @@ use crate::sessions;
 use crate::signin::Step;
 use crate::wifi;
 use crate::worker::{Command, Event, Handle};
+use crate::zones::Zones;
 use sunday_guard::{Ask, Say};
 
 /// A server has to be silent for this long, or the network gone, before the screen says
@@ -27,6 +28,8 @@ const OUTAGE_AFTER: Duration = Duration::from_secs(15);
 pub enum Control {
     /// The network, in the top bar.
     Network,
+    /// The clock there, which asks for the time zone.
+    Clock,
     /// The text field; no screen has two.
     Field,
     /// Shows or hides the password in the field.
@@ -133,6 +136,7 @@ pub struct Model {
     pub wifi: Wifi,
     pub desk: Desk,
     pub lock: Lock,
+    pub zones: Zones,
     /// What had the keyboard before something opened over Home.
     beneath: Option<Control>,
     /// A request is on its way.
@@ -148,7 +152,7 @@ pub struct Model {
 }
 
 impl Model {
-    pub fn new() -> Model {
+    pub fn new(zones: Zones) -> Model {
         Model {
             phase: Phase::Starting,
             focus: None,
@@ -156,6 +160,7 @@ impl Model {
             wifi: Wifi::default(),
             desk: Desk::default(),
             lock: Lock::default(),
+            zones,
             beneath: None,
             trying: false,
             recovered: None,
@@ -196,7 +201,12 @@ impl Model {
             Some(Screen::Password(_)) => return vec![Power, Field, Show, Cancel, Continue],
             None => {}
         }
-        let top = self.wifi.known().then_some(Network).into_iter().chain([Power]);
+        let top = self.wifi.known().then_some(Network).into_iter();
+        if self.zones.ask.is_some() {
+            return top.chain([Power, Close, Field]).collect();
+        }
+        // The clock on a locked device is its owner's.
+        let top = top.chain(self.lock.is_open().then_some(Clock)).chain([Power]);
         if self.locked_screen() {
             return top.chain([Anew]).chain(self.lock.key.stopped.is_some().then_some(Retry)).collect();
         }
@@ -258,7 +268,7 @@ impl Model {
 
     /// What lies over Home, unless the Wi-Fi screens lie over both.
     pub fn sheet(&self) -> Option<&Sheet> {
-        self.desk.sheet.as_ref().filter(|_| self.lock.is_open() && self.wifi.screen().is_none() && matches!(self.phase, Phase::Home { .. }))
+        self.desk.sheet.as_ref().filter(|_| self.lock.is_open() && self.wifi.screen().is_none() && self.zones.ask.is_none() && matches!(self.phase, Phase::Home { .. }))
     }
 
     /// The machine the picker is for.
@@ -289,6 +299,7 @@ impl Model {
             (Some(Screen::Password(_)), _) => Some("password"),
             (Some(Screen::Name { .. }), _) => Some("network-name"),
             (Some(Screen::List), _) => None,
+            (None, _) if self.zones.ask.is_some() => Some("time-zone"),
             (None, Phase::Email { .. }) => Some("email"),
             (None, _) => self.controls().contains(&Control::Field).then_some("account"),
         }
@@ -306,6 +317,7 @@ impl Model {
             self.focus = match self.phase {
                 _ if self.lock.menu.is_some() => controls.first().copied(),
                 _ if self.wifi.screen().is_some() => [Field, Networks, Cancel].into_iter().find(|c| controls.contains(c)),
+                _ if self.zones.ask.is_some() => Some(Field),
                 Phase::Email { .. } => Some(Field),
                 Phase::Key(_) => [ChooseNetwork, Retry].into_iter().find(|c| controls.contains(c)),
                 Phase::Home { .. } if self.locked_screen() => controls.contains(&Retry).then_some(Retry),
@@ -330,7 +342,7 @@ impl Model {
         if matches!(self.desk.sheet, Some(Sheet::Open { .. })) && self.wifi.screen().is_none() && self.picked().is_none() {
             self.desk.sheet = None;
         }
-        if self.desk.sheet.is_none() && self.lock.menu.is_none() && self.beneath.is_some() {
+        if self.desk.sheet.is_none() && self.lock.menu.is_none() && self.zones.ask.is_none() && self.beneath.is_some() {
             self.focus = self.beneath.take();
         }
         // The rows stay where they are while the keyboard is among them.
@@ -524,7 +536,7 @@ impl Model {
 
     /// The device is locked, so whatever was open on the screen goes away.
     fn cover(&mut self) {
-        (self.lock.menu, self.desk.sheet, self.beneath, self.focus) = (None, None, None, None);
+        (self.lock.menu, self.zones.ask, self.desk.sheet, self.beneath, self.focus) = (None, None, None, None, None);
         while self.wifi.screen().is_some() && self.wifi.can_close() {
             self.wifi.back();
         }
@@ -584,6 +596,8 @@ impl Model {
     pub fn typed(&mut self, text: String) {
         if self.wifi.screen().is_some() {
             self.wifi.typed(text);
+        } else if self.zones.ask.is_some() {
+            self.zones.typed(text);
         } else if let Phase::Email { typed, problem } = &mut self.phase {
             *typed = text;
             *problem = None;
@@ -625,6 +639,11 @@ impl Model {
                 Towards::Last => RowStep::Last,
                 Towards::Left | Towards::Right => return,
             }),
+            Some(Control::Field) if self.zones.ask.is_some() && self.wifi.screen().is_none() => match towards {
+                Towards::Up | Towards::Down => self.zones.step(towards == Towards::Down),
+                // These are for the text.
+                _ => {}
+            },
             Some(Control::Sessions) => self.desk.step_tiles(towards),
             Some(Control::Machines) => {
                 if let Phase::Home { list: Some(list) } = &self.phase {
@@ -668,7 +687,7 @@ impl Model {
         if self.lock.menu.take().is_some() {
         } else if self.wifi.screen().is_some() {
             self.wifi.back();
-        } else {
+        } else if self.zones.ask.take().is_none() {
             self.desk.sheet = None;
         }
         self.settle();
@@ -822,6 +841,10 @@ impl Model {
                 self.send(Command::ChangeEmail);
             }
             Control::Retry => self.retry(),
+            Control::Clock => {
+                self.zones.open();
+                self.lay_over(Control::Field);
+            }
             Control::Power => self.open_menu(None),
             Control::LockNow => self.ask_guard(Ask::Lock),
             Control::Sleep => self.ask_guard(Ask::Sleep),
@@ -894,7 +917,7 @@ mod tests {
 
     fn model() -> (Model, std::sync::mpsc::Receiver<Command>) {
         let (handle, commands) = test_handle();
-        let mut m = Model::new();
+        let mut m = Model::new(Zones::default());
         m.hear(Event::Ready(handle), now());
         said(&mut m, Say::Locked(false));
         (m, commands)
@@ -970,7 +993,7 @@ mod tests {
         m.hear(failed(), later(start, 1));
         m.tick(later(start, 14));
         assert!(m.outage().is_none());
-        assert_eq!(m.controls(), [Control::Power, Control::ChangeEmail]);
+        assert_eq!(m.controls(), [Control::Clock, Control::Power, Control::ChangeEmail]);
 
         m.tick(later(start, 15));
         assert!(m.outage().is_some());
@@ -978,7 +1001,7 @@ mod tests {
 
         // While it tries again there is nothing to retry.
         m.hear(Event::Trying, later(start, 16));
-        assert_eq!(m.controls(), [Control::Power, Control::ChangeEmail]);
+        assert_eq!(m.controls(), [Control::Clock, Control::Power, Control::ChangeEmail]);
         assert_eq!(m.focus, None);
         m.hear(failed(), later(start, 17));
         assert!(m.outage().is_some(), "still the same outage");
@@ -1024,9 +1047,11 @@ mod tests {
         m.hear(Event::AskEmail { current: String::new(), problem: None }, now());
         for (back, expected) in [
             (false, Control::Continue),
+            (false, Control::Clock),
             (false, Control::Power),
             (false, Control::Field),
             (true, Control::Power),
+            (true, Control::Clock),
             (true, Control::Continue),
             (true, Control::Field),
         ] {
@@ -1039,7 +1064,7 @@ mod tests {
         m.tick(now());
         assert_eq!(m.focus, None);
         m.move_focus(false);
-        assert_eq!(m.focus, Some(Control::Power));
+        assert_eq!(m.focus, Some(Control::Clock));
     }
 
     fn wifi_state(m: &mut Model, networks: &[wifi::Network], now: Now) {
@@ -1084,7 +1109,7 @@ mod tests {
         wifi_state(&mut m, &[bramble(wifi::Link::Online)], t);
         assert_eq!(m.wifi.screen(), None);
         assert!(matches!(commands.try_recv(), Ok(Command::Retry)));
-        assert_eq!(m.controls(), [Control::Network, Control::Power, Control::ChangeEmail]);
+        assert_eq!(m.controls(), [Control::Network, Control::Clock, Control::Power, Control::ChangeEmail]);
         assert_eq!(m.focus, None, "nothing a key could press by typing");
     }
 
@@ -1145,7 +1170,7 @@ mod tests {
     #[test]
     fn asks_for_the_account_once() {
         let (mut m, commands, sessions) = home(&["attic", "studio"]);
-        assert_eq!((m.controls(), m.focus), (vec![Control::Power, Control::Sessions, Control::Machines], Some(Control::Machines)));
+        assert_eq!((m.controls(), m.focus), (vec![Control::Clock, Control::Power, Control::Sessions, Control::Machines], Some(Control::Machines)));
         m.step(Towards::Down);
         m.activate();
         assert_eq!((m.controls(), m.focus), (vec![Control::Choice, Control::Field, Control::Open], Some(Control::Field)));
@@ -1221,7 +1246,7 @@ mod tests {
         m.hear(Event::Machines(["annex", "studio", "attic"].map(desk::tests::machine).into()), now());
         assert_eq!(names(&m), ["attic", "studio", "annex"]);
         m.move_focus(false);
-        assert_eq!((m.focus, names(&m)), (Some(Control::Power), vec!["studio", "annex", "attic"]));
+        assert_eq!((m.focus, names(&m)), (Some(Control::Clock), vec!["studio", "annex", "attic"]));
     }
 
     #[test]
@@ -1291,7 +1316,7 @@ mod tests {
 
         // The picker goes with its machine.
         m.hear(Event::Machines(vec![]), now());
-        assert_eq!((m.sheet(), m.controls()), (None, vec![Control::Power, Control::Sessions]));
+        assert_eq!((m.sheet(), m.controls()), (None, vec![Control::Clock, Control::Power, Control::Sessions]));
     }
 
     /// Somebody is signed in, and the guard can be told things.
@@ -1320,7 +1345,7 @@ mod tests {
     #[test]
     fn nothing_can_be_pressed_before_the_guard_has_spoken() {
         let (handle, commands) = test_handle();
-        let mut m = Model::new();
+        let mut m = Model::new(Zones::default());
         m.hear(Event::Ready(handle), now());
         m.hear(Event::SignedIn, now());
         m.hear(Event::Machines(vec![desk::tests::machine("studio")]), now());
@@ -1335,7 +1360,7 @@ mod tests {
 
         // And the other way round.
         let (handle, commands) = test_handle();
-        let mut m = Model::new();
+        let mut m = Model::new(Zones::default());
         said(&mut m, Say::Locked(true));
         m.hear(Event::Ready(handle), now());
         assert!(matches!(commands.try_recv(), Ok(Command::Locked(true))));
@@ -1496,5 +1521,28 @@ mod tests {
         m.press(Control::Sleep);
         assert!(matches!(&m.lock.menu, Some(Menu::Choose { problem: Some(why) }) if why.contains("it ended")));
         assert!(asked.try_recv().is_err());
+    }
+
+    #[test]
+    fn the_clock_asks_for_the_time_zone() {
+        let (mut m, _commands, _sessions) = home(&["studio"]);
+        m.zones = Zones::new(vec![crate::zones::Zone { name: "Asia/Tokyo".into(), place: "Tokyo".into(), about: "Japan".into() }]);
+        m.press(Control::Clock);
+        assert_eq!((m.field(), m.focus), (Some("time-zone"), Some(Control::Field)));
+        assert_eq!(m.controls(), [Control::Power, Control::Close, Control::Field]);
+        m.typed("japan".into());
+        m.step(Towards::Down);
+        assert_eq!(m.zones.selected().as_deref(), Some("Asia/Tokyo"));
+        m.back();
+        assert_eq!((&m.zones.ask, m.focus), (&None, Some(Control::Machines)));
+
+        // It goes away when the device locks, and can't be opened there.
+        m.press(Control::Clock);
+        said(&mut m, Say::PowerButton);
+        m.back();
+        assert_eq!(m.focus, Some(Control::Field));
+        said(&mut m, Say::Locked(true));
+        assert_eq!(m.zones.ask, None);
+        assert!(!m.controls().contains(&Control::Clock));
     }
 }

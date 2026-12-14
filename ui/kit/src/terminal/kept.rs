@@ -6,15 +6,15 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 
+use crate::files;
+
 /// In the state directory. Only one program writes it.
 const FILE: &str = "kept-terminals.json";
 
 /// Says which terminals those are now, by their session ids.
 pub fn keep(directory: &Path, sessions: &BTreeSet<String>) -> Result<(), String> {
-    let path = directory.join(FILE);
-    let temporary = directory.join(format!("{FILE}.new"));
     let json = serde_json::to_vec(sessions).expect("names are JSON");
-    fs::write(&temporary, json).and_then(|()| fs::rename(&temporary, &path)).map_err(|e| format!("cannot save {}: {e}", path.display()))
+    files::replace(directory, FILE, &json).map_err(|e| format!("cannot save {}: {e}", directory.join(FILE).display()))
 }
 
 pub fn kept(directory: &Path) -> Result<BTreeSet<String>, String> {

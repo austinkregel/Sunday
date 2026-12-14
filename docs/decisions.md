@@ -1081,8 +1081,11 @@ the seatd daemon and over libseat's builtin backend (which would run the UI as r
   against the image's data (with the build host's libxkbcommon): the default keymap
   (evdev, pc105, us) compiles, and Ctrl+Alt+F1/F2/F3 give
   `XF86Switch_VT_1/2/3`, the keysyms Cage switches VTs on (`seat.c:265-269`).
-- **The clock shows UTC:** `/etc/localtime` is `Etc/UTC` (`BR2_TARGET_LOCALTIME`).
-  Choosing the time zone is an open question.
+- **The clock shows UTC** until a time zone is chosen: `/etc/localtime` is `Etc/UTC`
+  (`BR2_TARGET_LOCALTIME`), and the clock says so. Pressing it asks for a city or a country
+  (2026-12-14, not the user's choice yet). The zone is kept in the file `time-zone` of
+  sunday-ui's state directory, so a powerwash forgets it. Sunday asks no service on the network
+  where the device is. The log stays in UTC.
 
 ## D24: Sign-in is a touch on a security key, through aut.hair (2026-12-12)
 
@@ -1465,8 +1468,6 @@ shows only the decisions (tests) and the screens (with `examples/fake-guard.rs`)
   disk, which would make an installer step necessary? Phase 0 is USB-only.
 - **Persistent machine ID** (D16), **TPM-bound `/var` encryption** (D15), and **a
   confirmation step for powerwash** (D15).
-- **Time zone (D23):** the clock shows UTC. Where does the time zone come from: a
-  Settings choice, or the network?
 - **Wi-Fi (D14):** does Sunday need Enterprise (802.1X) networks, or only Personal
   (password) ones? And should Sunday refuse WPA1-only networks, which iwd would
   otherwise join?

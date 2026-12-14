@@ -13,6 +13,7 @@ machines there. Its screens, with their place in the design:
 | A terminal on a machine | `src/terminal.rs`, and `kit/src/terminal/` for the terminal itself | the `term-*` colours and `mono-body` |
 | Wi-Fi: the networks, then a password | `src/networks.rs` | `Main.dc.html`, `WiFiJoin.dc.html` |
 | The lock screen | `src/panel.rs` | none yet; made like SignIn |
+| The time zone | `src/timezone.rs`, and `src/zones.rs` for which there are | none yet; made like the list of networks |
 | The power menu | `src/power.rs` | none yet; made from ListRow and Dialog |
 | The top bar on all of them | `src/topbar.rs` | TopBar |
 
@@ -129,7 +130,7 @@ shadow once more each time a part of the panel changes.
 | `SUNDAY_UI_SCALE` | yes | Logical-to-physical scale. `1.5` on the Framework 13's 2256×1504 panel gives the design's 1504×1003 artboards. |
 | `SUNDAY_RUN` | yes | The directory with the sessions' sockets, `sunday-sessions/<console>`, and a directory `sunday-session-<console>` for each that runs. `/run` on the device. |
 | `RUST_LOG` | no | Log filter for env_logger, for example `info`. |
-| `TZ` | no | Overrides `/etc/localtime` for the clock. The program stops if neither gives a time zone. |
+| `TZ` | no | Overrides `/etc/localtime` for the clock, until a time zone is chosen. The program stops if neither gives one. |
 
 The battery comes from `/sys/class/power_supply`. The item is left out when there is
 no system battery. The program stops with a message on a second system battery,

@@ -5,6 +5,7 @@
 pub mod account;
 pub mod console;
 pub mod environment;
+pub mod files;
 pub mod icons;
 pub mod link;
 pub mod server;

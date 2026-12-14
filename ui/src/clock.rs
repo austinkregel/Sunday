@@ -1,4 +1,5 @@
-//! The top bar clock, in the system time zone (/etc/localtime or TZ).
+//! The top bar clock, in the time zone that was chosen (zones.rs), or else the system's
+//! (/etc/localtime or TZ).
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -8,6 +9,8 @@ const FORMAT: &str = "%a %-d %b · %H:%M";
 
 pub struct Clock {
     tz: TimeZone,
+    /// Nobody has chosen the zone, so the clock names it: on the device it is UTC.
+    names_zone: bool,
 }
 
 impl Clock {
@@ -15,18 +18,33 @@ impl Clock {
     /// rather than showing UTC as if it were local time.
     pub fn system() -> Clock {
         match TimeZone::try_system() {
-            Ok(tz) => Clock { tz },
+            Ok(tz) => Clock { tz, names_zone: true },
             Err(e) => panic!("cannot load the system time zone: {e}"),
         }
     }
 
+    pub fn of(zone: &str) -> Result<Clock, String> {
+        let tz = TimeZone::get(zone).map_err(|e| e.to_string())?;
+        Ok(Clock { tz, names_zone: false })
+    }
+
     pub fn label(&self, now: Timestamp) -> String {
-        now.to_zoned_datetime(self.tz.clone()).strftime(FORMAT).to_string()
+        let format = if self.names_zone { format!("{FORMAT} %Z") } else { FORMAT.to_owned() };
+        now.to_zoned_datetime(self.tz.clone()).strftime(&format).to_string()
+    }
+
+    /// Where it shows the time: "Berlin time", or "UTC".
+    pub fn place(&self) -> String {
+        match self.tz.iana_name() {
+            Some(name) if name.contains('/') && !name.starts_with("Etc/") => format!("{} time", name.rsplit('/').next().expect("there is always one").replace('_', " ")),
+            Some(name) => name.trim_start_matches("Etc/").to_owned(),
+            None => "the system's time".to_owned(),
+        }
     }
 
     #[cfg(test)]
     pub fn utc() -> Clock {
-        Clock { tz: TimeZone::UTC }
+        Clock { tz: TimeZone::UTC, names_zone: true }
     }
 
     /// The time of day alone, for "Last tried 14:08".
@@ -51,8 +69,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn says_which_zone_it_shows_until_one_is_chosen() {
+        let now: Timestamp = "2026-12-12T15:00:00Z".parse().unwrap();
+        assert_eq!((Clock::utc().label(now), Clock::utc().place()), ("Sat 12 Dec · 15:00 UTC".to_owned(), "UTC".to_owned()));
+        let clock = Clock::of("America/New_York").unwrap();
+        assert_eq!((clock.label(now), clock.place()), ("Sat 12 Dec · 10:00".to_owned(), "New York time".to_owned()));
+        assert!(Clock::of("Nowhere/Atlantis").is_err());
+    }
+
+    #[test]
     fn last_seen() {
-        let clock = Clock { tz: TimeZone::fixed(jiff::tz::offset(-5)) };
+        let clock = Clock { tz: TimeZone::fixed(jiff::tz::offset(-5)), names_zone: false };
         let now: Timestamp = "2026-12-12T15:00:00Z".parse().unwrap();
         for (at, words) in [
             ("2026-12-12T14:02:00Z", "09:02"),

@@ -3,14 +3,14 @@
 //! directory, readable only by sunday-ui.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
+use std::fs;
 use std::hash::{Hash, Hasher};
-use std::io::{ErrorKind, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::files;
 use crate::server::Server;
 
 const FILE: &str = "account.json";
@@ -110,18 +110,9 @@ impl Account {
         self.save();
     }
 
-    /// Replaces the file in one step, so a power cut leaves the old or the new one.
     fn save(&self) {
-        let path = self.dir.join(FILE);
-        let temporary = self.dir.join(format!("{FILE}.new"));
-        let write = || -> std::io::Result<()> {
-            let mut file = OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&temporary)?;
-            file.write_all(&serde_json::to_vec(&self.saved)?)?;
-            file.sync_all()?;
-            fs::rename(&temporary, &path)?;
-            File::open(&self.dir)?.sync_all()
-        };
-        write().unwrap_or_else(|e| panic!("cannot save {}: {e}", path.display()));
+        let json = serde_json::to_vec(&self.saved).expect("an account is JSON");
+        files::replace(&self.dir, FILE, &json).unwrap_or_else(|e| panic!("cannot save {}: {e}", self.dir.join(FILE).display()));
     }
 }
 

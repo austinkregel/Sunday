@@ -100,6 +100,8 @@ the Home button at the right end of its bottom line leads back, as Ctrl+Alt+F1 d
 as you left it. It has the files of your machines and terminals on them, in tabs. On Home, Del
 on its tile closes it, and asks first if something isn't saved (decisions D29).
 
+**The clock** shows UTC at first. Press it to choose your time zone by city or country.
+
 **Locking.** The button at the right end of the top bar, and the laptop's power button, open a
 menu with Lock, Sleep, Restart and Power off. Super+L locks at once. Sunday also locks after 10
 minutes without use, before every sleep, and when it starts. A touch on your security key

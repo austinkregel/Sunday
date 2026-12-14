@@ -21,8 +21,8 @@ const ITEM_HEIGHT: f32 = 28.0;
 const ITEM_GAP: f32 = 6.0;
 pub const ICON: f32 = 18.0;
 
-/// The bar: what is showing on the left; the network, the battery and the clock on the
-/// right.
+/// The bar: what is showing on the left; the network, the battery, the clock and the power
+/// menu on the right.
 pub fn view<'a>(here: Element<'a, Message>, clock: &'a str, battery: Option<Reading>, model: &'a Model) -> Element<'a, Message> {
     let mut bar = row![here, space().width(Length::Fill)]
         .spacing(sp::S4)
@@ -33,7 +33,7 @@ pub fn view<'a>(here: Element<'a, Message>, clock: &'a str, battery: Option<Read
     if let Some(reading) = battery {
         bar = bar.push(battery_item(reading));
     }
-    bar = bar.push(item(None, styled_weight(clock, ts::CAPTION, Weight::Semibold)));
+    bar = bar.push(pressed(styled_weight(clock, ts::CAPTION, Weight::Semibold), model.zones.ask.is_some(), model, Control::Clock));
     if model.lock.is_known() {
         bar = bar.push(power_item(model));
     }
@@ -87,16 +87,18 @@ fn network_state(wifi: &Wifi) -> (Option<Icon>, &str) {
 fn network_item(model: &Model) -> Element<'_, Message> {
     let (glyph, label) = network_state(&model.wifi);
     let here = model.wifi.screen().is_some();
-    pressed(inside(glyph.map(|g| icon(g, ICON, PALETTE.ink)), styled(label, ts::CAPTION)), here, model.focus, Control::Network)
+    pressed(inside(glyph.map(|g| icon(g, ICON, PALETTE.ink)), styled(label, ts::CAPTION)), here, model, Control::Network)
 }
 
 /// Opens the power menu.
 fn power_item(model: &Model) -> Element<'_, Message> {
-    pressed(drawn(power::POWER, ICON, PALETTE.ink), model.lock.menu.is_some(), model.focus, Control::Power)
+    pressed(drawn(power::POWER, ICON, PALETTE.ink), model.lock.menu.is_some(), model, Control::Power)
 }
 
-/// An item that opens something, and has a fill while that is `here`.
-fn pressed<'a>(inside: impl Into<Element<'a, Message>>, here: bool, focus: Option<Control>, opens: Control) -> Element<'a, Message> {
+/// An item that opens something, and has a fill while that is `here`. Where it can't, it only
+/// shows what it shows.
+fn pressed<'a>(inside: impl Into<Element<'a, Message>>, here: bool, model: &Model, opens: Control) -> Element<'a, Message> {
+    let can = !here && model.controls().contains(&opens);
     let control = button(container(inside).center_y(Length::Fill))
         .height(ITEM_HEIGHT)
         .padding([0.0, sp::S2])
@@ -113,8 +115,8 @@ fn pressed<'a>(inside: impl Into<Element<'a, Message>>, here: bool, focus: Optio
                 ..button::Style::default()
             }
         })
-        .on_press_maybe((!here).then_some(Message::Press(opens)));
-    focus_ring(control, radius::MD, focus == Some(opens))
+        .on_press_maybe(can.then_some(Message::Press(opens)));
+    focus_ring(control, radius::MD, model.focus == Some(opens))
 }
 
 /// Icon for a level, from the TopBar steps.

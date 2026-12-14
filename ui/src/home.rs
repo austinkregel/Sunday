@@ -466,7 +466,7 @@ fn picker<'a>(v: &View<'a>, machine: &'a Machine, account: &'a str, problem: Opt
 }
 
 /// One below the other, as many as there is room for.
-fn names(all: &[String]) -> String {
+pub fn names(all: &[String]) -> String {
     const MOST: usize = 6;
     if all.len() <= MOST {
         return all.join("\n");

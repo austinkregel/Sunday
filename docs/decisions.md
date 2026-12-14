@@ -1046,7 +1046,7 @@ the seatd daemon and over libseat's builtin backend (which would run the UI as r
 - **logind's other defaults are switched off** (`/etc/systemd/logind.conf.d/50-sunday.conf`)
   so nothing else changes: no on-demand gettys on other VTs (`NAutoVTs=0`,
   `ReserveVT=0`), and the power, reboot, suspend and hibernate keys and the lid switch
-  are ignored, as they were with no handler. What they should do is an open question.
+  were ignored, as they were with no handler. Since 2026-12-14 they are in use (D30).
 - Buildroot's getty moves to tty2 (`BR2_TARGET_GENERIC_GETTY_PORT`; moved from tty2 to tty12 on 2026-12-12, D28); the unit
   conflicts with `getty@tty1.service`.
 - **Graphics stack:** Mesa 26.2.8 with iris (Cage's wlroots draws with GLES) and the
@@ -1373,7 +1373,8 @@ report. Rebase's tile says how many there are, and closing it names them and off
 Rebase, where they can be saved. Home doesn't save them itself: that can fail, or something
 else can have changed the file, and only Rebase can show that.
 
-Nobody is asked when the device is switched off or restarted, or when Rebase crashes.
+The power menu asks too, before it restarts the device or switches it off (D30). Nobody is
+asked when Rebase crashes.
 
 **Terminals in Rebase (2026-12-14).** They are the kit's (D28), in Rebase's tabs and look. The
 user wanted them plain, as today's xterm. Decided while building it, not by the user:
@@ -1393,6 +1394,68 @@ Not yet on the device.
 **Not decided:** where the library lives once Rebase's port is published. Rebase's repository
 is public, and Sunday's has no remote, so nobody else could build the port as it is now.
 
+## D30: The device can be locked, and sleeps and switches off from its own screens (2026-12-14)
+
+**User decisions:** the security key unlocks. There is a locked state of its own, for when
+somebody walks away from the device.
+
+**What it does.** These are choices made while building it, not the user's:
+
+| | |
+|---|---|
+| Locks | Lock in the power menu, Super+L anywhere, 10 minutes without use, every sleep, and every start of a device that somebody is signed in on |
+| Unlocks | a touch of a key that has signed in on this device, or signing in again |
+| Sleeps | Sleep in the power menu, and closing the lid, also on the charger. With another screen connected, the lid does nothing |
+| The power button | opens the power menu on Home, from any session: Lock, Sleep, Restart, Power off. Pressed again, it closes it. Held, the firmware switches the device off |
+| The screen goes dark | after 1 minute on the lock screen, or 10 with nobody signed in. Any key brings it back |
+| Brightness keys | 20 steps that look alike (`ui/guard/src/backlight.rs`). They never make the screen dark |
+
+With files open that aren't saved, Restart and Power off ask first and name them (D29). On a
+locked device they only say how many.
+
+**What the lock is for.** It keeps out people who pass by. It doesn't protect against somebody
+who starts other software on the device or takes its disk: that takes Secure Boot and an
+encrypted data partition (D15).
+
+**A guard that runs as root.** `sunday-guard` (`ui/guard/`) holds the consoles, sleeps, restarts
+and switches off. Home runs as `sunday-ui`, which may do none of these.
+- **PROVEN (linux 7.3.7, `vt_ioctl.c`):** `VT_LOCKSWITCH` makes every later switch of consoles
+  fail, also logind's and the maintenance login's, until `VT_UNLOCKSWITCH`. Both need
+  `CAP_SYS_TTY_CONFIG`.
+- **PROVEN (systemd 262.2, logind):** without polkit, only the user root may ask logind to
+  suspend, restart or switch off. That is why the guard is root, with no other right of root's
+  than that one.
+- While the device is locked, Home's console is on the screen and stays there. Sessions go on
+  behind it. Home's lock screen shows nothing of them.
+- Home tells the guard that the key was right, over a socket that only Home's user may use. Its
+  sessions run as the same user. So a fault in one of Sunday's programs that lets a machine run
+  code here could also unlock the device. Nothing that runs on the machines themselves can.
+- Two files say how things are: `owned` in `/var/lib/sunday-guard` while somebody is signed in,
+  and `unlocked` in `/run/sunday-guard`. With the first and without the second it is locked. So
+  neither a crash nor a restart unlocks anything. Home shows nothing before it has heard from the
+  guard, and the maintenance login starts after the guard is ready.
+- logind waits up to 5 seconds before a sleep for the guard, which locks and gives Home 2 seconds
+  to draw the lock screen. So the first thing on the screen after a sleep is the lock.
+
+**Unlocking needs no network.** After a sleep the Wi-Fi isn't back yet, so the server can't be
+asked whether a signature is right. Sunday checks it itself. The server never hands out a key's
+public half, but an ES256 signature that the server accepted leaves at most four keys that can
+have made it. Sunday remembers those at sign-in (`keys` in `account.json`), makes a new random
+challenge to unlock, and takes the signature if one of them fits (`ui/src/known.rs`). A stranger's
+key knows nothing of the credential, so it can't even answer. Without a network it also can't
+learn that the server has ended the session: the device unlocks, and asks for the key again once
+the server has said so. A person who signed in before this existed has no keys remembered, and
+unlocks once by signing in.
+
+**Sleep in the kernel.** The firmware offers S3 and asks for s2idle (device log, 2026-12-09), so
+that is what is used. The arch default config has neither `INTEL_IDLE` nor `INTEL_PMC_CORE`,
+which the deep states of this processor and chipset need; both are in the fragment now.
+`sunday-report` shows how long the chipset itself slept. If that stays at 0, the battery empties
+quickly in a sleep.
+
+**Still to verify on the Framework:** all of the guard's work on the device itself. A build host
+shows only the decisions (tests) and the screens (with `examples/fake-guard.rs`).
+
 ## Open questions
 
 - **Rust GUI toolkit:** decided, iced (D7). Still to show: displaying `on_rgba` frames
@@ -1402,8 +1465,6 @@ is public, and Sunday's has no remote, so nobody else could build the port as it
   disk, which would make an installer step necessary? Phase 0 is USB-only.
 - **Persistent machine ID** (D16), **TPM-bound `/var` encryption** (D15), and **a
   confirmation step for powerwash** (D15).
-- **Power keys and lid (D23):** what should the power button, the lid and the
-  suspend keys do? logind ignores them for now.
 - **Time zone (D23):** the clock shows UTC. Where does the time zone come from: a
   Settings choice, or the network?
 - **Wi-Fi (D14):** does Sunday need Enterprise (802.1X) networks, or only Personal

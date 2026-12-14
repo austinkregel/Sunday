@@ -1,0 +1,17 @@
+[Unit]
+Description=Sunday's guard: where Home talks to it
+
+[Socket]
+# ui/guard/src/lib.rs: socket
+ListenStream=/run/sunday-guard/home
+# Home runs as this user; nobody else may unlock the device or switch it off.
+SocketUser=sunday-ui
+SocketGroup=sunday-ui
+SocketMode=0600
+DirectoryMode=0755
+Accept=no
+# Without it nothing can be unlocked, so systemd must not give up on it.
+TriggerLimitIntervalSec=0
+
+[Install]
+WantedBy=sockets.target

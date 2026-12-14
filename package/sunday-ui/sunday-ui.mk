@@ -13,7 +13,9 @@ SUNDAY_UI_DEPENDENCIES = host-pkgconf udev
 # A development build tree on this machine is not part of the source
 SUNDAY_UI_OVERRIDE_SRCDIR_RSYNC_EXCLUSIONS = --exclude=/target
 
-SUNDAY_UI_CARGO_BUILD_OPTS = --features gpu
+# Home, and the guard, which is a package of its own in the same workspace
+SUNDAY_UI_CARGO_BUILD_OPTS = --package sunday-ui --features sunday-ui/gpu --package sunday-guard
+# Buildroot installs the package in the folder itself, Home. The guard is below.
 SUNDAY_UI_CARGO_INSTALL_OPTS = --features gpu
 
 # A local package is rsynced, not downloaded, so Buildroot's download-time
@@ -51,6 +53,12 @@ define SUNDAY_UI_USERS
 	sunday-ui -1 sunday-ui -1 * - - netdev Sunday UI
 endef
 
+define SUNDAY_UI_INSTALL_GUARD
+	$(INSTALL) -D -m 0755 $(@D)/target/$(RUSTC_TARGET_NAME)/$(if $(BR2_ENABLE_DEBUG),debug,release)/sunday-guard \
+		$(TARGET_DIR)/usr/bin/sunday-guard
+endef
+SUNDAY_UI_POST_INSTALL_TARGET_HOOKS += SUNDAY_UI_INSTALL_GUARD
+
 define SUNDAY_UI_INSTALL_PAM
 	$(INSTALL) -D -m 0644 $(SUNDAY_UI_PKGDIR)/sunday-ui.pam \
 		$(TARGET_DIR)/usr/lib/pam.d/sunday-ui
@@ -60,6 +68,10 @@ SUNDAY_UI_POST_INSTALL_TARGET_HOOKS += SUNDAY_UI_INSTALL_PAM
 define SUNDAY_UI_INSTALL_INIT_SYSTEMD
 	$(INSTALL) -D -m 0644 $(SUNDAY_UI_PKGDIR)/sunday-ui.service \
 		$(TARGET_DIR)/usr/lib/systemd/system/sunday-ui.service
+	$(INSTALL) -D -m 0644 $(SUNDAY_UI_PKGDIR)/sunday-guard.service \
+		$(TARGET_DIR)/usr/lib/systemd/system/sunday-guard.service
+	$(INSTALL) -D -m 0644 $(SUNDAY_UI_PKGDIR)/sunday-guard.socket \
+		$(TARGET_DIR)/usr/lib/systemd/system/sunday-guard.socket
 	$(INSTALL) -D -m 0644 $(SUNDAY_UI_PKGDIR)/50-sunday-ui.preset \
 		$(TARGET_DIR)/usr/lib/systemd/system-preset/50-sunday-ui.preset
 	$(INSTALL) -D -m 0644 $(SUNDAY_UI_PKGDIR)/sunday-ui-stopped.service \

@@ -26,6 +26,21 @@ struct Saved {
     /// The account by machine, as the server knows the machine.
     #[serde(default)]
     logins: BTreeMap<String, String>,
+    /// The security keys that have signed this person in here.
+    #[serde(default)]
+    keys: Vec<Known>,
+}
+
+/// A security key that can unlock this device without the network. Nothing in it is secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Known {
+    /// What the key calls the sign-in that it was registered for.
+    pub credential: Vec<u8>,
+    /// Who it was registered with, and the page that asked.
+    pub relying_party: String,
+    pub origin: String,
+    /// Its public key is one of these.
+    pub public: Vec<Vec<u8>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -59,6 +74,9 @@ impl Account {
     }
 
     pub fn set_email(&mut self, email: String) {
+        if self.saved.email.as_ref() != Some(&email) {
+            self.saved.keys.clear();
+        }
         self.saved.email = Some(email);
         self.save();
     }
@@ -69,6 +87,17 @@ impl Account {
 
     pub fn set_session(&mut self, cookie: Option<String>) {
         self.saved.session = cookie.map(|cookie| Session { server: self.server.clone(), cookie });
+        self.save();
+    }
+
+    /// The keys that unlock the device for this person.
+    pub fn keys(&self) -> &[Known] {
+        &self.saved.keys
+    }
+
+    pub fn set_key(&mut self, key: Known) {
+        self.saved.keys.retain(|known| known.credential != key.credential);
+        self.saved.keys.push(key);
         self.save();
     }
 
@@ -151,6 +180,21 @@ mod tests {
         assert_eq!(Account::load(&dir, "https://a.example").unwrap().session(), None);
         let access = Access { server: Server::parse("https://a.example").unwrap(), state_directory: dir };
         assert_eq!((access.login("a1").as_deref(), access.login("b2")), (Some("ada"), None));
+    }
+
+    #[test]
+    fn keys_belong_to_the_person() {
+        let dir = crate::testing::temporary_directory("keys");
+        let mut account = Account::load(&dir, "https://a.example").unwrap();
+        let key = |credential, public| Known { credential: vec![credential], relying_party: "a".into(), origin: "https://a".into(), public: vec![vec![public]] };
+        account.set_email("person@example.com".into());
+        account.set_key(key(1, 1));
+        account.set_key(key(2, 2));
+        account.set_key(key(1, 3));
+        account.set_email("person@example.com".into());
+        assert_eq!(Account::load(&dir, "https://a.example").unwrap().keys(), [key(2, 2), key(1, 3)]);
+        account.set_email("another@example.com".into());
+        assert_eq!(Account::load(&dir, "https://a.example").unwrap().keys(), []);
     }
 
     /// Before there were terminals.

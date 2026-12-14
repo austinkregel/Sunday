@@ -27,10 +27,14 @@ config BR2_PACKAGE_SUNDAY_UI
 	select BR2_PACKAGE_XKEYBOARD_CONFIG
 	# The hand over buttons and the text pointer over fields (D25)
 	select BR2_PACKAGE_ADWAITA_CURSORS
+	# Keeps the brightness that was chosen (D30)
+	select BR2_PACKAGE_SYSTEMD_BACKLIGHT
 	select BR2_PACKAGE_REBASE # Home offers it (D29)
 	help
 	  Sunday's own screens (ui/ in this tree), built with the gpu
-	  renderer and started full screen under Cage on tty1.
+	  renderer and started full screen under Cage on tty1. With it
+	  comes sunday-guard, which locks the device, puts it to sleep
+	  and switches it off.
 
 	  The server it signs in to is read from local/server.env in this
 	  tree, which is not in git. The build stops if it is missing.

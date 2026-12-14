@@ -37,6 +37,16 @@ CONFIG_MAC80211=m
 CONFIG_IWLWIFI=m
 CONFIG_IWLMVM=m
 
+# Sleep (docs/decisions.md D30). The firmware asks for s2idle: sleeping by idling deeply.
+# intel_idle knows the processor's deepest idle states. The PMC driver helps the chipset into
+# its own (S0ix) and counts the time spent there, which sunday-report shows. It needs the PMT
+# and VSEC drivers.
+CONFIG_INTEL_IDLE=y
+CONFIG_X86_PLATFORM_DEVICES=y
+CONFIG_INTEL_VSEC=y
+CONFIG_INTEL_PMT_TELEMETRY=y
+CONFIG_INTEL_PMC_CORE=y
+
 # CPU microcode, applied at early boot. With no initramfs it is built into the
 # kernel: the early loader looks up intel-ucode/<family>-<model>-<stepping>
 # (arch/x86/kernel/cpu/microcode/intel.c). 06-9a-03 is this device's i7-1260P

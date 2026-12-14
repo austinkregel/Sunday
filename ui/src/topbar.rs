@@ -8,9 +8,10 @@ use iced::{Alignment, Border, Element, Length};
 
 use crate::Message;
 use crate::battery::{Charge, Reading};
-use crate::icons::{Icon, icon};
+use crate::icons::{Icon, drawn, icon};
 use crate::join::Wifi;
 use crate::model::{Control, Model};
+use crate::power;
 use crate::style::tokens::{radius, size, space as sp, text_style as ts};
 use crate::style::{PALETTE, styled, styled_weight};
 use crate::widgets::focus_ring;
@@ -26,13 +27,16 @@ pub fn view<'a>(here: Element<'a, Message>, clock: &'a str, battery: Option<Read
     let mut bar = row![here, space().width(Length::Fill)]
         .spacing(sp::S4)
         .align_y(Alignment::Center);
-    if model.wifi.known() {
+    if model.wifi.known() && model.lock.is_known() {
         bar = bar.push(network_item(model));
     }
     if let Some(reading) = battery {
         bar = bar.push(battery_item(reading));
     }
     bar = bar.push(item(None, styled_weight(clock, ts::CAPTION, Weight::Semibold)));
+    if model.lock.is_known() {
+        bar = bar.push(power_item(model));
+    }
     container(bar)
         .height(size::TOPBAR_HEIGHT)
         .padding([0.0, sp::S4])
@@ -83,7 +87,17 @@ fn network_state(wifi: &Wifi) -> (Option<Icon>, &str) {
 fn network_item(model: &Model) -> Element<'_, Message> {
     let (glyph, label) = network_state(&model.wifi);
     let here = model.wifi.screen().is_some();
-    let control = button(container(inside(glyph.map(|g| icon(g, ICON, PALETTE.ink)), styled(label, ts::CAPTION))).center_y(Length::Fill))
+    pressed(inside(glyph.map(|g| icon(g, ICON, PALETTE.ink)), styled(label, ts::CAPTION)), here, model.focus, Control::Network)
+}
+
+/// Opens the power menu.
+fn power_item(model: &Model) -> Element<'_, Message> {
+    pressed(drawn(power::POWER, ICON, PALETTE.ink), model.lock.menu.is_some(), model.focus, Control::Power)
+}
+
+/// An item that opens something, and has a fill while that is `here`.
+fn pressed<'a>(inside: impl Into<Element<'a, Message>>, here: bool, focus: Option<Control>, opens: Control) -> Element<'a, Message> {
+    let control = button(container(inside).center_y(Length::Fill))
         .height(ITEM_HEIGHT)
         .padding([0.0, sp::S2])
         .style(move |_, status| {
@@ -99,8 +113,8 @@ fn network_item(model: &Model) -> Element<'_, Message> {
                 ..button::Style::default()
             }
         })
-        .on_press_maybe((!here).then_some(Message::Press(Control::Network)));
-    focus_ring(control, radius::MD, model.focus == Some(Control::Network))
+        .on_press_maybe((!here).then_some(Message::Press(opens)));
+    focus_ring(control, radius::MD, focus == Some(opens))
 }
 
 /// Icon for a level, from the TopBar steps.

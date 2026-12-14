@@ -1,5 +1,5 @@
 [workspace]
-members = ["kit"]
+members = ["guard", "kit"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,7 +13,7 @@ async-io = "2.6"
 iced = { version = "0.14", default-features = false, features = ["svg", "advanced"] }
 jiff = "1.1"
 log = "0.4"
-rustix = { version = "1.1", features = ["event", "fs", "process"] }
+rustix = { version = "1.1", features = ["event", "fs", "process", "rand"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0", features = ["raw_value"] }
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
@@ -42,6 +42,7 @@ gpu = ["iced/wgpu"]
 software = ["iced/tiny-skia"]
 
 [dependencies]
+sunday-guard = { path = "guard" }
 sunday-kit = { path = "kit" }
 iced = { workspace = true, features = ["wayland", "crisp", "smol"] }
 jiff.workspace = true
@@ -57,6 +58,10 @@ url.workspace = true
 percent-encoding = "2.3"
 base64 = "0.22"
 sha2 = "0.10"
+# Checks on the device that a key is the one that signed in before (src/known.rs). The
+# version that authenticator uses.
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+ecdsa = { version = "0.16", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 # iwd, the Wi-Fi service

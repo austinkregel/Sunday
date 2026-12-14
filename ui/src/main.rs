@@ -32,12 +32,16 @@ mod clock;
 mod desk;
 #[cfg(test)]
 mod fake_iwd;
+mod guard;
 mod home;
 mod join;
 mod key;
+mod known;
+mod lock;
 mod model;
 mod networks;
 mod panel;
+mod power;
 mod session;
 mod sessions;
 mod signin;
@@ -53,7 +57,6 @@ use std::time::Duration;
 
 use iced::keyboard::{self, key::Named};
 use iced::widget::operation::{self, RelativeOffset};
-use iced::widget::column;
 use iced::{Element, Event, Subscription, Task, event, mouse, time, window};
 
 use sunday_kit::environment::{access, required, scale};
@@ -65,7 +68,6 @@ use clock::Clock;
 use desk::Towards;
 use join::{Row, Screen};
 use model::{Control, Model, Now, Phase, Press};
-use style::tokens::text_style;
 
 const NETWORK_INTERFACES: &str = "/sys/class/net";
 const LIGHTS: &str = "/sys/class/leds";
@@ -76,6 +78,9 @@ pub enum Message {
     Worker(worker::Event),
     Wifi(wifi::Event),
     Sessions(sessions::Event),
+    Guard(guard::Event),
+    /// The screen is about to be drawn.
+    Frame,
     /// The text field changed.
     Typed(String),
     Press(Control),
@@ -149,6 +154,8 @@ impl State {
             Message::Worker(event) => self.model.hear(event, self.now),
             Message::Wifi(event) => self.model.hear_wifi(event, self.now),
             Message::Sessions(event) => self.model.hear_sessions(event, self.now),
+            Message::Guard(event) => self.model.hear_guard(event, self.now),
+            Message::Frame => self.model.lock.frame(),
             Message::Typed(text) => self.model.typed(text),
             Message::Press(control) => self.model.press(control),
             Message::PressIn(press) => self.model.press_in(press),
@@ -198,20 +205,16 @@ impl State {
             battery,
             model: &self.model,
         };
-        match self.model.wifi.screen() {
-            Some(Screen::List) => return networks::list(panel()),
-            Some(Screen::Password(entry)) => return networks::password(panel(), entry, self.caps_lock),
-            Some(Screen::Name { typed, problem }) => return networks::name(panel(), typed, problem.as_deref()),
-            None => {}
-        }
-        match &self.model.phase {
-            Phase::Starting => {
-                let here = style::styled("Sunday", text_style::LABEL).into();
-                column![topbar::view(here, &self.clock_label, battery, &self.model)].into()
-            }
-            Phase::Email { typed, problem } => panel::email(panel(), typed, problem.as_deref()),
-            Phase::Key(key) => panel::key(panel(), key),
-            Phase::Home { list } => home::view(home::View {
+        let screen = match (self.model.wifi.screen(), &self.model.phase) {
+            _ if !self.model.lock.is_known() => panel::starting(panel()),
+            (Some(Screen::List), _) => networks::list(panel()),
+            (Some(Screen::Password(entry)), _) => networks::password(panel(), entry, self.caps_lock),
+            (Some(Screen::Name { typed, problem }), _) => networks::name(panel(), typed, problem.as_deref()),
+            (None, Phase::Starting) => panel::starting(panel()),
+            (None, Phase::Email { typed, problem }) => panel::email(panel(), typed, problem.as_deref()),
+            (None, Phase::Key(key)) => panel::key(panel(), key),
+            (None, Phase::Home { .. }) if self.model.locked_screen() => panel::locked(panel()),
+            (None, Phase::Home { list }) => home::view(home::View {
                 clock: &self.clock,
                 clock_label: &self.clock_label,
                 battery,
@@ -219,6 +222,10 @@ impl State {
                 list: list.as_ref(),
                 now: self.now.calendar,
             }),
+        };
+        match &self.model.lock.menu {
+            Some(menu) => power::over(screen, menu, &self.model),
+            None => screen,
         }
     }
 
@@ -230,6 +237,8 @@ impl State {
             Subscription::run_with(self.setup.clone(), worker::start).map(Message::Worker),
             Subscription::run(wifi::start).map(Message::Wifi),
             Subscription::run(sessions::start).map(Message::Sessions),
+            Subscription::run(guard::start).map(Message::Guard),
+            if self.model.lock.is_uncovered() { window::frames().map(|_| Message::Frame) } else { Subscription::none() },
             event::listen_with(input),
         ])
     }
@@ -257,7 +266,7 @@ fn input(event: Event, status: event::Status, _: window::Id) -> Option<Message> 
             _ => None,
         },
         Event::Keyboard(keyboard::Event::KeyPressed { key: keyboard::Key::Character(_), text: Some(text), modifiers, .. })
-            if !used && !modifiers.command() && !modifiers.alt() =>
+            if !used && !modifiers.command() && !modifiers.alt() && !modifiers.logo() =>
         {
             Some(Message::Letters(text.to_string()))
         }

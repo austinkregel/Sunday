@@ -1,0 +1,45 @@
+[Unit]
+Description=Sunday's guard (lock, sleep, power and brightness)
+# docs/decisions.md D30
+Requires=sunday-guard.socket
+After=sunday-guard.socket
+Wants=dbus.socket systemd-logind.service
+After=dbus.socket systemd-logind.service
+# It is ready once a locked device is held on Home's console. Only then may anything else
+# be opened on another one, such as the maintenance login on tty12.
+Wants=getty-pre.target
+Before=getty-pre.target sunday-ui.service
+# Without it nothing can be unlocked, so systemd must not give up on it.
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/sunday-guard
+Environment=RUST_LOG=info
+SyslogIdentifier=sunday-guard
+# It comes back as locked as it was (ui/guard/src/main.rs).
+Restart=always
+RestartSec=500ms
+# Whether somebody is signed in; on the data partition, so a powerwash forgets it
+StateDirectory=sunday-guard
+StateDirectoryMode=0700
+# The socket, and that the device was unlocked since it was started
+RuntimeDirectory=sunday-guard
+RuntimeDirectoryPreserve=yes
+
+# Root, because logind lets nobody else switch the device off without polkit (D30), and the
+# only right of root's that it needs besides is to hold the consoles.
+CapabilityBoundingSet=CAP_SYS_TTY_CONFIG
+NoNewPrivileges=yes
+# /sys stays writable: the brightness is there.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+KeyringMode=private
+
+[Install]
+WantedBy=multi-user.target

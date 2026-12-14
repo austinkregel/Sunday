@@ -13,12 +13,15 @@ use iced::futures::channel::mpsc::{UnboundedSender, unbounded};
 
 use crate::account::{Access, Account};
 use crate::key::{KeyError, SecurityKey, UsbKeys};
+use crate::known;
 use crate::server::{ListError, Machine, Server};
-use crate::signin::{self, SignInError, Step};
+use crate::signin::{self, SignInError, SignedIn, Step};
 use crate::threads::{AbortOnPanic, Backoff};
 
 /// How long a fetched machine list stands before the next one.
 const REFRESH: Duration = Duration::from_secs(5);
+/// How long one request to a key that unlocks the device stands before the next one.
+const UNLOCK_ROUND: Duration = Duration::from_secs(60);
 /// The longest wait between tries that fail, in seconds.
 const LONGEST_WAIT: u64 = 30;
 
@@ -32,6 +35,11 @@ pub enum Command {
     Retry,
     /// Remember the account used on this machine.
     Login { machine: String, account: String },
+    /// The device is locked, or not any more. Until a key unlocks it, nothing else is done.
+    Locked(bool),
+    /// Unlock by signing in again (true), as with a key that is new here, or with a key that
+    /// is known.
+    Anew(bool),
 }
 
 #[derive(Debug, Clone)]
@@ -50,6 +58,10 @@ pub enum Event {
     Stopped(String),
     /// There is a session; the machine list follows.
     SignedIn,
+    /// Waiting for a key that unlocks the device.
+    Unlocking { email: String },
+    /// The person has shown that it is them.
+    Unlocked,
     Machines(Vec<Machine>),
     /// A request to the server is starting.
     Trying,
@@ -105,6 +117,11 @@ struct Worker<K> {
     backoff: Backoff,
     /// Set while the email is being asked for, with the reason if there is one.
     asking: Option<Option<String>>,
+    locked: bool,
+    /// The person wants to sign in again to unlock it.
+    anew: bool,
+    /// The server has said that the session is over, while the device was locked.
+    expired: Arc<AtomicBool>,
 }
 
 impl<K: SecurityKey> Worker<K> {
@@ -121,6 +138,9 @@ impl<K: SecurityKey> Worker<K> {
             interrupt: interrupt.clone(),
             backoff: Backoff::up_to(LONGEST_WAIT),
             asking: None,
+            locked: false,
+            anew: false,
+            expired: Arc::default(),
         };
         worker.tell(Event::Ready(Handle { commands: sender, interrupt }));
         worker.tell(Event::Logins(worker.account.logins().clone()));
@@ -143,9 +163,18 @@ impl<K: SecurityKey> Worker<K> {
         while let Ok(command) = self.commands.try_recv() {
             self.apply(command);
         }
+        // Then signing in is what unlocks it, with one touch for both.
+        if self.expired.swap(false, Ordering::SeqCst) {
+            self.account.set_session(None);
+        }
         if let Some(session) = self.account.session().map(str::to_owned) {
-            self.list_machines(&session);
-            return;
+            match (self.locked, self.account.email().map(str::to_owned)) {
+                (false, _) => return self.list_machines(&session),
+                (true, Some(email)) if self.asking.is_none() => {
+                    return if self.anew || self.account.keys().is_empty() { self.sign_in(&email) } else { self.unlock(email, session) };
+                }
+                (true, _) => {}
+            }
         }
         match (self.asking.clone(), self.account.email().map(str::to_owned)) {
             (None, Some(email)) => self.sign_in(&email),
@@ -167,6 +196,8 @@ impl<K: SecurityKey> Worker<K> {
             Command::ChangeEmail => self.asking = Some(None),
             Command::Retry => {}
             Command::Login { machine, account } => self.account.set_login(machine, account),
+            Command::Locked(locked) => (self.locked, self.anew) = (locked, false),
+            Command::Anew(anew) => self.anew = anew,
         }
     }
 
@@ -208,6 +239,52 @@ impl<K: SecurityKey> Worker<K> {
         }
     }
 
+    /// Waits for a touch of a key that has signed in here before. This needs no network.
+    fn unlock(&mut self, email: String, session: String) {
+        self.tell(Event::Unlocking { email });
+        self.ask_whether_expired(session);
+        let events = self.events.clone();
+        let result = known::unlock(self.account.keys(), &mut self.key, UNLOCK_ROUND, &self.interrupt, &mut |step| {
+            let _ = events.unbounded_send(Event::Step(step));
+        });
+        match result {
+            Ok(key) => {
+                log::info!("unlocked");
+                self.account.set_key(key);
+                self.unlocked();
+            }
+            Err(KeyError::TimedOut | KeyError::Interrupted) => {}
+            Err(KeyError::NotRegistered) => self.tell(Event::UnknownKey),
+            Err(e) => self.stopped(&SignInError::Key(e)),
+        }
+    }
+
+    /// Without waiting for the answer: there may be no network, and the key has to work anyway.
+    fn ask_whether_expired(&self, session: String) {
+        let (server, expired, interrupt) = (self.server.clone(), self.expired.clone(), self.interrupt.clone());
+        let ask = move || {
+            if server.machines(&session) == Err(ListError::SignedOut) {
+                expired.store(true, Ordering::SeqCst);
+                interrupt.store(true, Ordering::SeqCst);
+            }
+        };
+        thread::Builder::new().name("expired".into()).spawn(ask).expect("cannot start a thread to ask the server");
+    }
+
+    fn unlocked(&mut self) {
+        if std::mem::take(&mut self.locked) {
+            self.anew = false;
+            self.tell(Event::Unlocked);
+        }
+    }
+
+    /// It can't go on by itself.
+    fn stopped(&mut self, why: &SignInError) {
+        log::error!("sign-in stopped: {why:?}");
+        self.tell(Event::Stopped(why.to_string()));
+        self.wait(None);
+    }
+
     fn sign_in(&mut self, email: &str) {
         self.tell(Event::SigningIn { email: email.to_owned() });
         self.tell(Event::Trying);
@@ -216,10 +293,14 @@ impl<K: SecurityKey> Worker<K> {
             let _ = events.unbounded_send(Event::Step(step));
         });
         match result {
-            Ok(session) => {
+            Ok(SignedIn { session, key }) => {
                 log::info!("signed in to {}", self.server.host());
                 self.backoff.reset();
                 self.account.set_session(Some(session));
+                if let Some(key) = key {
+                    self.account.set_key(key);
+                }
+                self.unlocked();
             }
             // The challenge has a time limit, so a long wait takes a new one now and then.
             Err(SignInError::Key(KeyError::TimedOut | KeyError::Interrupted)) => self.backoff.reset(),
@@ -229,11 +310,80 @@ impl<K: SecurityKey> Worker<K> {
             }
             Err(SignInError::Unreachable { host, reason }) => self.failed(host, reason),
             Err(SignInError::Email(reason)) => self.asking = Some(Some(reason)),
-            Err(e) => {
-                log::error!("sign-in stopped: {e:?}");
-                self.tell(Event::Stopped(e.to_string()));
-                self.wait(None);
-            }
+            Err(e) => self.stopped(&e),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::known::tests::{SoftKey, signed_in_with};
+    use crate::testing::temporary_directory;
+    use iced::futures::channel::mpsc::UnboundedReceiver;
+
+    /// Somebody who has signed in with the first of these keys, and has the second in hand. The
+    /// server can't be reached.
+    fn worker(name: &str, used: u8, in_hand: u8) -> (Worker<SoftKey>, UnboundedReceiver<Event>, Handle) {
+        let setup = Access { server: Server::parse("http://localhost:1").unwrap(), state_directory: temporary_directory(name) };
+        let mut account = Account::load(&setup.state_directory, &setup.server.origin()).unwrap();
+        account.set_email("sam@example.com".into());
+        account.set_session(Some("cookie".into()));
+        account.set_key(signed_in_with(&SoftKey::new(used)));
+        let (events, mut stream) = unbounded();
+        let worker = Worker::new(setup, SoftKey::new(in_hand), events);
+        let Ok(Event::Ready(handle)) = stream.try_recv() else { panic!("it starts with its handle") };
+        (worker, stream, handle)
+    }
+
+    fn said(stream: &mut UnboundedReceiver<Event>) -> Vec<String> {
+        std::iter::from_fn(|| stream.try_recv().ok()).map(|event| format!("{event:?}")).collect()
+    }
+
+    #[test]
+    fn a_known_key_unlocks_without_the_network() {
+        let (mut worker, mut stream, handle) = worker("unlocks", 1, 1);
+        handle.send(Command::Locked(true));
+        worker.turn();
+        let said = said(&mut stream);
+        assert_eq!(said[1..], ["Heard", r#"Unlocking { email: "sam@example.com" }"#, "Step(InsertKey)", "Step(TouchKey)", "Step(Checking)", "Unlocked"]);
+        assert!(!worker.locked);
+        assert_eq!(worker.account.keys()[0].public.len(), 1);
+    }
+
+    #[test]
+    fn another_key_does_not() {
+        let (mut worker, mut stream, handle) = worker("another", 1, 2);
+        handle.send(Command::Locked(true));
+        worker.turn();
+        assert_eq!(said(&mut stream).last().unwrap(), "UnknownKey");
+        assert!(worker.locked);
+    }
+
+    /// It signs in again for that, which takes the server.
+    #[test]
+    fn a_new_key_needs_the_server() {
+        let (mut worker, mut stream, handle) = worker("anew", 1, 1);
+        handle.send(Command::Locked(true));
+        handle.send(Command::Anew(true));
+        handle.send(Command::Retry);
+        worker.backoff = Backoff::up_to(0);
+        worker.turn();
+        let said = said(&mut stream);
+        assert!(said.contains(&r#"SigningIn { email: "sam@example.com" }"#.to_owned()), "{said:?}");
+        assert!(said.last().unwrap().starts_with("Failed"), "{said:?}");
+        assert!(worker.locked);
+    }
+
+    /// One touch is enough in the morning, when the session is over too.
+    #[test]
+    fn signing_in_unlocks_when_the_session_is_over() {
+        let (mut worker, mut stream, handle) = worker("over", 1, 1);
+        handle.send(Command::Locked(true));
+        worker.expired.store(true, Ordering::SeqCst);
+        worker.backoff = Backoff::up_to(0);
+        worker.turn();
+        assert!(said(&mut stream).iter().any(|event| event.starts_with("SigningIn")));
+        assert_eq!(worker.account.session(), None);
     }
 }

@@ -20,7 +20,9 @@ use ureq::http::Response;
 use ureq::{Agent, Body};
 use url::Url;
 
+use crate::account::Known;
 use crate::key::{Answer, KeyError, Request, SecurityKey};
+use crate::known;
 use crate::server::{self, SESSION_COOKIE, Server};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
@@ -105,14 +107,28 @@ struct ClientData<'a> {
     cross_origin: bool,
 }
 
-/// Signs in and returns the server's session cookie.
+/// `challenge` is in the form it was given in, base64 for addresses.
+pub fn client_data(challenge: &str, origin: &str) -> String {
+    let data = ClientData { r#type: "webauthn.get", challenge, origin, cross_origin: false };
+    serde_json::to_string(&data).expect("plain strings")
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct SignedIn {
+    /// The server's session cookie.
+    pub session: String,
+    /// What recognises the key again without the server, if its kind allows that.
+    pub key: Option<Known>,
+}
+
+/// Signs in with a touch.
 pub fn sign_in(
     server: &Server,
     email: &str,
     key: &mut dyn SecurityKey,
     interrupt: &AtomicBool,
     progress: &mut dyn FnMut(Step),
-) -> Result<String, SignInError> {
+) -> Result<SignedIn, SignInError> {
     // A fresh cookie jar each time: the provider's own session must not outlive this
     // sign-in, or the next one would not need a touch.
     let agent = server::agent(TIMEOUT);
@@ -125,13 +141,7 @@ pub fn sign_in(
     let origin = provider.origin().ascii_serialization();
 
     let options = challenge(&agent, &provider, email)?;
-    let client_data = serde_json::to_string(&ClientData {
-        r#type: "webauthn.get",
-        challenge: &options.challenge,
-        origin: &origin,
-        cross_origin: false,
-    })
-    .expect("plain strings");
+    let client_data = client_data(&options.challenge, &origin);
     let request = key_request(&options, &provider, &origin, &client_data)?;
 
     progress(Step::InsertKey);
@@ -150,7 +160,9 @@ pub fn sign_in(
     }
     let session = agent.cookie_jar_lock().get(server.host(), "/", SESSION_COOKIE).map(|c| c.value().to_owned());
     match session {
-        Some(session) if end.status == 200 && end.url.origin().ascii_serialization() == server.origin() => Ok(session),
+        Some(session) if end.status == 200 && end.url.origin().ascii_serialization() == server.origin() => {
+            Ok(SignedIn { session, key: known::remember(&request, &answer) })
+        }
         _ => Err(SignInError::Unexpected(format!("expected to be signed in, got {end}"))),
     }
 }
@@ -342,10 +354,9 @@ mod tests {
 
     /// The exact form WebAuthn gives: field order matters to nobody, the values do.
     #[test]
-    fn client_data() {
-        let data = ClientData { r#type: "webauthn.get", challenge: "abc", origin: "https://a.example", cross_origin: false };
+    fn what_a_key_signs() {
         assert_eq!(
-            serde_json::to_string(&data).unwrap(),
+            client_data("abc", "https://a.example"),
             r#"{"type":"webauthn.get","challenge":"abc","origin":"https://a.example","crossOrigin":false}"#
         );
     }
@@ -463,7 +474,7 @@ mod tests {
             }
         }
 
-        fn run(email: &str, key: &mut TestKey, end: fn() -> String) -> (Result<String, SignInError>, Vec<Step>, String) {
+        fn run(email: &str, key: &mut TestKey, end: fn() -> String) -> (Result<SignedIn, SignInError>, Vec<Step>, String) {
             let signed = Arc::new(Mutex::new(String::new()));
             let server = serve(respond(signed.clone(), end));
             let mut steps = Vec::new();
@@ -480,7 +491,8 @@ mod tests {
         fn signs_in() {
             let mut key = TestKey { asked: None, result: Ok(()) };
             let (result, steps, signed) = run("sam+keys@example.com", &mut key, let_in);
-            assert_eq!(result, Ok("the-session".to_owned()));
+            // What this key answers with is no signature, so nothing is known of it.
+            assert_eq!(result, Ok(SignedIn { session: "the-session".to_owned(), key: None }));
             assert_eq!(steps, [Step::InsertKey, Step::TouchKey, Step::Checking]);
 
             // What the key signed is what the provider is told it signed.

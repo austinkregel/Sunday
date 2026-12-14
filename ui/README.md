@@ -12,6 +12,8 @@ machines there. Its screens, with their place in the design:
 | Home: sessions, Rebase and machines, and opening or ending a session | `src/home.rs` | `Home.dc.html`, `HomeEmpty.dc.html`, `Sessions.dc.html`, `SessionPicker.dc.html`, Dialog |
 | A terminal on a machine | `src/terminal.rs`, and `kit/src/terminal/` for the terminal itself | the `term-*` colours and `mono-body` |
 | Wi-Fi: the networks, then a password | `src/networks.rs` | `Main.dc.html`, `WiFiJoin.dc.html` |
+| The lock screen | `src/panel.rs` | none yet; made like SignIn |
+| The power menu | `src/power.rs` | none yet; made from ListRow and Dialog |
 | The top bar on all of them | `src/topbar.rs` | TopBar |
 
 The Wi-Fi list opens by itself before sign-in when there is no network. Later, the
@@ -39,7 +41,7 @@ D29). Rebase is built with it too, so it looks the same and needs no sign-in of 
 
 ## How it fits together
 
-Three threads do everything that waits. They send events to `src/model.rs`, which decides
+Four threads do everything that waits. They send events to `src/model.rs`, which decides
 what the screen shows. The screens only draw the model.
 
 | Thread | What it does |
@@ -47,9 +49,21 @@ what the screen shows. The screens only draw the model.
 | `src/worker.rs` | Signs in: the server (`src/signin.rs`, `kit/src/server.rs`) and the key (`src/key.rs`) |
 | `src/wifi.rs` | Talks to iwd over the system D-Bus: scans, joins, and answers iwd when it asks for a password |
 | `src/sessions.rs` | Starts sessions and hears from them |
+| `src/guard.rs` | Talks to the guard (below) |
 
-`src/join.rs` is the part of the model behind the Wi-Fi screens, and `src/desk.rs` the part
-behind sessions and the list of machines.
+`src/join.rs` is the part of the model behind the Wi-Fi screens, `src/desk.rs` the part
+behind sessions and the list of machines, and `src/lock.rs` the part behind the lock screen and
+the power menu.
+
+### The guard
+
+`guard/` is `sunday-guard`, the one program here that runs as root (decisions D30). It keeps the
+device locked, puts it to sleep and switches it off, and it reads the power button and the keys
+for brightness. Home tells it what the person wants, over `SUNDAY_RUN/sunday-guard/home`: `Ask`s
+one way and `Say`s the other (`guard/src/lib.rs`), each a line of JSON. `guard/src/watch.rs`
+decides, and its tests say how.
+
+Never run it on a build host: it would hold that computer's consoles, and could switch it off.
 
 ### Sessions
 
@@ -142,6 +156,13 @@ device, the screen then offers to delete it (decisions D27).
 
 With an empty `SUNDAY_RUN`, opening a session says that it can't be started: that takes the
 sockets and a logind that may switch consoles. Rebase is started as `rebase`, from the `PATH`.
+
+Home shows nothing before it has heard from the guard. A stand-in remembers whether the device is
+locked, and does nothing else (`examples/fake-guard.rs`; with `locked`, it starts locked):
+
+```bash
+SUNDAY_RUN=$PWD/target/run cargo run --features software --example fake-guard
+```
 
 Screenshot with `WAYLAND_DISPLAY=wayland-1 grim shot.png`.
 

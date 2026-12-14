@@ -3,7 +3,7 @@
 //! Cage, and not the maintenance login's console. It holds them until it is told to stop, also
 //! when the guard ends.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::unix::fs::OpenOptionsExt;
 use std::thread;
@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 
 use rustix::fs::OFlags;
 use rustix::ioctl::{IntegerSetter, NoArg, Opcode, ioctl};
+use sunday_guard::shown_console;
 
 const CONSOLE: &str = "/dev/tty0";
-const SHOWN: &str = "/sys/class/tty/tty0/active";
 const HOME: usize = 1;
 /// linux/vt.h
 const VT_ACTIVATE: Opcode = 0x5606;
@@ -33,7 +33,7 @@ impl Consoles {
     }
 
     fn is_home(&self) -> io::Result<bool> {
-        Ok(fs::read_to_string(SHOWN)?.trim() == format!("tty{HOME}"))
+        Ok(shown_console()? == format!("tty{HOME}"))
     }
 
     /// Puts Home's console on the screen.

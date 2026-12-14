@@ -68,6 +68,9 @@ serde_json.workspace = true
 zbus = { workspace = true, features = ["service"] }
 async-io.workspace = true
 
+# The sounds. Links ALSA's library.
+alsa = "0.12"
+
 [dev-dependencies]
 sunday-kit = { path = "kit", features = ["testing"] }
 # The stand-in server of the tests

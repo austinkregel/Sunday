@@ -11,6 +11,9 @@ config BR2_PACKAGE_SUNDAY_UI
 	depends on BR2_PACKAGE_ACL
 	depends on BR2_PACKAGE_IWD # the Wi-Fi screens talk to it over D-Bus (D26)
 	select BR2_PACKAGE_HOST_RUSTC
+	# Plays the sounds and sets the volume (D31)
+	select BR2_PACKAGE_ALSA_LIB
+	select BR2_PACKAGE_ALSA_LIB_MIXER
 	select BR2_PACKAGE_CA_CERTIFICATES # for HTTPS, read at run time
 	# PAMName= in its unit. Selected, not depended on: depending on it while
 	# selecting wayland makes a Kconfig dependency loop through util-linux.

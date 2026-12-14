@@ -55,6 +55,11 @@ pub fn end(run: &Path) -> io::Result<Option<Duration>> {
     }
 }
 
+/// Which console is on the screen, such as tty1.
+pub fn shown_console() -> io::Result<String> {
+    std::fs::read_to_string("/sys/class/tty/tty0/active").map(|name| name.trim().to_owned())
+}
+
 /// What Home asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -72,6 +77,16 @@ pub enum Ask {
     PowerOff,
 }
 
+/// What the volume keys do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Turn {
+    Up,
+    Down,
+    /// Off, or on again.
+    Off,
+}
+
 /// What the guard tells Home.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -80,6 +95,8 @@ pub enum Say {
     Locked(bool),
     /// The power button was pressed, and Home is on the screen.
     PowerButton,
+    /// A volume key was pressed, or is held.
+    Volume(Turn),
     /// The device has slept, and is awake again.
     Awake,
     /// Something that was asked for can't be done.

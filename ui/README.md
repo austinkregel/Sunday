@@ -60,11 +60,18 @@ the power menu.
 
 `guard/` is `sunday-guard`, the one program here that runs as root (decisions D30). It keeps the
 device locked, puts it to sleep and switches it off, and it reads the power button and the keys
-for brightness. Home tells it what the person wants, over `SUNDAY_RUN/sunday-guard/home`: `Ask`s
+for brightness and volume. The volume itself is Home's. Home tells it what the person wants, over `SUNDAY_RUN/sunday-guard/home`: `Ask`s
 one way and `Say`s the other (`guard/src/lib.rs`), each a line of JSON. `guard/src/watch.rs`
 decides, and its tests say how.
 
 Never run it on a build host: it would hold that computer's consoles, and could switch it off.
+
+### Sounds
+
+`src/cues.rs` says which of Chime's sounds goes with what, `src/model.rs` notices when, and
+`src/sound.rs` plays them with ALSA's library (decisions D22 and D31). `src/volume.rs` is the
+volume. Only the sounds for the battery and for a new session are played when Home's console, tty1,
+isn't on the screen. On a build host that is always so.
 
 ### Sessions
 
@@ -142,7 +149,8 @@ The notices about it are in `kit/src/battery.rs`, for every program that fills a
 
 ### On a build host
 
-Building needs libudev's development files (`libudev-dev` on Debian and Ubuntu). A key
+Building needs the development files of libudev and ALSA (`libudev-dev` and `libasound2-dev` on
+Debian and Ubuntu). A key
 plugged in to the build host works if udev lets your user open it.
 
 `tools/dev-display` starts a headless sway at the panel's size and serves it over VNC

@@ -1,6 +1,6 @@
 //! The keys that work everywhere, whatever is on the screen: the power button, Super+L, which
-//! locks, and those for brightness. And whether anybody uses the device at all: of everything else that is typed or
-//! touched, only that it happened goes any further.
+//! locks, and those for brightness and volume. And whether anybody uses the device at all: of
+//! everything else that is typed or touched, only that it happened goes any further.
 
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use rustix::fs::inotify;
 use rustix::io::Errno;
 use rustix::ioctl::{Getter, ioctl, opcode};
+use sunday_guard::Turn;
 
 use crate::watch::Heard;
 
@@ -29,6 +30,9 @@ const TOUCHPAD_AGAIN: Duration = Duration::from_secs(5);
 const EV_KEY: u16 = 1;
 const KEY_A: u16 = 30;
 const KEY_L: u16 = 38;
+const KEY_MUTE: u16 = 113;
+const KEY_VOLUMEDOWN: u16 = 114;
+const KEY_VOLUMEUP: u16 = 115;
 const KEY_POWER: u16 = 116;
 const KEY_LEFTMETA: u16 = 125;
 const KEY_RIGHTMETA: u16 = 126;
@@ -52,7 +56,7 @@ enum Device {
 
 fn device(keys: &Keys) -> Option<Device> {
     let has = |key: u16| keys[usize::from(key / 8)] & (1 << (key % 8)) != 0;
-    if [KEY_A, KEY_POWER, KEY_BRIGHTNESSDOWN, KEY_BRIGHTNESSUP].into_iter().any(has) {
+    if [KEY_A, KEY_POWER, KEY_BRIGHTNESSDOWN, KEY_BRIGHTNESSUP, KEY_MUTE, KEY_VOLUMEDOWN, KEY_VOLUMEUP].into_iter().any(has) {
         Some(Device::Keys)
     } else if [BTN_LEFT, BTN_TOUCH].into_iter().any(has) {
         Some(Device::Pointer)
@@ -79,6 +83,9 @@ fn key(event: &[u8; EVENT], held: &mut [bool; 2]) -> Option<Heard> {
         (EV_KEY, KEY_POWER, 1) => Some(Heard::PowerButton),
         (EV_KEY, KEY_BRIGHTNESSDOWN, 1 | 2) => Some(Heard::Brighter(false)),
         (EV_KEY, KEY_BRIGHTNESSUP, 1 | 2) => Some(Heard::Brighter(true)),
+        (EV_KEY, KEY_MUTE, 1) => Some(Heard::Volume(Turn::Off)),
+        (EV_KEY, KEY_VOLUMEDOWN, 1 | 2) => Some(Heard::Volume(Turn::Down)),
+        (EV_KEY, KEY_VOLUMEUP, 1 | 2) => Some(Heard::Volume(Turn::Up)),
         _ => None,
     }
 }
@@ -173,6 +180,7 @@ mod tests {
     fn knows_which_devices_matter() {
         assert_eq!(device(&keys(&[KEY_A, KEY_POWER])), Some(Device::Keys));
         assert_eq!(device(&keys(&[KEY_BRIGHTNESSUP])), Some(Device::Keys));
+        assert_eq!(device(&keys(&[KEY_MUTE])), Some(Device::Keys), "a headset");
         assert_eq!(device(&keys(&[BTN_LEFT, BTN_TOUCH])), Some(Device::Pointer));
         assert_eq!(device(&keys(&[])), None, "a lid, or the socket for headphones");
     }
@@ -184,6 +192,10 @@ mod tests {
         assert_eq!(key(&event(EV_KEY, KEY_POWER, 0)), None);
         assert_eq!(key(&event(EV_KEY, KEY_BRIGHTNESSUP, 2)), Some(Heard::Brighter(true)));
         assert_eq!(key(&event(EV_KEY, KEY_BRIGHTNESSDOWN, 1)), Some(Heard::Brighter(false)));
+        assert_eq!(key(&event(EV_KEY, KEY_VOLUMEUP, 2)), Some(Heard::Volume(Turn::Up)));
+        assert_eq!(key(&event(EV_KEY, KEY_VOLUMEDOWN, 1)), Some(Heard::Volume(Turn::Down)));
+        assert_eq!(key(&event(EV_KEY, KEY_MUTE, 1)), Some(Heard::Volume(Turn::Off)));
+        assert_eq!(key(&event(EV_KEY, KEY_MUTE, 2)), None, "it would go on and off");
         assert_eq!(key(&event(EV_KEY, KEY_A, 1)), None);
         assert_eq!(key(&event(3, KEY_POWER, 1)), None, "not a key");
     }

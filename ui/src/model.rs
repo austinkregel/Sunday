@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 
+use crate::cues::{self, Cue};
 use crate::desk::{self, Desk, RowButton, Sheet, Stop, Terminal, Towards};
 use crate::guard;
 use crate::join::{Row, Screen, Step as RowStep, Wifi};
@@ -14,14 +15,18 @@ use crate::lock::{Lock, Menu, Way};
 use crate::server::Machine;
 use crate::sessions;
 use crate::signin::Step;
-use crate::wifi;
+use crate::session::State;
+use crate::wifi::{self, JoinError};
 use crate::worker::{Command, Event, Handle};
+use crate::volume::Volume;
 use crate::zones::Zones;
 use sunday_guard::{Ask, Say};
 
 /// A server has to be silent for this long, or the network gone, before the screen says
 /// so: a short blip isn't worth an alarm.
 const OUTAGE_AFTER: Duration = Duration::from_secs(15);
+/// How long the volume is shown after it was changed.
+const VOLUME_FOR: Duration = Duration::from_secs(2);
 
 /// The controls a person can move to and press.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,10 +154,25 @@ pub struct Model {
     /// Commands the worker hasn't heard yet. Until it has, what it reports is about
     /// something the person has already moved on from.
     unheard: usize,
+    pub volume: Volume,
+    volume_until: Option<Instant>,
+    /// What there is to hear, until it is taken from here.
+    pub cues: Vec<Cue>,
+    battery: cues::Battery,
+    sounded: Sounded,
+}
+
+/// What was heard last, for what has an end that can be heard too.
+#[derive(Default)]
+struct Sounded {
+    no_network: bool,
+    /// Somebody joined a network, and the next thing is that it is there.
+    joined: bool,
+    no_server: bool,
 }
 
 impl Model {
-    pub fn new(zones: Zones) -> Model {
+    pub fn new(zones: Zones, volume: Volume) -> Model {
         Model {
             phase: Phase::Starting,
             focus: None,
@@ -168,6 +188,11 @@ impl Model {
             try_started: None,
             worker: None,
             unheard: 0,
+            volume,
+            volume_until: None,
+            cues: Vec::new(),
+            battery: cues::Battery::default(),
+            sounded: Sounded::default(),
         }
     }
 
@@ -333,7 +358,41 @@ impl Model {
             outage.shown = outage.shown || now.steady.duration_since(outage.since) >= OUTAGE_AFTER;
         }
         self.wifi.tick(now.steady, OUTAGE_AFTER, !matches!(self.phase, Phase::Home { .. }));
+        self.volume_until = self.volume_until.filter(|until| now.steady < *until);
         self.settle();
+        self.sound();
+    }
+
+    /// Whether to show the volume.
+    pub fn volume_changed(&self) -> bool {
+        self.volume_until.is_some()
+    }
+
+    /// What is heard about the network and the server. One cause is heard once: without a
+    /// network, nothing is said of the server, nor of the sessions that go with it.
+    fn sound(&mut self) {
+        let no_network = self.wifi.no_network();
+        if no_network && !self.sounded.no_network {
+            self.cues.push(Cue::NetworkLost);
+            self.sounded.no_network = true;
+        } else if self.wifi.online() && (self.sounded.no_network || self.sounded.joined) {
+            self.cues.push(Cue::NetworkThere);
+            (self.sounded.no_network, self.sounded.joined) = (false, false);
+        }
+        if self.outage().is_some() && !self.trying && !self.sounded.no_server {
+            self.cues.push(Cue::ServerLost);
+            self.sounded.no_server = true;
+        }
+    }
+
+    pub fn hear_battery(&mut self, news: crate::battery::News) {
+        self.cues.extend(self.battery.hear(news));
+    }
+
+    /// Nobody waits for the server any more.
+    fn forget_outage(&mut self) {
+        self.outage = None;
+        self.sounded.no_server = false;
     }
 
     /// Puts what the screen shows in order after a change.
@@ -356,13 +415,35 @@ impl Model {
     }
 
     pub fn hear_sessions(&mut self, event: sessions::Event, now: Now) {
+        let before: Vec<(u8, State)> = self.desk.tiles().map(|(slot, tile)| (slot, tile.state.clone())).collect();
         self.desk.hear(event);
+        for (slot, state) in before {
+            match (state, self.desk.tile(slot).map(|tile| &tile.state)) {
+                (State::Connecting, Some(State::Connected)) => self.cues.push(Cue::SessionConnected),
+                (State::Connected | State::Reconnecting { .. } | State::SignedOut { .. }, Some(State::Ended { .. })) if !self.wifi.no_network() => {
+                    self.cues.push(Cue::SessionDropped);
+                }
+                _ => {}
+            }
+        }
         self.tick(now);
     }
 
     pub fn hear_wifi(&mut self, event: wifi::Event, now: Now) {
         let joining = self.wifi.joining();
+        let answer = match &event {
+            wifi::Event::Answer { result, .. } => Some(result.clone()),
+            _ => None,
+        };
         let back = self.wifi.hear(event, now.steady);
+        match answer {
+            // An answer to something older changes nothing.
+            Some(_) if joining == self.wifi.joining() => {}
+            Some(Ok(())) => self.sounded.joined = true,
+            // That only asks for the password.
+            Some(Err(JoinError::NeedsPassword)) | None => {}
+            Some(Err(_)) => self.cues.push(Cue::JoinFailed),
+        }
         // It didn't work, and the panel waits for something else to be typed.
         if joining && !self.wifi.joining() && self.wifi.screen().is_some() && self.field().is_some() {
             self.focus = Some(Control::Field);
@@ -422,7 +503,7 @@ impl Model {
             },
             Event::Unlocking { email } => {
                 self.trying = false;
-                self.outage = None;
+                self.forget_outage();
                 if !matches!(self.phase, Phase::Home { .. }) {
                     self.phase = Phase::Home { list: None };
                 }
@@ -449,11 +530,17 @@ impl Model {
             }
             Event::Stopped(reason) => {
                 self.answered();
+                if matches!(self.phase, Phase::Key(_)) {
+                    self.cues.push(Cue::SignInFailed);
+                }
                 if let Some(key) = self.key() {
                     key.stopped = Some(reason);
                 }
             }
             Event::SignedIn => {
+                if matches!(self.phase, Phase::Key(_)) {
+                    self.cues.push(Cue::SignedIn);
+                }
                 if !matches!(self.phase, Phase::Home { .. }) {
                     self.phase = Phase::Home { list: None };
                 }
@@ -527,6 +614,10 @@ impl Model {
                 self.settle();
                 self.open_menu(Some(format!("Sunday can't {what}: {why}.")));
             }
+            guard::Event::Said(Say::Volume(turn)) => {
+                self.volume.turn(turn);
+                self.volume_until = Some(now.steady + VOLUME_FOR);
+            }
             // What was going on before it slept says nothing about now.
             guard::Event::Said(Say::Awake) if self.worker.is_some() => self.retry(),
             guard::Event::Said(Say::Awake) => {}
@@ -580,6 +671,9 @@ impl Model {
     /// Something answered, so an outage is over.
     fn answered(&mut self) {
         self.trying = false;
+        if std::mem::take(&mut self.sounded.no_server) {
+            self.cues.push(Cue::ServerBack);
+        }
         if let Some(outage) = self.outage.take()
             && outage.shown
         {
@@ -862,7 +956,7 @@ impl Model {
             }
             Control::Known => {
                 self.phase = Phase::Home { list: None };
-                self.outage = None;
+                self.forget_outage();
                 self.send(Command::Anew(false));
             }
         }
@@ -917,7 +1011,7 @@ mod tests {
 
     fn model() -> (Model, std::sync::mpsc::Receiver<Command>) {
         let (handle, commands) = test_handle();
-        let mut m = Model::new(Zones::default());
+        let mut m = Model::new(Zones::default(), Volume::default());
         m.hear(Event::Ready(handle), now());
         said(&mut m, Say::Locked(false));
         (m, commands)
@@ -940,6 +1034,58 @@ mod tests {
             Phase::Key(key) => key,
             other => panic!("expected the key phase, found {other:?}"),
         }
+    }
+
+    fn heard(m: &mut Model) -> Vec<Cue> {
+        std::mem::take(&mut m.cues)
+    }
+
+    #[test]
+    fn the_server_is_heard_to_go_and_come_back() {
+        let (mut m, _commands) = model();
+        let t = now();
+        m.hear(signing_in(), t);
+        m.hear(Event::Trying, t);
+        m.hear(failed(), t);
+        assert_eq!(heard(&mut m), []);
+        m.tick(later(t, 16));
+        assert_eq!(heard(&mut m), [Cue::ServerLost]);
+        m.hear(Event::Trying, later(t, 17));
+        m.hear(failed(), later(t, 18));
+        assert_eq!(heard(&mut m), [], "more of the same");
+        m.hear(Event::Step(Step::InsertKey), later(t, 20));
+        assert_eq!(heard(&mut m), [Cue::ServerBack]);
+        m.hear(Event::Stopped("declined".into()), later(t, 21));
+        m.hear(signing_in(), later(t, 22));
+        m.hear(Event::SignedIn, later(t, 23));
+        assert_eq!(heard(&mut m), [Cue::SignInFailed, Cue::SignedIn]);
+        m.hear(Event::SignedIn, later(t, 24));
+        assert_eq!(heard(&mut m), [], "it was signed in");
+    }
+
+    #[test]
+    fn a_short_silence_of_the_server_is_not_heard() {
+        let (mut m, _commands) = model();
+        let t = now();
+        m.hear(signing_in(), t);
+        m.hear(Event::Trying, t);
+        m.hear(failed(), t);
+        m.hear(Event::Step(Step::InsertKey), later(t, 3));
+        assert_eq!(heard(&mut m), []);
+    }
+
+    #[test]
+    fn the_volume_keys_show_the_volume_for_a_moment() {
+        let (mut m, _commands) = model();
+        let t = now();
+        assert!(!m.volume_changed());
+        m.hear_guard(guard::Event::Said(Say::Volume(sunday_guard::Turn::Up)), t);
+        assert_eq!(m.volume.level(), Some(0.6));
+        assert!(m.volume_changed());
+        m.tick(later(t, 1));
+        assert!(m.volume_changed());
+        m.tick(later(t, 2));
+        assert!(!m.volume_changed());
     }
 
     #[test]
@@ -1106,7 +1252,9 @@ mod tests {
 
         // Sign-in goes on at once, without the wait it was in.
         m.hear_wifi(wifi::Event::Answer { number: 1, result: Ok(()) }, t);
+        assert_eq!(heard(&mut m), []);
         wifi_state(&mut m, &[bramble(wifi::Link::Online)], t);
+        assert_eq!(heard(&mut m), [Cue::NetworkThere]);
         assert_eq!(m.wifi.screen(), None);
         assert!(matches!(commands.try_recv(), Ok(Command::Retry)));
         assert_eq!(m.controls(), [Control::Network, Control::Clock, Control::Power, Control::ChangeEmail]);
@@ -1123,6 +1271,7 @@ mod tests {
         m.typed("wrong horse".into());
         m.press(Control::Continue);
         m.hear_wifi(wifi::Event::Answer { number: 1, result: Err(wifi::JoinError::Failed) }, t);
+        assert_eq!(heard(&mut m), [Cue::JoinFailed]);
         assert_eq!(m.focus, Some(Control::Field));
         m.back();
         assert_eq!(m.focus, Some(Control::Networks));
@@ -1141,11 +1290,20 @@ mod tests {
         wifi_state(&mut m, &[bramble(wifi::Link::Offline)], t);
         m.tick(later(t, 15));
         assert!(m.wifi.no_network() && m.outage().is_none());
+        assert_eq!(heard(&mut m), [Cue::NetworkLost], "and nothing of the server");
         assert_eq!(m.focus, Some(Control::ChooseNetwork));
         m.activate();
         assert_eq!(m.wifi.screen(), Some(&Screen::List));
         m.back();
         assert_eq!((m.wifi.screen(), m.focus), (None, Some(Control::ChooseNetwork)));
+
+        // It is back. Only when the server still doesn't answer is there more to hear.
+        wifi_state(&mut m, &[bramble(wifi::Link::Online)], later(t, 30));
+        assert_eq!(heard(&mut m), [Cue::NetworkThere]);
+        for event in [Event::Heard, Event::Trying, failed()] {
+            m.hear(event, later(t, 31));
+        }
+        assert_eq!(heard(&mut m), [Cue::ServerLost]);
     }
 
     fn home(ids: &[&str]) -> (Model, std::sync::mpsc::Receiver<Command>, std::sync::mpsc::Receiver<sessions::Command>) {
@@ -1165,6 +1323,25 @@ mod tests {
     fn connected(m: &mut Model, slot: u8, id: &str) {
         let report = desk::tests::report(id, Some(1), crate::session::State::Connected);
         m.hear_sessions(sessions::Event::Report { slot, report }, now());
+    }
+
+    #[test]
+    fn a_session_is_heard_to_begin_and_to_break_off() {
+        use crate::session::State;
+        let (mut m, _commands, _sessions) = home(&["studio"]);
+        let mut says = |state| {
+            m.hear_sessions(sessions::Event::Report { slot: 2, report: desk::tests::report("studio", Some(1), state) }, now());
+            heard(&mut m)
+        };
+        assert_eq!(says(State::Connected), [], "it ran before Home was started");
+        assert_eq!(says(State::Reconnecting { since: 5, why: "no answer".into() }), []);
+        assert_eq!(says(State::Connected), []);
+        assert_eq!(says(State::Ended { why: "studio closed it".into() }), [Cue::SessionDropped]);
+        assert_eq!(says(State::Connecting), []);
+        assert_eq!(says(State::Connected), [Cue::SessionConnected]);
+        m.hear_sessions(sessions::Event::Report { slot: 2, report: desk::tests::report("studio", Some(1), State::Finished) }, now());
+        m.hear_sessions(sessions::Event::Gone(2), now());
+        assert_eq!(heard(&mut m), [], "the person ended it");
     }
 
     #[test]
@@ -1345,7 +1522,7 @@ mod tests {
     #[test]
     fn nothing_can_be_pressed_before_the_guard_has_spoken() {
         let (handle, commands) = test_handle();
-        let mut m = Model::new(Zones::default());
+        let mut m = Model::new(Zones::default(), Volume::default());
         m.hear(Event::Ready(handle), now());
         m.hear(Event::SignedIn, now());
         m.hear(Event::Machines(vec![desk::tests::machine("studio")]), now());
@@ -1360,7 +1537,7 @@ mod tests {
 
         // And the other way round.
         let (handle, commands) = test_handle();
-        let mut m = Model::new(Zones::default());
+        let mut m = Model::new(Zones::default(), Volume::default());
         said(&mut m, Say::Locked(true));
         m.hear(Event::Ready(handle), now());
         assert!(matches!(commands.try_recv(), Ok(Command::Locked(true))));

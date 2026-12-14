@@ -5,7 +5,7 @@
 //!
 //! Each line it is given stands for something that happens to the device: `lock`, `power` for
 //! the power button, `fail` for something that can't be done, `awake`, `empty` when the battery
-//! is, or `charger`.
+//! is, `charger`, or `louder`, `softer` and `mute` for the volume keys.
 
 use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixListener;
@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::{fs, thread};
 
-use sunday_guard::{Ask, Say, announce_end, say, socket};
+use sunday_guard::{Ask, Say, Turn, announce_end, say, socket};
 
 fn main() {
     let run = PathBuf::from(std::env::var_os("SUNDAY_RUN").expect("SUNDAY_RUN must be set"));
@@ -47,7 +47,10 @@ fn main() {
                     "fail" => also(Say::Failed { what: "go to sleep".into(), why: "nothing sleeps here".into() }),
                     "empty" => announce_end(&run, Some(Duration::from_secs(60))).expect("cannot say when"),
                     "charger" => announce_end(&run, None).expect("cannot say that it's over"),
-                    _ => println!("lock, power, awake, fail, empty or charger, not {word:?}"),
+                    "louder" => also(Say::Volume(Turn::Up)),
+                    "softer" => also(Say::Volume(Turn::Down)),
+                    "mute" => also(Say::Volume(Turn::Off)),
+                    _ => println!("{word:?} is not one of the words at the top of this file"),
                 }
             }
         });

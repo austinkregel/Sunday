@@ -1011,7 +1011,7 @@ device. The ESP is FAT, which every OS reads, so it is the channel.
     `chime-badge`, `complete`, `screen-capture`), whose noise is random on each render
     and so differs by a few percent. `index.theme` is unchanged.
   - Short-term loudness (LUFS) has not been measured; only peaks have.
-- **Not decided yet:** the audio userspace (Sunday has none yet).
+- **The audio userspace:** decided 2026-12-14, D31.
 - **Prerequisite:** the speaker codec (IDT 92HD95) bound to the generic HDA driver
   because its own driver was not built; it is enabled now (D17, fourth boot) and
   awaits a boot to confirm.
@@ -1409,6 +1409,7 @@ somebody walks away from the device.
 | The power button | opens the power menu on Home, from any session: Lock, Sleep, Restart, Power off. Pressed again, it closes it. Held, the firmware switches the device off |
 | The screen goes dark | after 1 minute on the lock screen, or 10 with nobody signed in. Any key brings it back |
 | An empty battery | switches the device off at 3% without the charger, after a countdown of 60 seconds (D21) |
+| Volume keys | D31 |
 | Brightness keys | 20 steps that look alike (`ui/guard/src/backlight.rs`). They never make the screen dark |
 
 With files open that aren't saved, Restart and Power off ask first and name them (D29). On a
@@ -1473,6 +1474,41 @@ off.
 
 **Still to verify on the Framework:** all of the guard's work on the device itself. A build host
 shows only the decisions (tests) and the screens (with `examples/fake-guard.rs`).
+
+## D31: Home plays the sounds itself, with ALSA's library (2026-12-14)
+
+**The question from D22** was what plays Chime's sounds. These are choices made while building it,
+not the user's, who asked for volume keys.
+
+- **`alsa-lib`, and no sound server.** Home is the only program that makes any sound, so there is
+  nothing to mix. A remote desktop with sound (D9) will change that, and then something like
+  PipeWire has to come. Home would go on as it is: PipeWire can be ALSA's default device.
+- Home runs all the time, also behind a session, and it already knows the network, the server, the
+  sessions and the battery. It plays the events of D22's table, each as the design's README says
+  (`ui/src/cues.rs`). While a session is on the screen, only the battery is heard, and a session
+  that has just been connected.
+- **PROVEN (linux 7.3.7, `sound/hda/common/codec.c`, `__snd_hda_add_vmaster`):** the driver makes
+  one "Master" control, and starts with it off and at zero and everything behind it at full. So
+  "Master" is all that has to be set. Home sets it again before each sound, because the card can
+  appear after Home.
+- **The volume** goes in steps of 10% and starts at 50%, as the design has it. The device remembers
+  it, and a powerwash forgets it. The steps are alsamixer's, which sound alike: half is 17 dB down
+  on a card like this one. It is the device's volume, not only that of Sunday's own sounds.
+- **The volume keys** work everywhere, also on a locked device: the guard reads them, as it does
+  the others (D30), and tells Home. Home shows the volume for 2 seconds. Over a session nothing
+  shows, because the design lets only the battery draw there.
+
+**Checked on a build host** with a pretend card, through ALSA's library: what the control is set
+to, and that what comes out is the sound's file, byte for byte.
+
+**Left out until there is a Settings page:** a switch for each family of sounds. All are on but
+Prompt, the bell of a terminal, which is silent. Also left out: USB devices that come and go, since
+nothing on the screen shows them, and sounds for locking and unlocking, which the table in D22
+doesn't have.
+
+**Still to verify on the Framework:** that anything is heard at all. The codec's own driver has
+been in the kernel since D17's fourth boot, and nothing has played through it yet. Then whether 50%
+is right.
 
 ## Open questions
 

@@ -28,6 +28,7 @@ compile_error!("build with exactly one renderer, not both: gpu and software are 
 
 mod caps_lock;
 mod clock;
+mod cues;
 mod desk;
 #[cfg(test)]
 mod fake_iwd;
@@ -44,6 +45,7 @@ mod power;
 mod session;
 mod sessions;
 mod signin;
+mod sound;
 mod terminal;
 mod timezone;
 #[cfg(test)]
@@ -51,6 +53,7 @@ mod testing;
 mod topbar;
 mod wifi;
 mod worker;
+mod volume;
 mod zones;
 
 use std::path::Path;
@@ -70,11 +73,15 @@ use clock::Clock;
 use desk::Towards;
 use join::{Row, Screen};
 use model::{Control, Model, Now, Phase, Press};
+use sound::Sound;
 use style::tokens::size;
+use volume::Volume;
 use zones::Zones;
 
 const NETWORK_INTERFACES: &str = "/sys/class/net";
 const LIGHTS: &str = "/sys/class/leds";
+/// Where Home runs (package/sunday-ui/sunday-ui.service).
+const HOME_CONSOLE: &str = "tty1";
 
 #[derive(Debug, Clone)]
 pub enum Message {
@@ -121,6 +128,7 @@ struct State {
     clock_label: String,
     battery: News,
     caps_lock: bool,
+    sound: Sound,
 }
 
 impl State {
@@ -139,14 +147,16 @@ impl State {
         };
         let clock_label = clock.label(now.calendar);
         let caps_lock = caps_lock::is_on(Path::new(LIGHTS));
-        let mut model = Model::new(Zones::new(zones::load()));
+        let volume = Volume::remembered(&setup.state_directory);
+        let mut model = Model::new(Zones::new(zones::load()), volume);
         model.set_cable(wifi::cable_connected(Path::new(NETWORK_INTERFACES)), now);
-        State { setup, model, now, clock, clock_label, battery: News::default(), caps_lock }
+        State { setup, model, now, clock, clock_label, battery: News::default(), caps_lock, sound: Sound::start(volume) }
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
         self.now = Now::read();
         let focus = (self.model.focus, self.model.field());
+        let volume = self.model.volume;
         // The keys that can move to a row out of view. A click is on one in view.
         let by_key = matches!(message, Message::Step(_) | Message::Back | Message::Activate | Message::Letters(_) | Message::Move { .. });
         match message {
@@ -159,7 +169,10 @@ impl State {
             Message::Wifi(event) => self.model.hear_wifi(event, self.now),
             Message::Sessions(event) => self.model.hear_sessions(event, self.now),
             Message::Guard(event) => self.model.hear_guard(event, self.now),
-            Message::Battery(news) => self.battery = news,
+            Message::Battery(news) => {
+                self.battery = news;
+                self.model.hear_battery(news);
+            }
             Message::Frame => self.model.lock.frame(),
             Message::Typed(text) => self.model.typed(text),
             Message::Press(control) => self.model.press(control),
@@ -188,6 +201,13 @@ impl State {
         if let Some(zone) = self.model.zones.take_chosen() {
             self.set_zone(&zone);
         }
+        if self.model.volume != volume {
+            self.sound.set(self.model.volume);
+            if let Err(e) = self.model.volume.remember(&self.setup.state_directory) {
+                log::error!("the volume can't be saved: {e}");
+            }
+        }
+        self.play();
         let scroll = |list, y| operation::snap_to(list, RelativeOffset { x: 0.0, y });
         let scroll = match self.model.focus {
             Some(Control::Networks) if by_key => scroll(networks::LIST, self.model.wifi.position()),
@@ -203,6 +223,21 @@ impl State {
             _ => operation::focus("nothing"),
         };
         Task::batch([scroll, keyboard])
+    }
+
+    /// Plays what there is to hear now. What belongs to Home's screens isn't heard over a session.
+    fn play(&mut self) {
+        let cues = std::mem::take(&mut self.model.cues);
+        if cues.is_empty() {
+            return;
+        }
+        let on_home = sunday_guard::shown_console().map(|console| console == HOME_CONSOLE).unwrap_or_else(|e| {
+            log::error!("which console is on the screen: {e}");
+            false
+        });
+        for cue in cues.into_iter().filter(|cue| on_home || !cue.only_on_home()) {
+            self.sound.play(cue);
+        }
     }
 
     fn set_zone(&mut self, zone: &str) {
@@ -253,8 +288,11 @@ impl State {
             Some(menu) => power::over(screen, menu, &self.model),
             None => screen,
         };
-        let notice = battery.notice.filter(|_| notice).map(|notice| widgets::notices(size::TOPBAR_HEIGHT, vec![battery::view(notice, None)]));
-        stack![screen].extend(notice).into()
+        let battery = battery.notice.filter(|_| notice).map(|notice| battery::view(notice, None));
+        let volume = self.model.volume_changed().then(|| volume::notice(self.model.volume, self.sound.problem()));
+        let notices: Vec<_> = battery.into_iter().chain(volume).collect();
+        let notices = (!notices.is_empty()).then(|| widgets::notices(size::TOPBAR_HEIGHT, notices));
+        stack![screen].extend(notices).into()
     }
 
     /// The clock shows minutes; a one-second tick puts a new minute on screen

@@ -9,7 +9,7 @@ SUNDAY_UI_SITE = $(BR2_EXTERNAL_SUNDAY_PATH)/ui
 SUNDAY_UI_SITE_METHOD = local
 SUNDAY_UI_LICENSE = UNLICENSED (ui/Cargo.toml), OFL-1.1 (fonts), Bitstream-Vera (DejaVu font)
 SUNDAY_UI_LICENSE_FILES = kit/fonts/OFL-Next.txt kit/fonts/OFL-Mono.txt kit/fonts/LICENSE-DejaVu.txt
-SUNDAY_UI_DEPENDENCIES = host-pkgconf udev
+SUNDAY_UI_DEPENDENCIES = host-pkgconf udev alsa-lib
 # A development build tree on this machine is not part of the source
 SUNDAY_UI_OVERRIDE_SRCDIR_RSYNC_EXCLUSIONS = --exclude=/target
 
@@ -48,9 +48,10 @@ define SUNDAY_UI_INSTALL_SERVER_ENV
 endef
 SUNDAY_UI_POST_INSTALL_TARGET_HOOKS += SUNDAY_UI_INSTALL_SERVER_ENV
 
-# iwd answers only root and the groups wheel and netdev (its iwd-dbus.conf)
+# iwd answers only root and the groups wheel and netdev (its iwd-dbus.conf). udev gives the
+# sound card to the group audio (systemd: rules.d/50-udev-default.rules).
 define SUNDAY_UI_USERS
-	sunday-ui -1 sunday-ui -1 * - - netdev Sunday UI
+	sunday-ui -1 sunday-ui -1 * - - netdev,audio Sunday UI
 endef
 
 define SUNDAY_UI_INSTALL_GUARD

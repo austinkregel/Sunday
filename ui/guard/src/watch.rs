@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use sunday_guard::battery::{Charge, EMPTY, Reading};
-use sunday_guard::{Ask, Say};
+use sunday_guard::{Ask, Say, Turn};
 
 /// Nobody has used the device for this long: it locks itself, or goes dark if there is nothing
 /// to lock.
@@ -34,6 +34,7 @@ pub enum Heard {
     Used,
     /// The device is about to sleep, and waits for `Act::LetSleep`; or is awake again.
     Sleeping(bool),
+    Volume(Turn),
     /// From time to time, also when nothing has changed.
     Battery(Reading),
     /// The last `Act::Lock` didn't work. The consoles can be switched.
@@ -103,6 +104,12 @@ impl Watch {
             Heard::LockKeys => {
                 let mut acts = self.use_it(now);
                 acts.extend(self.lock(now));
+                acts
+            }
+            // Home has the sounds, and shows the volume.
+            Heard::Volume(turn) => {
+                let mut acts = self.use_it(now);
+                acts.push(Act::Say(Say::Volume(turn)));
                 acts
             }
             Heard::Brighter(up) => {
@@ -374,6 +381,15 @@ mod tests {
         let now = Instant::now();
         assert_eq!(Watch::new(true, false, now).hear(Heard::LockKeys, now), LOCKED);
         assert_eq!(Watch::new(false, false, now).hear(Heard::LockKeys, now), []);
+    }
+
+    #[test]
+    fn the_volume_is_homes() {
+        let now = Instant::now();
+        let mut watch = Watch::new(true, true, now);
+        watch.tick(after(now, 60));
+        assert_eq!(watch.hear(Heard::Volume(Turn::Up), after(now, 61)), [Act::Light(true), Act::Say(Say::Volume(Turn::Up))]);
+        assert_eq!(watch.hear(Heard::Volume(Turn::Off), after(now, 62)), [Act::Say(Say::Volume(Turn::Off))], "locked or not");
     }
 
     #[test]

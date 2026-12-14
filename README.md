@@ -138,3 +138,18 @@ volume label, so it appears as `NO NAME`.
   never Initialize. Then mount the EFI partition: `diskutil list external`, then
   `sudo diskutil mount diskNs1`.
 - **Linux:** `sudo mount /dev/sdX1 /mnt`.
+
+## Licence
+
+Sunday's own files are under the MIT licence ([LICENSE](LICENSE)), and so are the sounds in
+`board/framework13/rootfs-overlay/usr/share/sounds/chime/`. Others' files keep theirs:
+
+| Files | Licence |
+|---|---|
+| `buildroot/` | GPL 2 or later, and nothing of it is in this repository |
+| `patches/` | that of the program each patch is for (cage: MIT) |
+| `ui/kit/fonts/` | SIL Open Font License 1.1 and Bitstream Vera, beside the fonts |
+
+An image also has many programs of others in it, such as the kernel, under licences of their own.
+Whoever passes an image on has to offer the sources of those under the GPL;
+`make -C output legal-info` collects them, with all the licences.

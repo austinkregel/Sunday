@@ -1510,6 +1510,19 @@ doesn't have.
 been in the kernel since D17's fourth boot, and nothing has played through it yet. Then whether 50%
 is right.
 
+## D32: Sunday's own files are under the MIT licence (2026-12-14)
+
+**Decision (user):** MIT, unless Buildroot requires another.
+
+It doesn't. Buildroot is under GPL 2 or later (`buildroot/COPYING`). That covers Buildroot itself,
+which is a submodule here and never changed (D3), and not what is built with it. Patches have the
+licence of the program they are for (`buildroot/docs/manual/legal-notice.adoc`); ours are for cage, which
+is MIT too.
+
+Passing on an image is another matter: it has programs under the GPL in it, and whoever passes
+it on has to offer their sources. Buildroot's manual counts Buildroot itself and the files that
+control the build among those.
+
 ## Open questions
 
 - **Rust GUI toolkit:** decided, iced (D7). Still to show: displaying `on_rgba` frames

@@ -11,7 +11,7 @@ REBASE_VERSION = $(or $(shell sed -n 's/^version = "\(.*\)"$$/\1/p' $(REBASE_LOC
 REBASE_SITE = $(REBASE_LOCAL)
 REBASE_SITE_METHOD = local
 # The fonts and sunday-kit are part of the program too; sunday-ui has their licences
-REBASE_LICENSE = MIT, UNLICENSED (sunday-kit), OFL-1.1 (fonts), Bitstream-Vera (DejaVu font)
+REBASE_LICENSE = MIT, OFL-1.1 (fonts), Bitstream-Vera (DejaVu font)
 REBASE_LICENSE_FILES = LICENSE
 REBASE_DEPENDENCIES = host-pkgconf
 REBASE_OVERRIDE_SRCDIR_RSYNC_EXCLUSIONS = --exclude=/target

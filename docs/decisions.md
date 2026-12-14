@@ -1343,6 +1343,10 @@ signing in.
 **The shared library.** What both need is in `ui/kit` (`sunday-kit`): the look, the server's
 address and WebSocket, and who is signed in. Rebase builds against it by its path.
 
+**Rebase keeps its own look (user decision, 2026-12-14).** It has a design system, described
+in its repository (`.claude/agents/rebase-ux-design-system.md`), and the port follows that
+one, not Sunday's. From the kit it uses the keyboard's ring, in its own colour.
+
 **Switching between Rebase and Home.** The user asked for a way. Rebase is one more session
 (D28): Home starts it, it gets the next free console, and its tile is always the second, also
 while it doesn't run. From Rebase, a Home button shows Home's console with logind's

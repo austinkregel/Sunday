@@ -246,7 +246,7 @@ pub fn row_button<'a, M: Clone + 'a>(
             }
         })
         .on_press_maybe(message);
-    Element::new(FocusRing { control: control.into(), corners, inside: true, focused })
+    ring(control, corners, true, focused.then_some(p.focus_ring))
 }
 
 /// The marks of StatusIndicator. They always come with a word.
@@ -397,15 +397,21 @@ fn hairline<'a, M: 'a>() -> Element<'a, M> {
 /// Draws the focus ring around a control, outside it and without moving anything: 2
 /// wide, with a gap of 2 (the design's `:focus-visible` outline). iced has no outline.
 pub fn focus_ring<'a, M: 'a>(control: impl Into<Element<'a, M>>, corner: f32, focused: bool) -> Element<'a, M> {
-    Element::new(FocusRing { control: control.into(), corners: corner.into(), inside: false, focused })
+    ring(control, corner.into(), false, focused.then_some(PALETTE.focus_ring))
+}
+
+/// The same in any colour, or none, for programs that have a look of their own. `inside` is for
+/// rows, which touch their neighbours: the ring and its gap are within them then.
+pub fn ring<'a, M: 'a>(control: impl Into<Element<'a, M>>, corners: Radius, inside: bool, color: Option<Color>) -> Element<'a, M> {
+    Element::new(FocusRing { control: control.into(), corners, inside, color })
 }
 
 struct FocusRing<'a, M> {
     control: Element<'a, M>,
     corners: Radius,
-    /// For rows, which touch their neighbours: the ring and its gap are inside.
     inside: bool,
-    focused: bool,
+    /// None draws no ring.
+    color: Option<Color>,
 }
 
 impl<M> Widget<M, Theme, Renderer> for FocusRing<'_, M> {
@@ -471,7 +477,7 @@ impl<M> Widget<M, Theme, Renderer> for FocusRing<'_, M> {
         viewport: &Rectangle,
     ) {
         self.control.as_widget().draw(&tree.children[0], renderer, theme, style, inner(layout), cursor, viewport);
-        if self.focused {
+        if let Some(color) = self.color {
             let (bounds, grow) = if self.inside {
                 (layout.bounds().shrink(size::FOCUS_RING_OFFSET), -size::FOCUS_RING_OFFSET)
             } else {
@@ -482,7 +488,7 @@ impl<M> Widget<M, Theme, Renderer> for FocusRing<'_, M> {
             let quad = renderer::Quad {
                 bounds,
                 border: Border {
-                    color: PALETTE.focus_ring,
+                    color,
                     width: size::FOCUS_RING_WIDTH,
                     radius: Radius {
                         top_left: corner(self.corners.top_left),

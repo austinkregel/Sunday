@@ -67,7 +67,7 @@ The package's `sunday-session@` units start it, through a socket that Home conne
 | `mod.rs` | what Home and a session say to each other |
 | `control.rs` | the session's end of that, and what the terminal's follower reports to Home |
 | `connect.rs` | `sunday-ui connect`: opens the terminal with the kit, and starts Cage |
-| `rebase.rs` | Rebase as a session: it runs Cage with it inside, and speaks for it (decisions D29) |
+| `rebase.rs` | Rebase as a session: it runs Cage with it inside, and speaks for it (decisions D29). Which files aren't saved it hears from Rebase (`kit/src/unsaved.rs`) |
 
 ### Terminals
 

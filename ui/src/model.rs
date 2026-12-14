@@ -45,6 +45,8 @@ pub enum Control {
     /// The picker's main button.
     Open,
     EndSession,
+    /// The other way out of the question before that: to what would be lost.
+    ShowSession,
 }
 
 /// A press on something inside one of Home's two lists.
@@ -168,6 +170,7 @@ impl Model {
         }
         if let Some(sheet) = self.sheet() {
             return match sheet {
+                Sheet::End(slot) if self.desk.tile(*slot).is_some_and(|tile| !tile.unsaved.is_empty()) => vec![Cancel, EndSession, ShowSession],
                 Sheet::End(_) => vec![Cancel, EndSession],
                 // It is there already, so there is no account to choose.
                 Sheet::Open { machine, .. } if matches!(self.desk.terminal(machine), Terminal::Running(_)) => vec![Choice, Open],
@@ -613,6 +616,11 @@ impl Model {
                     self.desk.end(slot);
                 }
             }
+            Control::ShowSession => {
+                if let Some(Sheet::End(slot)) = self.desk.sheet.take() {
+                    self.desk.show(slot);
+                }
+            }
             Control::Cancel | Control::Close => return self.back(),
             Control::Show => {
                 self.wifi.show_password();
@@ -681,6 +689,7 @@ impl Model {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::{Open, Report};
     use crate::worker::test_handle;
 
     fn now() -> Now {
@@ -1040,6 +1049,31 @@ mod tests {
         m.delete();
         m.hear_sessions(sessions::Event::Gone(2), now());
         assert_eq!((m.sheet(), m.focus), (None, Some(Control::Sessions)));
+    }
+
+    #[test]
+    fn what_would_be_lost_can_be_seen_first() {
+        let (mut m, _commands, sessions) = home(&["studio"]);
+        let says = |m: &mut Model, unsaved: &[&str]| {
+            let unsaved = unsaved.iter().map(|name| (*name).to_owned()).collect();
+            let report = Report { open: Open::Rebase, started: Some(1), state: crate::session::State::Connected, unsaved };
+            m.hear_sessions(sessions::Event::Report { slot: 2, report }, now());
+        };
+        says(&mut m, &["a.txt"]);
+        m.move_focus(true);
+        m.step(Towards::Right);
+        m.delete();
+        assert_eq!((m.controls(), m.focus), (vec![Control::Cancel, Control::EndSession, Control::ShowSession], Some(Control::Cancel)));
+        m.move_focus(true);
+        m.activate();
+        assert!(matches!(sessions.try_recv(), Ok(sessions::Command::Show(2))));
+        assert_eq!((m.sheet(), m.focus), (None, Some(Control::Sessions)));
+        // It is saved there. Now there is nothing to see.
+        says(&mut m, &[]);
+        m.delete();
+        assert_eq!(m.controls(), [Control::Cancel, Control::EndSession]);
+        m.press(Control::EndSession);
+        assert!(matches!(sessions.try_recv(), Ok(sessions::Command::Tell { slot: 2, order: crate::session::Order::End })));
     }
 
     #[test]

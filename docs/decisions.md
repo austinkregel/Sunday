@@ -1366,8 +1366,14 @@ back to it, closing it from Home, killing it, and killing its parent. Not yet on
 the port isn't published. `sunday-ui` selects it, since Home offers it. The build stops if
 the link is missing.
 
-**Still to come:** Rebase can't change files yet. Once it can, closing it from Home must ask
-about changes that aren't saved.
+**Changes that aren't saved (2026-12-14).** Rebase changes files now, and closing it loses what
+wasn't saved. It says which files those are, over a pipe that its parent hands it
+(`ui/kit/src/unsaved.rs`), each time they are others. The parent passes it on to Home in its
+report. Rebase's tile says how many there are, and closing it names them and offers to show
+Rebase, where they can be saved. Home doesn't save them itself: that can fail, or something
+else can have changed the file, and only Rebase can show that.
+
+Nobody is asked when the device is switched off or restarted, or when Rebase crashes.
 
 **Not decided:** where the library lives once Rebase's port is published. Rebase's repository
 is public, and Sunday's has no remote, so nobody else could build the port as it is now.

@@ -1,7 +1,8 @@
 //! Rebase as a session (docs/decisions.md D29). It knows nothing of sessions: this program
 //! stays as its parent, starts Cage with it inside, and talks to Home.
 //!
-//! Its own way back to Home is to show Home's console, which leaves it as it is.
+//! Its own way back to Home is to show Home's console, which leaves it as it is. It says which
+//! files have changes that aren't saved, and Home hears that from this program.
 
 use std::os::fd::OwnedFd;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -13,6 +14,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal, set_parent_process_death_signal};
+use sunday_kit::unsaved;
 
 use super::control::Control;
 use super::{Open, Order, Report, State, console, key};
@@ -32,20 +34,30 @@ pub fn run(slot: u8, listener: UnixListener, home: UnixStream) {
 /// `show` puts the session's console on the screen, which Cage waits for.
 fn follow(mut cage: Command, show: impl FnOnce() -> Result<(), String>, listener: UnixListener, home: Option<UnixStream>) {
     let stage = Arc::new(Stage::default());
-    let report = Report { open: Open::Rebase, started: None, state: State::Connecting };
+    let report = Report { open: Open::Rebase, started: None, state: State::Connecting, unsaved: Vec::new() };
     let ordered = stage.clone();
-    let control = Control::start(listener, home, report, move |order| ordered.hear(&order));
+    let control = Arc::new(Control::start(listener, home, report, move |order| ordered.hear(&order)));
     if let Err(why) = show() {
         return control.state(State::Failed { why });
     }
-    let mut child = match start(&mut cage) {
-        Ok(child) => child,
+    let started = unsaved::listen(&mut cage).and_then(|unsaved| Ok((unsaved, start(&mut cage)?)));
+    let (unsaved, mut child) = match started {
+        Ok(started) => started,
         Err(e) => return control.state(State::Failed { why: format!("Sunday can't start its screen: {e}") }),
     };
+    // It holds the other end of what Rebase says.
+    drop(cage);
     stage.begins(&child);
     control.report(|report| {
         report.started = Some(Timestamp::now().as_millisecond());
         report.state = State::Connected;
+    });
+    let told = control.clone();
+    thread::spawn(move || {
+        let _guard = AbortOnPanic;
+        for names in unsaved {
+            told.report(|report| report.unsaved = names);
+        }
     });
     let status = child.wait().expect("a child of this program can be waited for");
     log::info!("Rebase ended: {status}");
@@ -137,9 +149,13 @@ mod tests {
             Home { line, reports }
         }
 
-        fn next(&mut self) -> State {
+        fn hear(&mut self) -> Report {
             let line = self.reports.next().expect("another report").expect("in time");
-            let report: Report = serde_json::from_str(&line).expect("a report");
+            serde_json::from_str(&line).expect("a report")
+        }
+
+        fn next(&mut self) -> State {
+            let report = self.hear();
             assert_eq!((report.open, report.started.is_some()), (Open::Rebase, !matches!(report.state, State::Connecting | State::Failed { .. })));
             report.state
         }
@@ -157,6 +173,18 @@ mod tests {
         let mut home = Home::new("rebase-crash", "exit 101", || Ok(()));
         home.runs();
         assert!(matches!(home.next(), State::Ended { .. }));
+    }
+
+    #[test]
+    fn home_hears_what_is_not_saved() {
+        let script = r#"for names in '["a.txt","b"]' '[]'; do echo "$names" > /dev/fd/$SUNDAY_UNSAVED_FD; done; exec sleep 60"#;
+        let mut home = Home::new("rebase-unsaved", script, || Ok(()));
+        home.runs();
+        assert_eq!(home.hear().unsaved, ["a.txt", "b"]);
+        let report = home.hear();
+        assert!(report.unsaved.is_empty() && report.state == State::Connected);
+        say(&home.line, &Order::End).expect("it listens");
+        assert_eq!(home.next(), State::Finished);
     }
 
     #[test]

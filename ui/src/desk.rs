@@ -24,6 +24,8 @@ pub struct Tile {
     /// In Unix milliseconds.
     pub started: Option<i64>,
     pub state: State,
+    /// The files with changes that ending it would lose.
+    pub unsaved: Vec<String>,
     /// Why it ended, while it is being opened again.
     ended: Option<String>,
     /// The program of the ended session has the console still, and is on its way out.
@@ -159,7 +161,7 @@ impl Desk {
                     (state, _) => state,
                 };
                 self.failures.remove(&machine);
-                self.tiles.insert(slot, Tile { open: report.open, started: report.started, state, ended, next: false });
+                self.tiles.insert(slot, Tile { open: report.open, started: report.started, state, unsaved: report.unsaved, ended, next: false });
             }
             Event::Gone(slot) => {
                 self.taken.remove(&slot);
@@ -169,7 +171,7 @@ impl Desk {
                 } else if tile.has_ended() {
                     self.tiles.insert(slot, tile);
                 } else if tile.has_begun() {
-                    self.tiles.insert(slot, Tile { state: State::Ended { why: STOPPED.to_owned() }, ended: None, ..tile });
+                    self.tiles.insert(slot, Tile { state: State::Ended { why: STOPPED.to_owned() }, unsaved: Vec::new(), ended: None, ..tile });
                 } else {
                     self.failures.insert(tile.open.machine().map(str::to_owned), STOPPED.to_owned());
                 }
@@ -217,7 +219,7 @@ impl Desk {
         match self.free() {
             Some(slot) => {
                 self.failures.remove(&None);
-                self.begin(slot, Tile { open: Open::Rebase, started: None, state: State::Connecting, ended: None, next: false });
+                self.begin(slot, Tile { open: Open::Rebase, started: None, state: State::Connecting, unsaved: Vec::new(), ended: None, next: false });
             }
             None => {
                 self.failures.insert(None, ALL_IN_USE.to_owned());
@@ -276,7 +278,7 @@ impl Desk {
         } else if let Some(slot) = self.free() {
             self.failures.remove(&Some(machine.id().to_owned()));
             let login = Login { machine: machine.id().to_owned(), name: machine.name().to_owned(), user: account, resume: None };
-            self.begin(slot, Tile { open: Open::Terminal(login), started: None, state: State::Connecting, ended: None, next: false });
+            self.begin(slot, Tile { open: Open::Terminal(login), started: None, state: State::Connecting, unsaved: Vec::new(), ended: None, next: false });
         }
     }
 
@@ -285,7 +287,7 @@ impl Desk {
         let Some(tile) = self.tiles.remove(&slot) else { return };
         let State::Ended { why } = tile.state else { return drop(self.tiles.insert(slot, tile)) };
         let next = self.taken.contains(&slot);
-        let tile = Tile { state: State::Connecting, started: None, ended: Some(why), next, ..tile };
+        let tile = Tile { state: State::Connecting, started: None, unsaved: Vec::new(), ended: Some(why), next, ..tile };
         if next {
             self.tell(slot, Order::Close);
             self.tiles.insert(slot, tile);
@@ -495,7 +497,7 @@ pub mod tests {
 
     pub fn report(id: &str, started: Option<i64>, state: State) -> Report {
         let login = Login { machine: id.into(), name: id.into(), user: "ada".into(), resume: started.map(|_| "t1".into()) };
-        Report { open: Open::Terminal(login), started, state }
+        Report { open: Open::Terminal(login), started, state, unsaved: Vec::new() }
     }
 
     fn desk() -> (Desk, Receiver<Command>) {
@@ -649,7 +651,7 @@ pub mod tests {
     }
 
     fn rebase_says(desk: &mut Desk, slot: u8, started: Option<i64>, state: State) {
-        desk.hear(Event::Report { slot, report: Report { open: Open::Rebase, started, state } });
+        desk.hear(Event::Report { slot, report: Report { open: Open::Rebase, started, state, unsaved: Vec::new() } });
     }
 
     #[test]

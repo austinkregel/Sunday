@@ -13,4 +13,5 @@ pub mod terminal;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod threads;
+pub mod unsaved;
 pub mod widgets;

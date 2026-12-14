@@ -122,6 +122,8 @@ pub struct Report {
     /// When it was started, in Unix milliseconds.
     pub started: Option<i64>,
     pub state: State,
+    /// The files with changes that are lost if it is ended now. Only Rebase has any.
+    pub unsaved: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

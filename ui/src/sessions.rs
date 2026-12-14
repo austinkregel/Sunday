@@ -109,7 +109,7 @@ impl Lines {
                     spawn("session", move || {
                         if let Err(why) = lines.open(slot, &open) {
                             log::error!("no session on {}: {why}", session::key(slot));
-                            lines.tell(Event::Report { slot, report: Report { open, started: None, state: State::Failed { why } } });
+                            lines.tell(Event::Report { slot, report: Report { open, started: None, state: State::Failed { why }, unsaved: Vec::new() } });
                         }
                         lines.gone(slot);
                     });

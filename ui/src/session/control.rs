@@ -117,7 +117,9 @@ impl Control {
         let before = inner.report.clone();
         change(&mut inner.report);
         if inner.report != before {
-            log::info!("{:?}", inner.report.state);
+            if inner.report.state != before.state {
+                log::info!("{:?}", inner.report.state);
+            }
             inner.tell();
         }
     }
@@ -189,7 +191,7 @@ mod tests {
     fn what_a_terminal_reports_reaches_home_as_it_reads_it() {
         let listener = UnixListener::bind(temporary_directory("control_reports").join("home")).unwrap();
         let login = Login { machine: "m".into(), name: "studio".into(), user: "ada".into(), resume: Some("s1".into()) };
-        let report = Report { open: Open::Terminal(login), started: None, state: State::Connecting };
+        let report = Report { open: Open::Terminal(login), started: None, state: State::Connecting, unsaved: Vec::new() };
         let control = Control::start(listener, None, report, |_| {});
         let resume = || match control.now().open {
             Open::Terminal(login) => login.resume,

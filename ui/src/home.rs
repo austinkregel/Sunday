@@ -203,7 +203,14 @@ fn session_tile<'a>(v: &View<'a>, slot: u8, session: &'a Tile, at: Option<Stop>)
     let time = |at: i64| v.clock.last_seen(Timestamp::from_millisecond(at).unwrap_or(v.now), v.now);
     let now = |which, words| row![muted(format!("{kind} ·")), widgets::mark(which), muted(words)].spacing(TIGHT).align_y(Alignment::Center);
     let (state, more) = match &session.state {
-        State::Connected => (now(Mark::Online, if session.open == Open::Rebase { "Open" } else { "Connected" }), session.started.map(|at| format!("Started {}", time(at)))),
+        State::Connected => {
+            let more = match session.unsaved.len() {
+                0 => session.started.map(|at| format!("Started {}", time(at))),
+                1 => Some("1 file isn't saved".to_owned()),
+                count => Some(format!("{count} files aren't saved")),
+            };
+            (now(Mark::Online, if session.open == Open::Rebase { "Open" } else { "Connected" }), more)
+        }
         State::Reconnecting { since, .. } | State::SignedOut { since } => {
             (now(Mark::Connecting, "Reconnecting…"), Some(format!("Lost the connection at {}", time(*since))))
         }
@@ -458,11 +465,26 @@ fn picker<'a>(v: &View<'a>, machine: &'a Machine, account: &'a str, problem: Opt
     container(panel).width(PICKER_WIDTH).padding(sp::S6).style(floating(p.surface_raised, None, radius::XL, shadow::RAISED)).into()
 }
 
+/// One below the other, as many as there is room for.
+fn names(all: &[String]) -> String {
+    const MOST: usize = 6;
+    if all.len() <= MOST {
+        return all.join("\n");
+    }
+    let shown = MOST - 1;
+    format!("{}\nand {} more", all[..shown].join("\n"), all.len() - shown)
+}
+
 /// Asks before a session is ended.
 fn end<'a>(v: &View<'a>, session: &Tile) -> Element<'a, Message> {
     let name = session.open.name();
     let press = |label, control| widgets::push(label, Kind::Secondary, v.model.focus == Some(control), Message::Press(control));
     let main = |label| widgets::push(label, Kind::Primary, v.model.focus == Some(Control::EndSession), Message::Press(Control::EndSession));
+    if !session.unsaved.is_empty() {
+        let show = widgets::push("Show Rebase", Kind::Primary, v.model.focus == Some(Control::ShowSession), Message::Press(Control::ShowSession));
+        let body = vec!["Changes in these files are lost if it closes now:".to_owned(), names(&session.unsaved)];
+        return widgets::dialog("Close Rebase without saving?".to_owned(), body, vec![press("Cancel", Control::Cancel), press("Close without saving", Control::EndSession), show]);
+    }
     if session.open == Open::Rebase {
         let body = vec!["Nothing changes on your machines.".to_owned()];
         return widgets::dialog("Close Rebase?".to_owned(), body, vec![press("Cancel", Control::Cancel), main("Close Rebase")]);
@@ -492,6 +514,13 @@ fn system(platform: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_list_is_cut_short() {
+        let all: Vec<String> = (1..=8).map(|n| n.to_string()).collect();
+        assert_eq!(names(&all[..6]), "1\n2\n3\n4\n5\n6");
+        assert_eq!(names(&all), "1\n2\n3\n4\n5\nand 3 more");
+    }
 
     #[test]
     fn machine_status() {

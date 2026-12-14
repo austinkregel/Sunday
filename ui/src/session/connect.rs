@@ -41,7 +41,7 @@ pub fn run(slot: &str, access: impl FnOnce() -> Access) {
     let access = access();
 
     let (orders, mailbox) = mailbox();
-    let report = Report { open: Open::Terminal(login.clone()), started: None, state: State::Connecting };
+    let report = Report { open: Open::Terminal(login.clone()), started: None, state: State::Connecting, unsaved: Vec::new() };
     let control = Control::start(listener, Some(home), report, move |order| orders.send(Wish::from(order)));
     // The one asked for, if it is there, else the last one left open, else a new one.
     let opened = match terminal::connect(&access, &login.place(), &Which::Asked(login.resume.clone()), &mailbox) {

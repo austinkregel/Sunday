@@ -50,6 +50,8 @@ pub enum Kind {
     Primary,
     Secondary,
     Quiet,
+    /// What asks for something that can't be undone, such as a powerwash: outlined, in `danger`.
+    Danger,
 }
 
 /// A button (Button). `focused` draws the ring.
@@ -77,6 +79,7 @@ fn push_sized<'a, M: Clone + 'a>(
         Kind::Primary => (p.on_accent, Some(p.accent), p.accent_hover, None),
         Kind::Secondary => (p.ink, None, p.surface_hover, Some(p.line_strong)),
         Kind::Quiet => (p.accent, None, p.surface_hover, None),
+        Kind::Danger => (p.danger, None, p.surface_hover, Some(p.danger)),
     };
     let side = if kind == Kind::Quiet { sp::S3 } else { sp::S4 };
     let label = styled(label, ts::LABEL).wrapping(Wrapping::None).height(Length::Fill).align_y(Alignment::Center);
@@ -477,7 +480,12 @@ pub fn over<'a, M: Clone + 'a>(screen: Element<'a, M>, panel: Element<'a, M>, di
 /// A question that has to be answered first (Dialog): what it is, what will happen, and the
 /// buttons in reading order.
 pub fn dialog<'a, M: 'a>(question: String, body: Vec<String>, actions: Vec<Element<'a, M>>) -> Element<'a, M> {
-    let body = column(body.into_iter().map(|sentence| styled(sentence, ts::BODY).into())).spacing(sp::S3);
+    dialog_of(question, body.into_iter().map(|sentence| styled(sentence, ts::BODY).into()).collect(), actions)
+}
+
+/// The same with paragraphs that are more than plain sentences (`sentence`).
+pub fn dialog_of<'a, M: 'a>(question: String, body: Vec<Element<'a, M>>, actions: Vec<Element<'a, M>>) -> Element<'a, M> {
+    let body = column(body).spacing(sp::S3);
     let actions = container(iced::widget::Row::from_vec(actions).spacing(sp::S3))
         .align_right(Length::Fill)
         .padding(iced::Padding { top: sp::S2, ..iced::Padding::ZERO });
@@ -486,6 +494,21 @@ pub fn dialog<'a, M: 'a>(question: String, body: Vec<String>, actions: Vec<Eleme
         .width(size::PANEL_WIDTH)
         .padding(sp::S6)
         .style(floating(PALETTE.surface_raised, None, radius::XL, shadow::OVERLAY))
+        .into()
+}
+
+/// A sentence in body text, with words in it that are to be typed as they are: those are in the
+/// mono face, as the design has them. Each part says whether it is such a word.
+pub fn sentence<'a, M: 'a>(parts: Vec<(String, bool)>) -> Element<'a, M> {
+    use iced::font::{Family, Weight};
+    let typed = iced::Font { family: Family::Name(crate::style::MONO), weight: Weight::Medium, ..iced::Font::DEFAULT };
+    let spans: Vec<iced::widget::text::Span<'a, (), iced::Font>> =
+        parts.into_iter().map(|(words, is_typed)| iced::widget::span(words).font_maybe(is_typed.then_some(typed))).collect();
+    iced::widget::rich_text(spans)
+        .size(ts::BODY.size)
+        .line_height(iced::widget::text::LineHeight::Absolute(ts::BODY.line_height.into()))
+        .font(iced::Font { family: Family::Name(crate::style::SANS), weight: ts::BODY.weight, ..iced::Font::DEFAULT })
+        .color(PALETTE.ink)
         .into()
 }
 

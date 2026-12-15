@@ -150,14 +150,14 @@ to start it again (decisions D27).
 **Pointer:** tap or press the touchpad to click (decisions D25). Every screen also works
 with Tab, the arrow keys, Enter and Esc.
 
-**Getting diagnostics off the device:** run `sunday-report` as root. It writes
-`sunday-report-<date>-<time>.txt` to the stick's EFI partition (see decisions D19).
-Read it from the stick's first partition on another computer. It is FAT with no
-volume label, so it appears as `NO NAME`.
-- **macOS:** it may report the stick's other partitions as unreadable. Choose Ignore,
-  never Initialize. Then mount the EFI partition: `diskutil list external`, then
-  `sudo diskutil mount diskNs1`.
-- **Linux:** `sudo mount /dev/sdX1 /mnt`.
+**Getting diagnostics off the device:** Settings › This device › Diagnostics report ›
+Save report (or `sunday-report` as root, on a development image). It writes
+`sunday-report-<date>-<time>.txt` to the stick's `SUNDAY` partition (see decisions D19).
+Plug the stick into another computer. `SUNDAY` is FAT32 with the partition type a USB
+stick's has, so computers should mount it by themselves (not yet tried).
+- Some computers say that the stick's other partitions can't be read. Choose Ignore,
+  never Initialize or Format.
+- Anyone who has the stick can read the reports. They hold the device's logs.
 
 ## Licence
 

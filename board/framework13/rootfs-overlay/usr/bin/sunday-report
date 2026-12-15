@@ -1,29 +1,32 @@
 #!/bin/bash
-# sunday-report: write a diagnostics file onto the EFI partition (FAT) of the
-# disk Sunday booted from. It collects everything at once (identity, hardware,
+# sunday-report: write a diagnostics file onto the SUNDAY partition (FAT32) of
+# the disk Sunday booted from. Other computers mount it like a USB stick. It collects everything at once (identity, hardware,
 # storage, power, display, graphics, audio, network, services, full logs), so one run
 # answers questions about any part of the system. See docs/decisions.md D19.
 set -euo pipefail
 
 die() { echo "sunday-report: $*" >&2; exit 1; }
 
-[ "$(id -u)" -eq 0 ] || die "must run as root (it mounts the EFI partition)"
+[ "$(id -u)" -eq 0 ] || die "must run as root (it mounts the SUNDAY partition)"
 
-# Find the ESP on the disk holding the running root, not by label alone:
-# another disk in the machine may also have a partition labelled "esp".
+# The partition's name in the partition table (genimage.cfg).
+readonly LABEL=sunday-reports
+
+# Find it on the disk holding the running root, not by its name alone:
+# another disk in the machine may have a partition of the same name.
 root_majmin=$(findmnt -n -r -o MAJ:MIN /)
 [ -n "$root_majmin" ] || die "cannot find the device of /"
 root_sys=$(readlink -f "/sys/dev/block/$root_majmin")
 disk=$(basename "$(dirname "$root_sys")")
 [ -b "/dev/$disk" ] || die "root $root_majmin is not a partition of a disk ($root_sys)"
 
-esp=$(lsblk -n -r -o PATH,PARTLABEL "/dev/$disk" | awk '$2 == "esp" { print $1 }')
-[ -n "$esp" ] || die "no partition labelled esp on /dev/$disk"
-[ "$(echo "$esp" | wc -l)" -eq 1 ] || die "more than one partition labelled esp on /dev/$disk: $esp"
+part=$(lsblk -n -r -o PATH,PARTLABEL "/dev/$disk" | awk -v label="$LABEL" '$2 == label { print $1 }')
+[ -n "$part" ] || die "no partition named $LABEL on /dev/$disk"
+[ "$(echo "$part" | wc -l)" -eq 1 ] || die "more than one partition named $LABEL on /dev/$disk: $part"
 
-mnt=/run/sunday-report-esp
+mnt=/run/sunday-report
 mkdir -p "$mnt"
-mount -t vfat "$esp" "$mnt" || die "cannot mount $esp"
+mount -t vfat "$part" "$mnt" || die "cannot mount $part"
 trap 'umount "$mnt" 2>/dev/null || true' EXIT
 
 name="sunday-report-$(date +%Y%m%d-%H%M%S).txt"
@@ -59,7 +62,7 @@ section() { printf '\n\n######## %s ########\n' "$1"; }
 
 export SYSTEMD_PAGER=cat SYSTEMD_COLORS=0
 {
-	echo "sunday-report $(date -Is), from $esp"
+	echo "sunday-report $(date -Is), onto $part"
 	echo "Sections: summary, identity, hardware, storage, power, display and console,"
 	echo "graphics, audio, network, services, powerwash and boot, logs (this boot, previous boot)."
 
@@ -198,4 +201,4 @@ export SYSTEMD_PAGER=cat SYSTEMD_COLORS=0
 sync
 umount "$mnt"
 trap - EXIT
-echo "Wrote $name to the EFI partition ($esp)."
+echo "Wrote $name to the SUNDAY partition ($part)."

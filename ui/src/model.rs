@@ -16,7 +16,7 @@ use crate::server::{Machine, Server};
 use crate::sessions;
 use crate::signin::Step;
 use crate::session::State;
-use crate::settings::{self, Appearance, Families, Group, Item, Open, Page, Question};
+use crate::settings::{self, Appearance, Families, Group, Item, Open, Page, Question, Report};
 use sunday_kit::environment::Source;
 use crate::wifi::{self, JoinError};
 use crate::worker::{Command, Event, Handle};
@@ -180,6 +180,7 @@ pub struct Model {
     pub leave_server: bool,
     pub appearance: Appearance,
     pub families: Families,
+    pub report: Report,
     /// What Play buttons asked to hear, whichever families are on, until it is taken from here.
     pub samples: Vec<Cue>,
     battery: cues::Battery,
@@ -222,6 +223,7 @@ impl Model {
             leave_server: false,
             appearance,
             families,
+            report: Report::None,
             samples: Vec::new(),
             battery: cues::Battery::default(),
             sounded: Sounded::default(),
@@ -667,7 +669,12 @@ impl Model {
     pub fn hear_guard(&mut self, event: guard::Event, now: Now) {
         match event {
             guard::Event::Here(handle) => self.lock.begin(handle),
-            guard::Event::Gone(why) => self.lock.gone(why),
+            guard::Event::Gone(why) => {
+                if self.report == Report::Saving {
+                    self.report = Report::Failed(format!("Sunday's guard ended before it was done: {why}"));
+                }
+                self.lock.gone(why);
+            }
             guard::Event::Said(Say::Locked(locked)) => {
                 let before = self.lock.is_locked();
                 self.lock.set(locked);
@@ -693,6 +700,8 @@ impl Model {
                 self.open_menu(Some(format!("Sunday can't {what}: {why}.")));
             }
             guard::Event::Said(Say::LocksAfter(seconds)) => self.lock.after = Some(seconds),
+            guard::Event::Said(Say::ReportSaved) => self.report = Report::Saved(now.calendar),
+            guard::Event::Said(Say::ReportFailed(why)) => self.report = Report::Failed(why),
             guard::Event::Said(Say::Volume(turn)) => {
                 self.volume.turn(turn);
                 self.volume_until = Some(now.steady + VOLUME_FOR);
@@ -936,6 +945,18 @@ impl Model {
                 self.zones.open();
                 self.lay_over(Control::Field);
             }
+            // One at a time.
+            Item::Report if self.report == Report::Saving => {}
+            Item::Report => {
+                self.report = match self.lock.gone_why() {
+                    Some(why) => Report::Failed(format!("Sunday's guard isn't there: {why}")),
+                    None => {
+                        self.lock.ask(Ask::SaveReport);
+                        Report::Saving
+                    }
+                }
+            }
+            Item::Powerwash => open.asking = Some(Question::Powerwash),
             // The arrow keys move it.
             Item::Volume => {}
             Item::Family(family) if open.play => self.samples.push(family.sample()),
@@ -1181,6 +1202,15 @@ impl Model {
             Control::Confirm => match self.settings.as_ref().and_then(|open| open.asking) {
                 Some(Question::SignOut) => self.sign_out(),
                 Some(Question::ChangeServer) => self.change_server(),
+                // The guard asks for it and restarts. Whether anything is erased is asked at the
+                // keyboard then (D15).
+                Some(Question::Powerwash) => {
+                    if let Some(open) = &mut self.settings {
+                        open.asking = None;
+                    }
+                    self.focus = Some(Control::Rows(Group::Device));
+                    self.ask_guard(Ask::Powerwash);
+                }
                 None => unreachable!("only offered with a question"),
             },
             Control::Settings => {
@@ -2046,8 +2076,8 @@ mod tests {
         m.back();
         let open = m.settings.as_ref().unwrap();
         assert_eq!((open.page, open.item(Device), m.focus), (Page::Main, Item::Sound, Some(Control::Rows(Device))));
-        // Appearance's two rows, Account's two, then Device's first: the fifth of eight.
-        assert_eq!(m.settings_position(), 4.0 / 7.0);
+        // Appearance's two rows, Account's two, then Device's first: the fifth of ten.
+        assert_eq!(m.settings_position(), 4.0 / 9.0);
 
         // Esc on the page closes Settings, and the keyboard is on the item that opened them.
         m.back();
@@ -2136,6 +2166,48 @@ mod tests {
         m.back();
         let open = m.settings.as_ref().unwrap();
         assert_eq!((open.page, open.item(Group::Device)), (Page::Main, Item::Lock));
+    }
+
+    #[test]
+    fn a_powerwash_is_asked_of_the_guard() {
+        let (mut m, _commands, _sessions, asked) = guarded(&["studio"]);
+        said(&mut m, Say::Locked(false));
+        m.press(Control::Settings);
+        m.press_row(Item::Powerwash);
+        assert_eq!((m.controls(), m.focus), (vec![Control::Cancel, Control::Confirm], Some(Control::Cancel)));
+        while asked.try_recv().is_ok() {}
+        m.press(Control::Cancel);
+        assert_eq!(asked.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty), "nothing without Confirm");
+        m.press_row(Item::Powerwash);
+        m.press(Control::Confirm);
+        assert_eq!(asked.try_recv(), Ok(Ask::Powerwash));
+        assert_eq!((m.settings.as_ref().unwrap().asking, m.focus), (None, Some(Control::Rows(Group::Device))));
+        // It can't be done: the power menu says why, as for a restart.
+        said(&mut m, Say::Failed { what: "request a powerwash".into(), why: "no EFI".into() });
+        assert_eq!(m.lock.menu, Some(Menu::Choose { problem: Some("Sunday can't request a powerwash: no EFI.".into()) }));
+    }
+
+    #[test]
+    fn a_report_is_saved_by_the_guard() {
+        let (mut m, _commands, _sessions, asked) = guarded(&["studio"]);
+        said(&mut m, Say::Locked(false));
+        m.press(Control::Settings);
+        while asked.try_recv().is_ok() {}
+        m.press_row(Item::Report);
+        m.press_row(Item::Report);
+        assert_eq!(asked.try_recv(), Ok(Ask::SaveReport));
+        assert_eq!(asked.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty), "one at a time");
+        assert_eq!(m.report, settings::Report::Saving);
+        said(&mut m, Say::ReportFailed("full".into()));
+        assert_eq!(m.report, settings::Report::Failed("full".into()));
+        m.press_row(Item::Report);
+        said(&mut m, Say::ReportSaved);
+        assert!(matches!(m.report, settings::Report::Saved(_)));
+        m.press_row(Item::Report);
+        m.hear_guard(guard::Event::Gone("it ended".into()), Now::read());
+        assert_eq!(m.report, settings::Report::Failed("Sunday's guard ended before it was done: it ended".into()));
+        m.press_row(Item::Report);
+        assert_eq!(m.report, settings::Report::Failed("Sunday's guard isn't there: it ended".into()));
     }
 
     #[test]

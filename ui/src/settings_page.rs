@@ -1,8 +1,8 @@
 //! The Settings pages (canvas components Settings, AppearanceSetting and SoundSetting): one
-//! column of groups of rows under the top bar. The design has no Time zone row and no About
-//! page; they are made like the rest.
+//! column of groups of rows under the top bar, and the PowerwashDialog. The design has no Time
+//! zone, Lock or Diagnostics report row and no About page; they are made like the rest.
 //!
-//! Left out until something backs them: Theme (Sunday is drawn dark only) and Powerwash.
+//! Left out until something backs it: Theme (Sunday is drawn dark only).
 
 use iced::widget::{Svg, column, container, row, space};
 use iced::{Alignment, Element, Length};
@@ -15,7 +15,7 @@ use crate::home;
 use crate::icons::{Icon, icon};
 use crate::model::{Control, Model};
 use crate::panel::TITLE;
-use crate::settings::{self, About, Group, Item, Open, Page, Question};
+use crate::settings::{self, About, Group, Item, Open, Page, Question, Report};
 use sunday_kit::environment::Source;
 use crate::style::tokens::{radius, size, space as sp, text_style as ts};
 use crate::style::{PALETTE, filled, styled};
@@ -61,16 +61,19 @@ pub fn view<'a>(v: View<'a>) -> Element<'a, Message> {
     }
 }
 
-/// The question before signing out, or before changing the server (Dialog).
+/// The question before signing out, changing the server, or a powerwash (Dialog).
 fn ask<'a>(v: &View<'a>, question: Question) -> Element<'a, Message> {
     let model = v.model;
     let press = |label, kind, control| widgets::push(label, kind, model.focus == Some(control), Message::Press(control));
+    let unsaved = model.desk.tiles().any(|(_, tile)| !tile.unsaved.is_empty()).then(|| "Changes in Rebase that aren't saved are lost.".to_owned());
+    if question == Question::Powerwash {
+        return powerwash(v, unsaved);
+    }
     let sessions = match model.desk.running() {
         0 => None,
         1 => Some("Your open session will close.".to_owned()),
         n => Some(format!("Your {n} open sessions will close.")),
     };
-    let unsaved = model.desk.tiles().any(|(_, tile)| !tile.unsaved.is_empty()).then(|| "Changes in Rebase that aren't saved are lost.".to_owned());
     let (title, last, main) = match question {
         Question::SignOut => (
             "Sign out?",
@@ -82,9 +85,38 @@ fn ask<'a>(v: &View<'a>, question: Question) -> Element<'a, Message> {
             "You are signed out first. Sunday then asks for the new server's address, with this one filled in. Until another one answers, this one stays set.",
             "Change server",
         ),
+        Question::Powerwash => unreachable!("asked above"),
     };
     let body = sessions.into_iter().chain(unsaved).chain([last.to_owned()]).collect();
     widgets::dialog(title.to_owned(), body, vec![press("Cancel", Kind::Secondary, Control::Cancel), press(main, Kind::Primary, Control::Confirm)])
+}
+
+/// The PowerwashDialog, in the design's words.
+fn powerwash<'a>(v: &View<'a>, unsaved: Option<String>) -> Element<'a, Message> {
+    let model = v.model;
+    let closes = match model.desk.running() {
+        0 => None,
+        1 => Some("Your open session will close when Sunday restarts.".to_owned()),
+        n => Some(format!("Your {n} open sessions will close when Sunday restarts.")),
+    };
+    let ask = vec![
+        ("Sunday will restart. Before it starts again, a text screen will ask someone at this keyboard to type ".to_owned(), false),
+        ("powerwash".to_owned(), true),
+        (".".to_owned(), false),
+    ];
+    let mut body = vec![
+        widgets::sentence(ask),
+        styled("Nothing is erased unless that word is typed there. If no one types it within 60 seconds, Sunday starts normally.", ts::BODY).into(),
+    ];
+    body.extend(closes.into_iter().chain(unsaved).map(muted_line));
+    let cancel = widgets::push("Cancel", Kind::Secondary, model.focus == Some(Control::Cancel), Message::Press(Control::Cancel));
+    let restart = widgets::push_icon(Icon::Restart, "Restart and ask", Kind::Danger, model.focus == Some(Control::Confirm), Some(Message::Press(Control::Confirm)));
+    widgets::dialog_of("Restart to powerwash?".to_owned(), body, vec![cancel, restart])
+}
+
+/// A line of a dialog in caption text, as the design has the sessions that close.
+fn muted_line<'a>(words: String) -> Element<'a, Message> {
+    styled(words, ts::CAPTION).color(PALETTE.ink_muted).into()
 }
 
 fn hints<'a>(v: &View<'a>) -> Vec<Element<'a, Message>> {
@@ -105,6 +137,8 @@ fn hints<'a>(v: &View<'a>) -> Vec<Element<'a, Message>> {
         Item::Family(_) => vec![up_down(), widgets::hint("Space", "Switch"), widgets::hint("→", "Play"), tab, back],
         Item::ShowDate | Item::Hours24 => vec![up_down(), widgets::hint("Space", "Switch"), tab, back],
         Item::LockAfter(_) => vec![up_down(), widgets::hint("Enter", "Choose"), back],
+        Item::Report => vec![up_down(), widgets::hint("Enter", "Save a report"), tab, back],
+        Item::Powerwash => vec![up_down(), widgets::hint("Enter", "Request powerwash"), tab, back],
         _ if group.items().len() > 1 => vec![up_down(), widgets::hint("Enter", "Open"), tab, back],
         _ => vec![widgets::hint("Enter", "Open"), tab, back],
     }
@@ -186,11 +220,39 @@ fn main<'a>(v: &View<'a>) -> Vec<Element<'a, Message>> {
                 None => "The guard hasn't said yet".to_owned(),
             })),
             setting(v, Group::Device, Item::TimeZone, None, words("Time zone".to_owned(), None), opens(v.clock.place())),
+            report(v),
+            setting(
+                v,
+                Group::Device,
+                Item::Powerwash,
+                None,
+                words(
+                    "Powerwash".to_owned(),
+                    Some("Erase everything stored on this device and start fresh. Your machines are not affected. You confirm at the keyboard after a restart."),
+                ),
+                widgets::push("Request powerwash…", Kind::Danger, false, Message::Row(Item::Powerwash)),
+            ),
             setting(v, Group::Device, Item::About, None, words("About this device".to_owned(), None), opens(format!("Sunday {}{name}", v.about.version))),
         ],
         None,
     ));
     groups
+}
+
+/// Saving a diagnostics report onto the SUNDAY partition, and how the last one went.
+fn report<'a>(v: &View<'a>) -> Element<'a, Message> {
+    let about: Element<'a, Message> = match &v.model.report {
+        Report::None => muted_line("Writes what Sunday knows about this device onto its SUNDAY partition, to read on another computer.".to_owned()),
+        Report::Saving => muted_line("Writing it onto the SUNDAY partition…".to_owned()),
+        Report::Saved(at) => muted_line(format!("Saved at {} onto the SUNDAY partition, as a sunday-report file.", v.clock.time(*at))),
+        Report::Failed(why) => widgets::alert(why, ts::CAPTION),
+    };
+    let trail = match v.model.report {
+        Report::Saving => widgets::working("Saving…"),
+        _ => widgets::push("Save report", Kind::Secondary, false, Message::Row(Item::Report)),
+    };
+    let words = column![styled("Diagnostics report", ts::BODY_STRONG), about].width(Length::Fill);
+    setting(v, Group::Device, Item::Report, None, words.into(), trail)
 }
 
 fn account<'a>(v: &View<'a>) -> Element<'a, Message> {

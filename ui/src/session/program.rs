@@ -242,8 +242,8 @@ mod tests {
     #[test]
     fn a_game_is_followed_too() {
         let stream = crate::session::Stream {
-            machine: "argon".into(),
-            name: "Argon".into(),
+            machine: "studio".into(),
+            name: "studio".into(),
             sunshine: sunday_kit::server::Sunshine { address: "192.168.1.20".into(), port: 47989 },
             app: "Desktop".into(),
             keys: "/k".into(),

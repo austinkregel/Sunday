@@ -271,10 +271,10 @@ pub mod tests {
     fn remembers_what_is_paired() {
         let keys = temporary_directory("ml-paired").join("person");
         assert!(paired(&keys).unwrap().is_empty());
-        set_paired(&keys, "argon", true).unwrap();
+        set_paired(&keys, "studio", true).unwrap();
         set_paired(&keys, "neon", true).unwrap();
         set_paired(&keys, "neon", false).unwrap();
-        assert_eq!(paired(&keys).unwrap(), BTreeSet::from(["argon".to_owned()]));
+        assert_eq!(paired(&keys).unwrap(), BTreeSet::from(["studio".to_owned()]));
         fs::write(keys.join(PAIRED), "{").unwrap();
         assert!(paired(&keys).unwrap_err().contains("damaged"));
     }

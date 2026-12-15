@@ -1918,7 +1918,7 @@ mod tests {
     fn looked(games: &std::sync::mpsc::Receiver<games::Command>) -> (u64, String, bool) {
         match games.try_recv() {
             Ok(games::Command::Look { job, machine, email, pin, pair, .. }) => {
-                assert_eq!((machine.as_str(), email.as_str(), pin.len()), ("argon", "sam@example.com", 4));
+                assert_eq!((machine.as_str(), email.as_str(), pin.len()), ("studio", "sam@example.com", 4));
                 (job, pin, pair)
             }
             other => panic!("{other:?}"),
@@ -1927,9 +1927,9 @@ mod tests {
 
     #[test]
     fn a_game_is_paired_for_then_chosen() {
-        let (mut m, sessions, games) = gaming(streams("argon", false));
+        let (mut m, sessions, games) = gaming(streams("studio", false));
         assert_eq!(m.desk.buttons(&m.machines()[0]), [RowButton::Game], "no terminals there");
-        m.press_in(Press::Button("argon".into(), RowButton::Game));
+        m.press_in(Press::Button("studio".into(), RowButton::Game));
         let (job, pin, pair) = looked(&games);
         assert!(!pair);
         assert_eq!((m.controls(), m.focus), (vec![Control::Choice(Kind::Game), Control::Cancel], Some(Control::Choice(Kind::Game))));
@@ -1954,21 +1954,21 @@ mod tests {
         // Once it runs, the button shows it.
         let report = Report { open: Open::Game(stream), started: Some(1), state: crate::session::State::Connected, unsaved: Vec::new() };
         m.hear_sessions(sessions::Event::Report { slot: 2, report }, now());
-        m.press_in(Press::Button("argon".into(), RowButton::Game));
+        m.press_in(Press::Button("studio".into(), RowButton::Game));
         assert_eq!(sessions.try_recv(), Ok(sessions::Command::Show(2)));
     }
 
     #[test]
     fn pairing_stops_with_the_picker() {
-        let (mut m, _sessions, games) = gaming(streams("argon", false));
-        m.press_in(Press::Row("argon".into()));
+        let (mut m, _sessions, games) = gaming(streams("studio", false));
+        m.press_in(Press::Row("studio".into()));
         let (job, ..) = looked(&games);
         m.hear_games(games::Event::Pairing(job), now());
         m.back();
         assert_eq!(games.try_recv(), Ok(games::Command::Cancel(job)));
 
         // Sunshine has forgotten this device: it can pair again.
-        m.press_in(Press::Row("argon".into()));
+        m.press_in(Press::Row("studio".into()));
         let (job, ..) = looked(&games);
         let failed = games::Failed { why: "You must pair with the PC first".into(), was_paired: true };
         m.hear_games(games::Event::Apps { job, keys: "/k".into(), result: Err(failed) }, now());
@@ -1982,9 +1982,9 @@ mod tests {
 
     #[test]
     fn a_machine_with_both_offers_both() {
-        let (mut m, _sessions, games) = gaming(streams("argon", true));
+        let (mut m, _sessions, games) = gaming(streams("studio", true));
         assert_eq!(m.desk.buttons(&m.machines()[0]), [RowButton::Terminal, RowButton::Game]);
-        m.press_in(Press::Row("argon".into()));
+        m.press_in(Press::Row("studio".into()));
         assert_eq!(m.controls(), [Control::Choice(Kind::Terminal), Control::Choice(Kind::Game), Control::Field, Control::Open]);
         assert!(games.try_recv().is_err(), "terminals come first");
         m.move_focus(true);

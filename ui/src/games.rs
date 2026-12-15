@@ -235,7 +235,7 @@ esac"#
 
     fn look(job: u64, pair: bool) -> Command {
         let sunshine = Sunshine { address: "192.168.1.20".into(), port: 47989 };
-        Command::Look { job, machine: "argon".into(), sunshine, email: "ada@example.com".into(), pin: "0042".into(), pair }
+        Command::Look { job, machine: "studio".into(), sunshine, email: "ada@example.com".into(), pin: "0042".into(), pair }
     }
 
     fn apps(event: Option<Event>) -> Result<Vec<String>, Failed> {
@@ -250,7 +250,7 @@ esac"#
         assert_eq!(next(&mut events), Some(Event::Pairing(1)));
         assert_eq!(apps(next(&mut events)), Ok(vec!["Desktop".to_owned()]));
         let keys = moonlight::keys(&state, "ada@example.com");
-        assert!(moonlight::paired(&keys).unwrap().contains("argon"));
+        assert!(moonlight::paired(&keys).unwrap().contains("studio"));
 
         // Paired now, so it only lists.
         handle.send(look(2, false));
@@ -275,7 +275,7 @@ esac"#
     #[test]
     fn sunshine_that_forgot_is_said() {
         let (handle, mut events, state) = games("games-forgot", "true");
-        moonlight::set_paired(&moonlight::keys(&state, "ada@example.com"), "argon", true).unwrap();
+        moonlight::set_paired(&moonlight::keys(&state, "ada@example.com"), "studio", true).unwrap();
         handle.send(look(1, false));
         assert_eq!(apps(next(&mut events)), Err(Failed { why: "You must pair with the PC first".into(), was_paired: true }));
     }

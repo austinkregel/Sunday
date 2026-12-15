@@ -1601,7 +1601,13 @@ Rebase's editor stays private: its source isn't published, also not as part of a
   - `tools/check-not-shipped` hashes every Rust file git tracks in the editor and looks for the
     same contents in everything that is published, archives in archives included. It found
     one planted two archives deep, and none among the 108,475 files of the crate licences and
-    the sources of bash, systemd and Linux.
+    the sources of bash, systemd and Linux. It reads everything as a stream: its first version
+    unpacked each archive into memory, and GCC's source has a sparse test file that grows to
+    gigabytes of zeros. The first run on GitHub lost its machine 48 s into this step, after the
+    image had been built and checked in 2 h 27 min, Rebase included (run 49434250513,
+    2026-12-15). GitHub's log doesn't say why; that version stopped with `MemoryError` on GCC's
+    source when held to 6 GB here, and GCC's source comes at that point in the order. Read as a
+    stream, GCC's source takes 0.3 GB.
 - **What a release has**, each below GitHub's 2 GiB a file:
   - the image, `sunday-<tag>.img.gz`;
   - `-licences.tar.gz`: Buildroot's `legal-info` without the sources (manifests, licence

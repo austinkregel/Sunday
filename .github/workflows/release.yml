@@ -94,7 +94,9 @@ jobs:
 
       - name: Check that the editor's source isn't among them
         working-directory: buildroot/sunday
-        run: tools/check-not-shipped "$GITHUB_WORKSPACE/iced-code-editor" output-release/legal-info crate-licences sunday.tar.gz
+        # Buildroot's own lzip and zstd open sources packed with them (mtools is a .tar.lz). At the
+        # end of the PATH, so that its python3 and git aren't taken for the system's.
+        run: PATH="$PATH:$PWD/output-release/host/bin" tools/check-not-shipped "$GITHUB_WORKSPACE/iced-code-editor" output-release/legal-info crate-licences sunday.tar.gz
 
       - name: Put the release together
         working-directory: buildroot/sunday

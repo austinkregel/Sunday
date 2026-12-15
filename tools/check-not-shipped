@@ -8,15 +8,30 @@ in REPOSITORY and looks for the same contents in each PATH: a file, a folder, or
 match names both files and fails. An archive given as PATH, or in a folder given, that can't
 be opened fails too. One inside an archive that can't be opened is test data of some
 project, like an empty file named .tar.gz: it is compared as a file and named in the output.
+So is a file in a zip that is encrypted, which can't be read without its password: some
+crates' tests have them.
+
+Everything is read as a stream: a file in an archive is hashed as it is read, and an archive
+in an archive is first copied to a temporary file. So the memory it takes doesn't grow with
+what it reads; the sources of a release unpack to many gigabytes.
 """
 
 import hashlib
-import io
+import lzma
+import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import zipfile
+import zlib
 from pathlib import Path
+from typing import BinaryIO
+
+CHUNK = 1 << 20
+# What reading something that isn't the archive its name says raises. A gzip that isn't one is
+# an OSError without an errno; one with an errno, like a full disk, is a real failure.
+NOT_AN_ARCHIVE = (tarfile.TarError, zipfile.BadZipFile, EOFError, lzma.LZMAError, zlib.error)
 
 
 def tracked_sources(repository: Path) -> dict[str, str]:
@@ -34,60 +49,96 @@ def is_archive(name: str) -> bool:
     return name.endswith((".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".tar.zst", ".tar.lz", ".zip"))
 
 
-def contents(name: str, data: bytes):
-    """Every file in an archive, as (path, bytes)."""
-    if name.endswith(".zip"):
-        with zipfile.ZipFile(io.BytesIO(data)) as z:
-            for info in z.infolist():
-                if not info.is_dir():
-                    yield info.filename, z.read(info)
-        return
-    if name.endswith((".tar.zst", ".tar.lz")):
-        tool = "zstd" if name.endswith(".zst") else "lzip"
-        data = subprocess.run([tool, "-dc"], input=data, check=True, capture_output=True).stdout
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as t:
-        for member in t:
-            if member.isfile():
-                yield member.name, t.extractfile(member).read()
+class Search:
+    def __init__(self, sources: dict[str, str]):
+        self.sources = sources
+        self.found: list[str] = []
+        self.unopened: list[str] = []
+        self.counted = 0
 
+    def compare(self, where: str, digest: str) -> None:
+        self.counted += 1
+        source = self.sources.get(digest)
+        if source:
+            self.found.append(f"{where} has the contents of {source}")
 
-def look(where: str, name: str, data: bytes, sources: dict[str, str], found: list[str], counted: list[int], unopened: list[str], nested: bool) -> None:
-    counted[0] += 1
-    source = sources.get(hashlib.sha256(data).hexdigest())
-    if source:
-        found.append(f"{where} has the contents of {source}")
-    if not is_archive(name):
-        return
-    try:
-        inner_files = list(contents(name, data))
-    except (tarfile.TarError, zipfile.BadZipFile, EOFError, OSError, subprocess.CalledProcessError) as e:
-        if not nested:
-            sys.exit(f"check-not-shipped: {where} can't be opened: {e}")
-        unopened.append(f"{where} ({len(data)} bytes)")
-        return
-    for inner, inner_data in inner_files:
-        look(f"{where}!{inner}", inner, inner_data, sources, found, counted, unopened, True)
+    def file(self, path: Path) -> None:
+        """A file given, or found in a folder given."""
+        with open(path, "rb") as f:
+            self.compare(str(path), hashlib.file_digest(f, "sha256").hexdigest())
+        if is_archive(path.name):
+            with open(path, "rb") as f:
+                if not self.archive(str(path), path.name, f):
+                    sys.exit(f"check-not-shipped: {path} can't be opened as the archive its name says")
+
+    def member(self, where: str, name: str, stream: BinaryIO) -> None:
+        """A file in an archive, read once."""
+        if not is_archive(name):
+            self.compare(where, hashlib.file_digest(stream, "sha256").hexdigest())
+            return
+        with tempfile.TemporaryFile() as copy:
+            digest = hashlib.sha256()
+            while chunk := stream.read(CHUNK):
+                digest.update(chunk)
+                copy.write(chunk)
+            self.compare(where, digest.hexdigest())
+            size = copy.tell()
+            copy.seek(0)
+            if not self.archive(where, name, copy):
+                self.unopened.append(f"{where} ({size} bytes)")
+
+    def archive(self, where: str, name: str, f: BinaryIO) -> bool:
+        """Looks at every file in an archive. False if it can't be opened as one."""
+        try:
+            if name.endswith(".zip"):
+                with zipfile.ZipFile(f) as z:
+                    for info in z.infolist():
+                        if info.flag_bits & 0x1:
+                            self.unopened.append(f"{where}!{info.filename} (encrypted, {info.file_size} bytes)")
+                        elif not info.is_dir():
+                            with z.open(info) as inner:
+                                self.member(f"{where}!{info.filename}", info.filename, inner)
+            elif name.endswith((".tar.zst", ".tar.lz")):
+                tool = "zstd" if name.endswith(".zst") else "lzip"
+                if not shutil.which(tool):
+                    sys.exit(f"check-not-shipped: {where} needs {tool}, which isn't on the PATH (Buildroot's host/bin has it)")
+                with subprocess.Popen([tool, "-dc"], stdin=f, stdout=subprocess.PIPE) as p:
+                    self.tar(where, tarfile.open(fileobj=p.stdout, mode="r|"))
+                if p.returncode:
+                    return False
+            else:
+                self.tar(where, tarfile.open(fileobj=f, mode="r|*"))
+        except NOT_AN_ARCHIVE:
+            return False
+        except OSError as e:
+            if e.errno is not None:
+                raise
+            return False
+        return True
+
+    def tar(self, where: str, t: tarfile.TarFile) -> None:
+        with t:
+            for m in t:
+                if m.isfile():
+                    self.member(f"{where}!{m.name}", m.name, t.extractfile(m))
 
 
 def main() -> None:
     if len(sys.argv) < 3:
         sys.exit(__doc__)
-    sources = tracked_sources(Path(sys.argv[1]))
-    found: list[str] = []
-    unopened: list[str] = []
-    counted = [0]
+    search = Search(tracked_sources(Path(sys.argv[1])))
     for argument in sys.argv[2:]:
         path = Path(argument)
         if not path.exists():
             sys.exit(f"check-not-shipped: {path} isn't there")
         files = [path] if path.is_file() else sorted(p for p in path.rglob("*") if p.is_file() and not p.is_symlink())
         for file in files:
-            look(str(file), file.name, file.read_bytes(), sources, found, counted, unopened, False)
-    if unopened:
-        print("check-not-shipped: named like archives inside archives, but not ones, so compared as files:\n  " + "\n  ".join(unopened))
-    if found:
-        sys.exit("check-not-shipped: FAILED:\n  " + "\n  ".join(found))
-    print(f"check-not-shipped: none of {len(sources)} source files of {sys.argv[1]} in {counted[0]} files")
+            search.file(file)
+    if search.unopened:
+        print("check-not-shipped: in archives, but couldn't be looked into: named like archives but not ones (compared as files), or encrypted:\n  " + "\n  ".join(search.unopened))
+    if search.found:
+        sys.exit("check-not-shipped: FAILED:\n  " + "\n  ".join(search.found))
+    print(f"check-not-shipped: none of {len(search.sources)} source files of {sys.argv[1]} in {search.counted} files")
 
 
 if __name__ == "__main__":

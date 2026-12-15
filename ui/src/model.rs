@@ -12,7 +12,7 @@ use crate::desk::{self, Desk, RowButton, Sheet, Stop, Terminal, Towards};
 use crate::guard;
 use crate::join::{Row, Screen, Step as RowStep, Wifi};
 use crate::lock::{Lock, Menu, Way};
-use crate::server::Machine;
+use crate::server::{Machine, Server};
 use crate::sessions;
 use crate::signin::Step;
 use crate::session::State;
@@ -84,6 +84,8 @@ pub enum Press {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Phase {
+    /// Which server to sign in to, the first time, when the image names none.
+    Server { typed: String, problem: Option<String>, checking: bool },
     /// The worker hasn't said anything yet.
     Starting,
     Email { typed: String, problem: Option<String> },
@@ -158,6 +160,8 @@ pub struct Model {
     volume_until: Option<Instant>,
     /// What there is to hear, until it is taken from here.
     pub cues: Vec<Cue>,
+    /// A server to check before it is kept, until it is taken from here.
+    pub check: Option<Server>,
     battery: cues::Battery,
     sounded: Sounded,
 }
@@ -191,9 +195,26 @@ impl Model {
             volume,
             volume_until: None,
             cues: Vec::new(),
+            check: None,
             battery: cues::Battery::default(),
             sounded: Sounded::default(),
         }
+    }
+
+    /// Asks which server to sign in to. `problem`: what was wrong with the one that was kept.
+    pub fn ask_server(&mut self, problem: Option<String>) {
+        self.phase = Phase::Server { typed: String::new(), problem, checking: false };
+        self.settle();
+    }
+
+    /// The server that was checked, or why it can't be used. Kept, it is the one from now on.
+    pub fn server_checked(&mut self, result: Result<(), String>) {
+        let Phase::Server { problem, checking, .. } = &mut self.phase else { unreachable!("a server is checked only while Home asks for one") };
+        match result {
+            Ok(()) => self.phase = Phase::Starting,
+            Err(why) => (*problem, *checking) = (Some(why), false),
+        }
+        self.settle();
     }
 
     /// The outage to show, if there is one. Without a network nothing answers, and then
@@ -247,7 +268,9 @@ impl Model {
         }
         let no_network = self.wifi.no_network();
         let of_phase: &[Control] = match &self.phase {
-            Phase::Starting => &[],
+            Phase::Starting | Phase::Server { checking: true, .. } => &[],
+            Phase::Server { .. } if no_network => &[ChooseNetwork, Field, Continue],
+            Phase::Server { .. } => &[Field, Continue],
             Phase::Email { .. } if no_network => &[ChooseNetwork, Field, Continue],
             Phase::Email { .. } => &[Field, Continue],
             Phase::Key(_) if no_network => &[ChooseNetwork, ChangeEmail],
@@ -325,6 +348,7 @@ impl Model {
             (Some(Screen::Name { .. }), _) => Some("network-name"),
             (Some(Screen::List), _) => None,
             (None, _) if self.zones.ask.is_some() => Some("time-zone"),
+            (None, Phase::Server { .. }) => Some("server"),
             (None, Phase::Email { .. }) => Some("email"),
             (None, _) => self.controls().contains(&Control::Field).then_some("account"),
         }
@@ -343,11 +367,11 @@ impl Model {
                 _ if self.lock.menu.is_some() => controls.first().copied(),
                 _ if self.wifi.screen().is_some() => [Field, Networks, Cancel].into_iter().find(|c| controls.contains(c)),
                 _ if self.zones.ask.is_some() => Some(Field),
-                Phase::Email { .. } => Some(Field),
+                Phase::Email { .. } | Phase::Server { checking: false, .. } => Some(Field),
                 Phase::Key(_) => [ChooseNetwork, Retry].into_iter().find(|c| controls.contains(c)),
                 Phase::Home { .. } if self.locked_screen() => controls.contains(&Retry).then_some(Retry),
                 Phase::Home { .. } => [Choice, Cancel, ChooseNetwork, Machines].into_iter().find(|c| controls.contains(c)),
-                Phase::Starting => None,
+                Phase::Starting | Phase::Server { .. } => None,
             };
         }
         self.settled = controls;
@@ -692,7 +716,7 @@ impl Model {
             self.wifi.typed(text);
         } else if self.zones.ask.is_some() {
             self.zones.typed(text);
-        } else if let Phase::Email { typed, problem } = &mut self.phase {
+        } else if let Phase::Email { typed, problem } | Phase::Server { typed, problem, checking: false } = &mut self.phase {
             *typed = text;
             *problem = None;
         } else if let Some(Sheet::Open { account, problem, .. }) = &mut self.desk.sheet {
@@ -913,6 +937,16 @@ impl Model {
                     self.focus = Some(Control::Field);
                 }
             }
+            Control::Continue if let Phase::Server { typed, problem, checking } = &mut self.phase => match Server::typed(typed) {
+                Ok(server) => {
+                    *checking = true;
+                    self.check = Some(server);
+                }
+                Err(why) => {
+                    *problem = Some(why);
+                    self.focus = Some(Control::Field);
+                }
+            },
             Control::Continue => {
                 let Phase::Email { typed, problem } = &mut self.phase else { unreachable!("only offered with the field") };
                 let email = typed.trim().to_owned();
@@ -1342,6 +1376,41 @@ mod tests {
         m.hear_sessions(sessions::Event::Report { slot: 2, report: desk::tests::report("studio", Some(1), State::Finished) }, now());
         m.hear_sessions(sessions::Event::Gone(2), now());
         assert_eq!(heard(&mut m), [], "the person ended it");
+    }
+
+    #[test]
+    fn asks_for_the_server_until_one_answers() {
+        let mut m = Model::new(Zones::default(), Volume::default());
+        said(&mut m, Say::Locked(false));
+        m.ask_server(None);
+        assert_eq!((m.controls(), m.focus, m.field()), (vec![Control::Clock, Control::Power, Control::Field, Control::Continue], Some(Control::Field), Some("server")));
+        let problem = |m: &Model| match &m.phase {
+            Phase::Server { problem, .. } => problem.clone(),
+            other => panic!("{other:?}"),
+        };
+
+        m.press(Control::Continue);
+        assert_eq!(problem(&m).as_deref(), Some("Enter your server's address."));
+        assert!(m.check.is_none());
+        m.typed("machines.example.com/login".into());
+        m.press(Control::Continue);
+        assert_eq!(problem(&m).as_deref(), Some("Only the server's address: leave out what comes after it."));
+
+        m.typed(" machines.example.com ".into());
+        m.press(Control::Continue);
+        assert_eq!(m.check.take().map(|s| s.origin().to_owned()).as_deref(), Some("https://machines.example.com"));
+        assert_eq!((m.controls(), m.focus), (vec![Control::Clock, Control::Power], None), "only the bar while it is checked");
+        m.typed("elsewhere.example.com".into());
+        assert!(matches!(&m.phase, Phase::Server { typed, checking: true, .. } if typed == " machines.example.com "));
+
+        m.server_checked(Err("machines.example.com doesn't look like a Sunday server: expected the login page, got 404.".into()));
+        assert!(problem(&m).is_some_and(|p| p.contains("got 404")));
+        assert_eq!(m.focus, Some(Control::Field), "the field is back to be corrected");
+
+        m.press(Control::Continue);
+        assert!(m.check.take().is_some());
+        m.server_checked(Ok(()));
+        assert!(matches!(m.phase, Phase::Starting));
     }
 
     #[test]

@@ -39,5 +39,6 @@ config BR2_PACKAGE_SUNDAY_UI
 	  comes sunday-guard, which locks the device, puts it to sleep
 	  and switches it off.
 
-	  The server it signs in to is read from local/server.env in this
-	  tree, which is not in git. The build stops if it is missing.
+	  The server it signs in to can be named in local/server.env in
+	  this tree, which is not in git. Without that file, the device
+	  asks for the server the first time it starts.

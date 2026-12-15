@@ -40,8 +40,9 @@ Environment=WGPU_BACKEND=vulkan
 Environment=RUST_LOG=info
 # Where the sockets and the signs of what runs are (ui/src/session/mod.rs)
 Environment=SUNDAY_RUN=/run
-# The server to sign in to (SUNDAY_SERVER_URL)
-EnvironmentFile=/etc/sunday/server.env
+# The server to sign in to (SUNDAY_SERVER_URL), if the image names one. "-": without it,
+# Home asks and keeps the answer in the state directory (D33).
+EnvironmentFile=-/etc/sunday/server.env
 # The person's email and session, on the data partition
 StateDirectory=sunday-ui
 StateDirectoryMode=0700

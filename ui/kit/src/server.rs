@@ -151,6 +151,26 @@ impl Server {
         Ok(Server { url })
     }
 
+    /// An address as a person types it, where `https://` can be left out. The error says what
+    /// to type instead.
+    pub fn typed(text: &str) -> Result<Server, String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("Enter your server's address.".to_owned());
+        }
+        let address = if text.contains("://") { text.to_owned() } else { format!("https://{text}") };
+        let Ok(url) = Url::parse(&address) else {
+            return Err("That isn't an address. It looks like machines.example.com.".to_owned());
+        };
+        if !is_secure(&url) {
+            return Err("Sunday only talks to a server over https://.".to_owned());
+        }
+        if url.path() != "/" || url.query().is_some() || url.fragment().is_some() || !url.username().is_empty() {
+            return Err("Only the server's address: leave out what comes after it.".to_owned());
+        }
+        Ok(Server { url })
+    }
+
     /// The host name, for showing and for matching cookies.
     pub fn host(&self) -> &str {
         self.url.host_str().expect("checked by parse")
@@ -203,6 +223,17 @@ mod tests {
         ] {
             assert!(Server::parse(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn an_address_as_it_is_typed() {
+        let origin = |text| Server::typed(text).map(|server| server.origin());
+        assert_eq!(origin(" machines.example.com "), Ok("https://machines.example.com".to_owned()));
+        assert_eq!(origin("https://machines.example.com:8443/"), Ok("https://machines.example.com:8443".to_owned()));
+        assert_eq!(origin(""), Err("Enter your server's address.".to_owned()));
+        assert_eq!(origin("http://machines.example.com"), Err("Sunday only talks to a server over https://.".to_owned()));
+        assert_eq!(origin("machines.example.com/dashboard"), Err("Only the server's address: leave out what comes after it.".to_owned()));
+        assert!(origin("machines example").is_err());
     }
 
     #[test]

@@ -9,8 +9,9 @@
 //!
 //! Environment:
 //!   SUNDAY_SERVER_URL
-//!                    required; the compute-agent-server to sign in to, an https://
-//!                    address with nothing after the host.
+//!                    the compute-agent-server to sign in to, an https:// address with
+//!                    nothing after the host. Without it, Home asks for one the first
+//!                    time and keeps it in the state directory (kit/src/environment.rs).
 //!   STATE_DIRECTORY  required; where the email and the session are kept (systemd
 //!                    sets it from StateDirectory=).
 //!   SUNDAY_RUN       required; the directory with the sessions' sockets (/run).
@@ -56,7 +57,7 @@ mod worker;
 mod volume;
 mod zones;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use iced::keyboard::{self, key::Named};
@@ -64,7 +65,7 @@ use iced::widget::operation::{self, RelativeOffset};
 use iced::widget::stack;
 use iced::{Element, Event, Subscription, Task, event, mouse, time, window};
 
-use sunday_kit::environment::{access, required, scale};
+use sunday_kit::environment::{self, access, required, scale};
 use sunday_kit::{account, battery, icons, server, style, threads, widgets};
 
 use account::Access;
@@ -73,6 +74,7 @@ use clock::Clock;
 use desk::Towards;
 use join::{Row, Screen};
 use model::{Control, Model, Now, Phase, Press};
+use server::Server;
 use sound::Sound;
 use style::tokens::size;
 use volume::Volume;
@@ -86,6 +88,8 @@ const HOME_CONSOLE: &str = "tty1";
 #[derive(Debug, Clone)]
 pub enum Message {
     Tick,
+    /// What came of checking the server that was typed.
+    ServerChecked(Server, Result<(), String>),
     Worker(worker::Event),
     Wifi(wifi::Event),
     Sessions(sessions::Event),
@@ -121,7 +125,9 @@ pub enum Message {
 }
 
 struct State {
-    setup: Access,
+    state_directory: PathBuf,
+    /// Until the person has said which server, when the image names none.
+    setup: Option<Access>,
     model: Model,
     now: Now,
     clock: Clock,
@@ -133,10 +139,9 @@ struct State {
 
 impl State {
     fn new() -> State {
-        let setup = access();
-        log::info!("server {}", setup.server.origin());
+        let state_directory = environment::state_directory();
         let now = Now::read();
-        let clock = match zones::remembered(&setup.state_directory).map(|zone| Clock::of(&zone)) {
+        let clock = match zones::remembered(&state_directory).map(|zone| Clock::of(&zone)) {
             Some(Ok(clock)) => clock,
             // The clock names the zone then, and another one can be chosen.
             Some(Err(why)) => {
@@ -147,10 +152,25 @@ impl State {
         };
         let clock_label = clock.label(now.calendar);
         let caps_lock = caps_lock::is_on(Path::new(LIGHTS));
-        let volume = Volume::remembered(&setup.state_directory);
+        let volume = Volume::remembered(&state_directory);
         let mut model = Model::new(Zones::new(zones::load()), volume);
+        let setup = match environment::server(&state_directory) {
+            Ok(Some((server, source))) => {
+                log::info!("server {} ({source:?})", server.origin());
+                Some(environment::checked(server, state_directory.clone()))
+            }
+            Ok(None) => {
+                model.ask_server(None);
+                None
+            }
+            Err(why) => {
+                log::error!("{why}");
+                model.ask_server(Some("The address that was kept here can't be used. Enter it again.".to_owned()));
+                None
+            }
+        };
         model.set_cable(wifi::cable_connected(Path::new(NETWORK_INTERFACES)), now);
-        State { setup, model, now, clock, clock_label, battery: News::default(), caps_lock, sound: Sound::start(volume) }
+        State { state_directory, setup, model, now, clock, clock_label, battery: News::default(), caps_lock, sound: Sound::start(volume) }
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
@@ -164,6 +184,16 @@ impl State {
                 self.clock_label = self.clock.label(self.now.calendar);
                 self.caps_lock = caps_lock::is_on(Path::new(LIGHTS));
                 self.model.set_cable(wifi::cable_connected(Path::new(NETWORK_INTERFACES)), self.now);
+            }
+            Message::ServerChecked(server, result) => {
+                let result = result.and_then(|()| {
+                    environment::remember_server(&self.state_directory, &server).map_err(|e| format!("Sunday can't keep the address: {e}."))
+                });
+                if result.is_ok() {
+                    log::info!("server {} (Device)", server.origin());
+                    self.setup = Some(environment::checked(server, self.state_directory.clone()));
+                }
+                self.model.server_checked(result);
             }
             Message::Worker(event) => self.model.hear(event, self.now),
             Message::Wifi(event) => self.model.hear_wifi(event, self.now),
@@ -198,12 +228,13 @@ impl State {
                 return Task::none();
             }
         }
+        let check = self.model.check.take().map(|server| Task::perform(check(server.clone()), move |result| Message::ServerChecked(server.clone(), result)));
         if let Some(zone) = self.model.zones.take_chosen() {
             self.set_zone(&zone);
         }
         if self.model.volume != volume {
             self.sound.set(self.model.volume);
-            if let Err(e) = self.model.volume.remember(&self.setup.state_directory) {
+            if let Err(e) = self.model.volume.remember(&self.state_directory) {
                 log::error!("the volume can't be saved: {e}");
             }
         }
@@ -222,7 +253,7 @@ impl State {
             // Focusing what isn't a widget takes the keyboard away from the field.
             _ => operation::focus("nothing"),
         };
-        Task::batch([scroll, keyboard])
+        Task::batch([scroll, keyboard].into_iter().chain(check))
     }
 
     /// Plays what there is to hear now. What belongs to Home's screens isn't heard over a session.
@@ -241,7 +272,7 @@ impl State {
     }
 
     fn set_zone(&mut self, zone: &str) {
-        match Clock::of(zone).and_then(|clock| zones::remember(&self.setup.state_directory, zone).map(|()| clock)) {
+        match Clock::of(zone).and_then(|clock| zones::remember(&self.state_directory, zone).map(|()| clock)) {
             Ok(clock) => {
                 self.clock_label = clock.label(self.now.calendar);
                 self.clock = clock;
@@ -256,7 +287,7 @@ impl State {
         // Home itself has a banner for it.
         let mut notice = matches!(battery.notice, Some(Notice::Ending(..) | Notice::Cancelled(_)));
         let panel = || panel::View {
-            host: self.setup.server.host(),
+            host: self.setup.as_ref().map(|setup| setup.server.host()),
             clock: &self.clock,
             clock_label: &self.clock_label,
             battery,
@@ -268,6 +299,7 @@ impl State {
             (Some(Screen::Password(entry)), _) => networks::password(panel(), entry, self.caps_lock),
             (Some(Screen::Name { typed, problem }), _) => networks::name(panel(), typed, problem.as_deref()),
             (None, _) if let Some(ask) = &self.model.zones.ask => timezone::view(panel(), ask, self.now.calendar),
+            (None, Phase::Server { typed, problem, checking }) => panel::server(panel(), typed, problem.as_deref(), *checking),
             (None, Phase::Starting) => panel::starting(panel()),
             (None, Phase::Email { typed, problem }) => panel::email(panel(), typed, problem.as_deref()),
             (None, Phase::Key(key)) => panel::key(panel(), key),
@@ -300,7 +332,10 @@ impl State {
     fn subscription(&self) -> Subscription<Message> {
         Subscription::batch([
             time::every(Duration::from_secs(1)).map(|_| Message::Tick),
-            Subscription::run_with(self.setup.clone(), worker::start).map(Message::Worker),
+            match &self.setup {
+                Some(setup) => Subscription::run_with(setup.clone(), worker::start).map(Message::Worker),
+                None => Subscription::none(),
+            },
             Subscription::run(wifi::start).map(Message::Wifi),
             Subscription::run(sessions::start).map(Message::Sessions),
             Subscription::run(guard::start).map(Message::Guard),
@@ -309,6 +344,19 @@ impl State {
             event::listen_with(input),
         ])
     }
+}
+
+/// Whether Sunday can sign in to a server, on a thread of its own: it waits for the network.
+async fn check(server: Server) -> Result<(), String> {
+    let (answer, answered) = iced::futures::channel::oneshot::channel();
+    std::thread::Builder::new().name("check-server".into()).spawn(move || {
+        let result = signin::check(&server).map_err(|e| match e {
+            signin::SignInError::Unexpected(why) => format!("{} doesn't look like a Sunday server: {why}.", server.host()),
+            other => other.to_string(),
+        });
+        let _ = answer.send(result);
+    }).expect("cannot start a thread to check the server");
+    answered.await.expect("the check ends with an answer")
 }
 
 /// iced's buttons can't be reached with the keyboard, so moving between controls and

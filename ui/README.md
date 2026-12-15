@@ -132,7 +132,7 @@ shadow once more each time a part of the panel changes.
 
 | Variable | Required | Meaning |
 |---|---|---|
-| `SUNDAY_SERVER_URL` | yes | The compute-agent-server to sign in to: `https://` and a host, nothing after it. `http://` works for `localhost` only. |
+| `SUNDAY_SERVER_URL` | no | The compute-agent-server to sign in to: `https://` and a host, nothing after it. `http://` works for `localhost` only. Without it, Home asks for one and keeps it in `STATE_DIRECTORY/server` (decisions D33). |
 | `STATE_DIRECTORY` | yes | Where the email and the session are kept. systemd sets it on the device. |
 | `SUNDAY_UI_SCALE` | yes | Logical-to-physical scale. `1.5` on the Framework 13's 2256×1504 panel gives the design's 1504×1003 artboards. |
 | `SUNDAY_RUN` | yes | The directory with the sessions' sockets, `sunday-sessions/<console>`, and a directory `sunday-session-<console>` for each that runs. `/run` on the device. |

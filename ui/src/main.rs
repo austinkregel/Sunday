@@ -279,6 +279,7 @@ impl State {
             Some(Control::Networks) if by_key => scroll(networks::LIST, self.model.wifi.position()),
             Some(Control::Sessions) if by_key => scroll(home::CONTENT, 0.0),
             Some(Control::Machines) if by_key => scroll(home::CONTENT, self.model.desk.position(self.model.machines())),
+            Some(Control::Rows(_) | Control::Close) if by_key && self.model.shown_settings().is_some() => scroll(settings_page::CONTENT, self.model.settings_position()),
             _ => Task::none(),
         };
         let now = (self.model.focus, self.model.field());

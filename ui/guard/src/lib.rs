@@ -13,6 +13,12 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
+/// How long nobody uses the device before it locks itself, in seconds: the choices Settings
+/// offers (docs/decisions.md D36). The guard takes no other.
+pub const LOCK_CHOICES: [u32; 6] = [5, 15, 30, 60, 15 * 60, 30 * 60];
+/// The choice of a device on which nobody has made one.
+pub const LOCKS_FIRST: u32 = 15;
+
 /// Where it listens, below the directory for what runs: /run on the device.
 pub fn socket(run: &Path) -> PathBuf {
     run.join("sunday-guard/home")
@@ -75,6 +81,8 @@ pub enum Ask {
     Sleep,
     Restart,
     PowerOff,
+    /// Lock after nobody has used the device for this many seconds, one of `LOCK_CHOICES`.
+    LockAfter(u32),
 }
 
 /// What the volume keys do.
@@ -93,6 +101,8 @@ pub enum Turn {
 pub enum Say {
     /// The first thing a Home hears, and again at each change.
     Locked(bool),
+    /// How many seconds without use lock the device. Said with the first, and at each change.
+    LocksAfter(u32),
     /// The power button was pressed, and Home is on the screen.
     PowerButton,
     /// A volume key was pressed, or is held.
@@ -135,9 +145,10 @@ mod tests {
         let mut lines = Vec::new();
         say(&mut lines, &Ask::Owned(true)).unwrap();
         say(&mut lines, &Ask::PowerOff).unwrap();
+        say(&mut lines, &Ask::LockAfter(15)).unwrap();
         say(&mut lines, &Say::Failed { what: "sleep".into(), why: "two\nlines".into() }).unwrap();
         let lines = String::from_utf8(lines).unwrap();
-        assert_eq!(lines, "{\"owned\":true}\n\"power_off\"\n{\"failed\":{\"what\":\"sleep\",\"why\":\"two\\nlines\"}}\n");
+        assert_eq!(lines, "{\"owned\":true}\n\"power_off\"\n{\"lock_after\":15}\n{\"failed\":{\"what\":\"sleep\",\"why\":\"two\\nlines\"}}\n");
         assert_eq!(serde_json::from_str::<Ask>(lines.lines().next().unwrap()).unwrap(), Ask::Owned(true));
     }
 }

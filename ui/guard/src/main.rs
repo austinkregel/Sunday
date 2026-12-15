@@ -2,7 +2,9 @@
 //! (docs/decisions.md D30). It runs as root, because the kernel and logind let nobody else do
 //! these things, and does nothing else. Home tells it what the person wants (lib.rs).
 //!
-//! What it knows is in two files, so that ending it never unlocks anything:
+//! STATE_DIRECTORY/lock-after holds the seconds without use after which it locks, once
+//! somebody has chosen (lib.rs, LOCK_CHOICES). What it knows of the lock is in two files, so
+//! that ending it never unlocks anything:
 //!   STATE_DIRECTORY/owned      somebody is signed in; kept when the device is off
 //!   RUNTIME/unlocked           since the device was started, that person has shown themselves
 //! With the first and without the second, the device is locked.
@@ -25,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use sunday_guard::backlight::{self, Backlight};
 use sunday_guard::battery::{self, Battery};
-use sunday_guard::{Say, announce_end, say};
+use sunday_guard::{LOCK_CHOICES, LOCKS_FIRST, Say, announce_end, say};
 
 use console::Consoles;
 use power::Power;
@@ -49,6 +51,8 @@ struct Guard {
     backlight: Option<Backlight>,
     owned: PathBuf,
     unlocked: PathBuf,
+    /// After how many seconds without use it locks, once somebody has chosen.
+    lock_after: PathBuf,
     home: Home,
 }
 
@@ -68,8 +72,10 @@ fn main() {
         backlight: None,
         owned: Path::new(&state).join("owned"),
         unlocked: Path::new(RUNTIME).join("unlocked"),
+        lock_after: Path::new(&state).join("lock-after"),
         home: home.clone(),
     };
+    let locks_after = locks_after(&guard.lock_after);
     let owned = guard.owned.exists();
     let locked = owned && !guard.unlocked.exists();
     log::info!("{}", if locked { "locked" } else { "not locked" });
@@ -81,7 +87,7 @@ fn main() {
     work("battery", &heard, |heard| -> io::Result<()> { watch_battery(&heard) });
     work("homes", &heard, move |heard| accept(&listener, &home, &heard));
 
-    let mut watch = Watch::new(owned, locked, Instant::now());
+    let mut watch = Watch::new(owned, locked, locks_after, Instant::now());
     if locked && let Err(e) = guard.consoles.hold_home() {
         panic!("cannot lock: {e}");
     }
@@ -106,6 +112,19 @@ fn main() {
                 break;
             }
         }
+    }
+}
+
+/// The time to lock after that was chosen, or the first one. Anything else in the file stops the
+/// guard: it was written by nobody else.
+fn locks_after(file: &Path) -> u32 {
+    match fs::read_to_string(file) {
+        Ok(text) => match text.trim().parse() {
+            Ok(seconds) if LOCK_CHOICES.contains(&seconds) => seconds,
+            _ => panic!("{} holds {text:?}, not one of the times to lock after", file.display()),
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => LOCKS_FIRST,
+        Err(e) => panic!("cannot read {}: {e}", file.display()),
     }
 }
 
@@ -188,6 +207,7 @@ impl Guard {
             Act::Sleep => Some("go to sleep"),
             Act::Restart => Some("restart"),
             Act::PowerOff => Some("power off"),
+            Act::LockAfter(_) => Some("keep the time to lock after"),
             _ => None,
         };
         let shown = format!("{act:?}");
@@ -211,6 +231,7 @@ impl Guard {
             Act::Announce(left) => announce_end(Path::new(RUN), left).map_err(reason),
             Act::Owned(true) => fs::write(&self.owned, "").map_err(reason),
             Act::Owned(false) => gone(&self.owned).map_err(reason),
+            Act::LockAfter(seconds) => fs::write(&self.lock_after, seconds.to_string()).map_err(reason),
             Act::Lock => {
                 // First, so that a guard that ends here comes back to a locked device.
                 gone(&self.unlocked).map_err(reason)?;

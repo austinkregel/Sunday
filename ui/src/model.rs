@@ -692,6 +692,7 @@ impl Model {
                 self.settle();
                 self.open_menu(Some(format!("Sunday can't {what}: {why}.")));
             }
+            guard::Event::Said(Say::LocksAfter(seconds)) => self.lock.after = Some(seconds),
             guard::Event::Said(Say::Volume(turn)) => {
                 self.volume.turn(turn);
                 self.volume_until = Some(now.steady + VOLUME_FOR);
@@ -921,6 +922,16 @@ impl Model {
                 open.go(Page::About);
                 self.focus = Some(Control::Close);
             }
+            // Until the guard has said, there is nothing to change.
+            Item::Lock => {
+                if let Some(seconds) = self.lock.after {
+                    open.go(Page::Lock);
+                    open.at(Group::LockTimes, Item::LockAfter(seconds));
+                    self.focus = Some(Control::Rows(Group::LockTimes));
+                }
+            }
+            // It is chosen once the guard says so.
+            Item::LockAfter(seconds) => self.lock.ask(Ask::LockAfter(seconds)),
             Item::TimeZone => {
                 self.zones.open();
                 self.lay_over(Control::Field);
@@ -961,6 +972,15 @@ impl Model {
         self.lock.owned(false);
         self.forget_outage();
         (self.trying, self.recovered) = (false, None);
+    }
+
+    /// Where the keyboard is on a settings page, from 0 at the top to 1 at the bottom, so that
+    /// the page can scroll there.
+    pub fn settings_position(&self) -> f32 {
+        let (Some(open), Some(Control::Rows(group))) = (self.shown_settings(), self.focus) else { return 0.0 };
+        let rows: Vec<(Group, Item)> = open.page.groups(self.wifi.known()).into_iter().flat_map(|g| g.items().iter().map(move |i| (g, *i))).collect();
+        let at = rows.iter().position(|row| *row == (group, open.item(group))).expect("the keyboard is on a row of the page");
+        at as f32 / rows.len().saturating_sub(1).max(1) as f32
     }
 
     /// Puts the keyboard on a row of the settings that are shown, if they have it.
@@ -2026,6 +2046,8 @@ mod tests {
         m.back();
         let open = m.settings.as_ref().unwrap();
         assert_eq!((open.page, open.item(Device), m.focus), (Page::Main, Item::Sound, Some(Control::Rows(Device))));
+        // Appearance's two rows, Account's two, then Device's first: the fifth of eight.
+        assert_eq!(m.settings_position(), 4.0 / 7.0);
 
         // Esc on the page closes Settings, and the keyboard is on the item that opened them.
         m.back();
@@ -2091,6 +2113,29 @@ mod tests {
         assert_eq!(m.phase, Phase::Server { typed: "https://old.example.com:8443".into(), problem: None, checking: false });
         assert!(m.leave_server && m.worker.is_none() && m.settings.is_none());
         assert_eq!(m.focus, Some(Control::Field));
+    }
+
+    #[test]
+    fn the_guard_keeps_how_soon_it_locks() {
+        let (mut m, _commands, _sessions, asked) = guarded(&["studio"]);
+        said(&mut m, Say::Locked(false));
+        m.press(Control::Settings);
+        m.press_row(Item::Lock);
+        assert_eq!(m.settings.as_ref().unwrap().page, Page::Main, "the guard hasn't said yet");
+        said(&mut m, Say::LocksAfter(15));
+        m.press_row(Item::Lock);
+        let open = m.settings.as_ref().unwrap();
+        assert_eq!((open.page, open.item(Group::LockTimes), m.focus), (Page::Lock, Item::LockAfter(15), Some(Control::Rows(Group::LockTimes))));
+        while asked.try_recv().is_ok() {}
+        m.step(Towards::Down);
+        m.activate();
+        assert_eq!(asked.try_recv(), Ok(Ask::LockAfter(30)));
+        assert_eq!(m.lock.after, Some(15), "until the guard says so");
+        said(&mut m, Say::LocksAfter(30));
+        assert_eq!(m.lock.after, Some(30));
+        m.back();
+        let open = m.settings.as_ref().unwrap();
+        assert_eq!((open.page, open.item(Group::Device)), (Page::Main, Item::Lock));
     }
 
     #[test]

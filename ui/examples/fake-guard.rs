@@ -33,6 +33,7 @@ fn main() {
             }
         };
         tell(Say::Locked(*locked.lock().unwrap()));
+        tell(Say::LocksAfter(sunday_guard::LOCKS_FIRST));
         let tell = Arc::new(tell);
         let (also, now, run) = (tell.clone(), locked.clone(), run.clone());
         thread::spawn(move || {
@@ -58,6 +59,10 @@ fn main() {
             let ask: Ask = serde_json::from_str(&ask).expect("Home says what the guard knows");
             println!("{ask:?}");
             let locks = match ask {
+                Ask::LockAfter(seconds) => {
+                    tell(Say::LocksAfter(seconds));
+                    continue;
+                }
                 Ask::Lock => true,
                 Ask::Unlock => false,
                 _ => continue,

@@ -64,7 +64,8 @@ the power menu.
 device locked, puts it to sleep and switches it off, and it reads the power button and the keys
 for brightness and volume. The volume itself is Home's. Home tells it what the person wants, over `SUNDAY_RUN/sunday-guard/home`: `Ask`s
 one way and `Say`s the other (`guard/src/lib.rs`), each a line of JSON. `guard/src/watch.rs`
-decides, and its tests say how.
+decides, and its tests say how. Besides whether somebody is signed in, it keeps how soon the
+device locks (`lock-after` in its state directory), which Settings chooses.
 
 Never run it on a build host: it would hold that computer's consoles, and could switch it off.
 

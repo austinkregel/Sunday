@@ -1633,10 +1633,9 @@ Rebase's editor stays private: its source isn't published, also not as part of a
 
 **Decisions (user, 2026-12-15):** everything that can be set lives in Settings, and where the
 design has no row for it, one is made like the rest. Light and Dark come later. Settings come in
-four steps; this is the first. Still to come: the account (signing out keeps the email and asks
-for the key, with a way to switch to another person) and the server; how soon the device locks
-(5, 15 or 30 seconds, 1, 15 or 30 minutes); and a powerwash request and the diagnostics report,
-which only the guard can do.
+four steps. Still to come: how soon the device locks (5, 15 or 30 seconds, 1, 15 or 30 minutes;
+a new device starts at 15 seconds), and a powerwash request and the diagnostics report, which
+only the guard can do.
 
 - **Opened** from the Settings item in the top bar, after the date and time, once somebody has
   signed in and the device is open. While Settings show, the item has their fill. Settings close
@@ -1656,6 +1655,16 @@ which only the guard can do.
 - **Kept** in the state directory, so a powerwash forgets them: `appearance` and `sounds`, lines
   of `name on` or `name off`. A setting that isn't written is as it starts (all on). A line that
   is neither, or a name Sunday doesn't know, stops Home, like a damaged `volume`.
+- **Account (step 2):** who is signed in, and Sign out…, which asks first (focus on Cancel) and
+  says how many sessions close. Signing out ends the sessions, forgets the server's session
+  cookie on the device and asks for the same person's key; the email and the keys that unlock
+  the device stay. "Use a different email" on that screen is the way to somebody else (user,
+  2026-12-15). Sunday has no call that ends a session on the server, so the cookie stays valid
+  there until it runs out; the device no longer has it.
+- **Server (step 2):** which server the device signs in to. One the image names says so and
+  can't be changed. One the device asked for (D33) has Change…: it signs out, ends the worker,
+  and asks for the address with the old one in the field. The old one stays kept until another
+  one answers, so a restart or a mistyped address leaves the device as it was.
 - **The version** About shows is the one in `ui/Cargo.toml`. Nothing checks yet that it is the
   release's tag.
 

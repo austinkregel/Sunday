@@ -22,7 +22,7 @@ The Wi-Fi list opens by itself before sign-in when there is no network. Later, t
 network item in the top bar opens it (decisions D26).
 
 Left out until something backs them: a machine's Desktop and Game buttons, and in Settings the
-theme, the account and powerwash (decisions D36).
+theme and powerwash (decisions D36).
 
 Controls are in `kit/src/widgets.rs` and take every size and colour from the design's
 tokens. Use them for new screens, so that all of them look and behave alike.

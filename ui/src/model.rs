@@ -16,7 +16,8 @@ use crate::server::{Machine, Server};
 use crate::sessions;
 use crate::signin::Step;
 use crate::session::State;
-use crate::settings::{self, Appearance, Families, Group, Item, Open, Page};
+use crate::settings::{self, Appearance, Families, Group, Item, Open, Page, Question};
+use sunday_kit::environment::Source;
 use crate::wifi::{self, JoinError};
 use crate::worker::{Command, Event, Handle};
 use crate::volume::Volume;
@@ -72,6 +73,8 @@ pub enum Control {
     PowerOff,
     /// Restart or switch off, although something would be lost.
     Anyway,
+    /// The main button of a question in Settings.
+    Confirm,
     /// Unlock with a key that is new here, by signing in.
     Anew,
     /// Back from there to a key that is known.
@@ -168,6 +171,13 @@ pub struct Model {
     /// A server to check before it is kept, until it is taken from here.
     pub check: Option<Server>,
     pub settings: Option<Open>,
+    /// Who is signed in, once the worker has said.
+    pub email: Option<String>,
+    /// The server, and whether the image named it or the device asked for it.
+    pub server: Option<(Server, Source)>,
+    /// The person has chosen to change the server. The worker has ended; until it is taken
+    /// from here, the old server is still set.
+    pub leave_server: bool,
     pub appearance: Appearance,
     pub families: Families,
     /// What Play buttons asked to hear, whichever families are on, until it is taken from here.
@@ -207,6 +217,9 @@ impl Model {
             cues: Vec::new(),
             check: None,
             settings: None,
+            email: None,
+            server: None,
+            leave_server: false,
             appearance,
             families,
             samples: Vec::new(),
@@ -282,6 +295,9 @@ impl Model {
             };
         }
         if let Some(open) = self.shown_settings() {
+            if open.asking.is_some() {
+                return vec![Cancel, Confirm];
+            }
             return top.chain([Close]).chain(open.page.groups(self.wifi.known()).into_iter().map(Rows)).collect();
         }
         let no_network = self.wifi.no_network();
@@ -395,6 +411,8 @@ impl Model {
                 _ if self.lock.menu.is_some() => controls.first().copied(),
                 _ if self.wifi.screen().is_some() => [Field, Networks, Cancel].into_iter().find(|c| controls.contains(c)),
                 _ if self.zones.ask.is_some() => Some(Field),
+                // A question starts on the way back, as the design has it.
+                _ if self.shown_settings().is_some_and(|open| open.asking.is_some()) => Some(Cancel),
                 _ if self.shown_settings().is_some() => controls.iter().copied().find(|c| matches!(c, Rows(_))).or(Some(Close)),
                 Phase::Email { .. } | Phase::Server { checking: false, .. } => Some(Field),
                 Phase::Key(_) => [ChooseNetwork, Retry].into_iter().find(|c| controls.contains(c)),
@@ -559,6 +577,8 @@ impl Model {
                 _ => self.phase = Phase::Key(KeyPhase { email, ..KeyPhase::default() }),
             },
             Event::Unlocking { email } => {
+                // The same person as before it was locked.
+                self.email = Some(email.clone());
                 self.trying = false;
                 self.forget_outage();
                 if !matches!(self.phase, Phase::Home { .. }) {
@@ -594,7 +614,8 @@ impl Model {
                     key.stopped = Some(reason);
                 }
             }
-            Event::SignedIn => {
+            Event::SignedIn { email } => {
+                self.email = Some(email);
                 if matches!(self.phase, Phase::Key(_)) {
                     self.cues.push(Cue::SignedIn);
                 }
@@ -841,6 +862,10 @@ impl Model {
             self.wifi.back();
         } else if self.zones.ask.take().is_some() || self.desk.sheet.take().is_some() {
         } else if let Some(open) = &mut self.settings {
+            if open.asking.take().is_some() {
+                self.focus = Some(Control::Rows(Group::Account));
+                return self.settle();
+            }
             match open.page.up() {
                 Some((group, item)) => {
                     open.go(Page::Main);
@@ -882,6 +907,10 @@ impl Model {
                 self.beneath = self.focus;
                 self.wifi.open();
             }
+            Item::Account => open.asking = Some(Question::SignOut),
+            Item::Server if matches!(self.server, Some((_, Source::Device))) => open.asking = Some(Question::ChangeServer),
+            // The image names it.
+            Item::Server => {}
             Item::ShowDate => self.appearance.date = !self.appearance.date,
             Item::Hours24 => self.appearance.hours24 = !self.appearance.hours24,
             Item::Sound => {
@@ -901,6 +930,37 @@ impl Model {
             Item::Family(family) if open.play => self.samples.push(family.sample()),
             Item::Family(family) => self.families.flip(family),
         }
+    }
+
+    /// Ends what is open and asks for the same person's key again. "Use a different email" there
+    /// is the way to somebody else.
+    fn sign_out(&mut self) {
+        let email = self.email.take().expect("somebody who signs out has signed in");
+        self.end_everything();
+        self.phase = Phase::Key(KeyPhase { email, ..KeyPhase::default() });
+        self.send(Command::SignOut);
+    }
+
+    /// Signs out, ends the worker, and asks for the address with the old one in the field.
+    fn change_server(&mut self) {
+        let Some((server, Source::Device)) = &self.server else { unreachable!("only offered for a server the device asked for") };
+        let typed = server.origin();
+        self.email = None;
+        self.end_everything();
+        self.send(Command::Stop);
+        // What it says from now on is about a server that is going.
+        (self.worker, self.unheard, self.leave_server) = (None, 0, true);
+        self.phase = Phase::Server { typed, problem: None, checking: false };
+    }
+
+    /// What signing out does on the device: the sessions end, and nobody is in.
+    fn end_everything(&mut self) {
+        self.desk.close_all();
+        self.desk.sheet = None;
+        self.settings = None;
+        self.lock.owned(false);
+        self.forget_outage();
+        (self.trying, self.recovered) = (false, None);
     }
 
     /// Puts the keyboard on a row of the settings that are shown, if they have it.
@@ -1098,6 +1158,11 @@ impl Model {
                 self.zones.open();
                 self.lay_over(Control::Field);
             }
+            Control::Confirm => match self.settings.as_ref().and_then(|open| open.asking) {
+                Some(Question::SignOut) => self.sign_out(),
+                Some(Question::ChangeServer) => self.change_server(),
+                None => unreachable!("only offered with a question"),
+            },
             Control::Settings => {
                 self.settings = Some(Open::default());
                 self.focus = None;
@@ -1221,9 +1286,9 @@ mod tests {
         assert_eq!(heard(&mut m), [Cue::ServerBack]);
         m.hear(Event::Stopped("declined".into()), later(t, 21));
         m.hear(signing_in(), later(t, 22));
-        m.hear(Event::SignedIn, later(t, 23));
+        m.hear(Event::SignedIn { email: "sam@example.com".into() }, later(t, 23));
         assert_eq!(heard(&mut m), [Cue::SignInFailed, Cue::SignedIn]);
-        m.hear(Event::SignedIn, later(t, 24));
+        m.hear(Event::SignedIn { email: "sam@example.com".into() }, later(t, 24));
         assert_eq!(heard(&mut m), [], "it was signed in");
     }
 
@@ -1277,7 +1342,7 @@ mod tests {
         assert_eq!(key(&m).step, Some(Step::TouchKey));
 
         m.hear(Event::Step(Step::Checking), t);
-        m.hear(Event::SignedIn, t);
+        m.hear(Event::SignedIn { email: "sam@example.com".into() }, t);
         assert_eq!(m.phase, Phase::Home { list: None });
     }
 
@@ -1473,7 +1538,7 @@ mod tests {
     fn home(ids: &[&str]) -> (Model, std::sync::mpsc::Receiver<Command>, std::sync::mpsc::Receiver<sessions::Command>) {
         let (mut m, commands) = model();
         let t = now();
-        m.hear(Event::SignedIn, t);
+        m.hear(Event::SignedIn { email: "sam@example.com".into() }, t);
         let (handle, sessions) = sessions::test_handle();
         m.hear_sessions(sessions::Event::Ready { handle, running: vec![] }, t);
         m.hear(Event::Machines(ids.iter().map(|id| desk::tests::machine(id)).collect()), t);
@@ -1723,7 +1788,7 @@ mod tests {
         let (handle, commands) = test_handle();
         let mut m = Model::new(Zones::default(), Volume::default(), Appearance::default(), Families::default());
         m.hear(Event::Ready(handle), now());
-        m.hear(Event::SignedIn, now());
+        m.hear(Event::SignedIn { email: "sam@example.com".into() }, now());
         m.hear(Event::Machines(vec![desk::tests::machine("studio")]), now());
         assert_eq!((m.controls(), m.focus), (vec![], None));
         m.press_in(Press::Row("studio".into()));
@@ -1924,16 +1989,17 @@ mod tests {
 
     #[test]
     fn settings_are_groups_of_rows() {
-        use crate::settings::{Group::*, Item, Page};
+        use crate::settings::{Group::*, Page};
         let (mut m, _commands, _sessions) = home(&["studio"]);
         m.press(Control::Settings);
-        assert_eq!((m.controls(), m.focus), (vec![Control::Clock, Control::Power, Control::Close, Control::Rows(Appearance), Control::Rows(Device)], Some(Control::Rows(Appearance))));
+        assert_eq!((m.controls(), m.focus), (vec![Control::Clock, Control::Power, Control::Close, Control::Rows(Appearance), Control::Rows(Account), Control::Rows(Device)], Some(Control::Rows(Appearance))));
         assert_eq!(m.sheet(), None);
 
         // The arrow keys move between the rows of a group, and Space flips a switch.
         m.step(Towards::Down);
         m.activate();
         assert_eq!(m.appearance, crate::settings::Appearance { date: true, hours24: false });
+        m.move_focus(false);
         m.move_focus(false);
         assert_eq!(m.focus, Some(Control::Rows(Device)));
 
@@ -1968,7 +2034,7 @@ mod tests {
 
     #[test]
     fn what_opens_over_settings_comes_back_to_them() {
-        use crate::settings::{Group::*, Item};
+        use crate::settings::Group::*;
         let (mut m, _commands, _sessions) = home(&["studio"]);
         let _wifi = with_wifi(&mut m, now());
         wifi_state(&mut m, &[bramble(wifi::Link::Online)], now());
@@ -1991,6 +2057,40 @@ mod tests {
         assert_eq!((m.shown_settings(), m.controls().contains(&Control::Settings)), (None, false));
         said(&mut m, Say::Locked(false));
         assert!(m.shown_settings().is_some());
+    }
+
+    #[test]
+    fn signing_out_asks_for_the_same_key() {
+        let (mut m, commands, _sessions) = home(&["studio"]);
+        let server = Server::parse("https://machines.example.com").unwrap();
+        m.server = Some((server, Source::Image));
+        while commands.try_recv().is_ok() {}
+        m.press(Control::Settings);
+        m.press_row(Item::Server);
+        assert_eq!(m.settings.as_ref().unwrap().asking, None, "the image names it");
+        m.press_row(Item::Account);
+        assert_eq!((m.controls(), m.focus), (vec![Control::Cancel, Control::Confirm], Some(Control::Cancel)));
+        m.back();
+        assert_eq!((m.settings.as_ref().unwrap().asking, m.focus), (None, Some(Control::Rows(Group::Account))));
+        m.activate();
+        m.press(Control::Confirm);
+        assert!(matches!(commands.try_recv(), Ok(Command::SignOut)));
+        assert_eq!((&m.phase, m.settings.is_none(), m.email.as_deref()), (&Phase::Key(KeyPhase { email: "sam@example.com".into(), ..KeyPhase::default() }), true, None));
+        assert!(m.controls().contains(&Control::ChangeEmail), "the way to somebody else");
+    }
+
+    #[test]
+    fn changing_the_server_ends_the_worker() {
+        let (mut m, commands, _sessions) = home(&["studio"]);
+        m.server = Some((Server::parse("https://old.example.com:8443").unwrap(), Source::Device));
+        while commands.try_recv().is_ok() {}
+        m.press(Control::Settings);
+        m.press_row(Item::Server);
+        m.press(Control::Confirm);
+        assert!(matches!(commands.try_recv(), Ok(Command::Stop)));
+        assert_eq!(m.phase, Phase::Server { typed: "https://old.example.com:8443".into(), problem: None, checking: false });
+        assert!(m.leave_server && m.worker.is_none() && m.settings.is_none());
+        assert_eq!(m.focus, Some(Control::Field));
     }
 
     #[test]

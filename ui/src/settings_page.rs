@@ -2,8 +2,7 @@
 //! column of groups of rows under the top bar. The design has no Time zone row and no About
 //! page; they are made like the rest.
 //!
-//! Left out until something backs them: Theme (Sunday is drawn dark only), Account, and
-//! Powerwash.
+//! Left out until something backs them: Theme (Sunday is drawn dark only) and Powerwash.
 
 use iced::widget::{Svg, column, container, row, space};
 use iced::{Alignment, Element, Length};
@@ -16,7 +15,8 @@ use crate::home;
 use crate::icons::{Icon, icon};
 use crate::model::{Control, Model};
 use crate::panel::TITLE;
-use crate::settings::{About, Group, Item, Open, Page};
+use crate::settings::{About, Group, Item, Open, Page, Question};
+use sunday_kit::environment::Source;
 use crate::style::tokens::{radius, size, space as sp, text_style as ts};
 use crate::style::{PALETTE, filled, styled};
 use crate::topbar;
@@ -46,17 +46,50 @@ pub fn view<'a>(v: View<'a>) -> Element<'a, Message> {
     let content = column![heading].extend(groups).spacing(sp::S6).width(size::SETTINGS_WIDTH);
     // The ring around what has the keyboard needs some room below the last row too.
     let padding = iced::Padding { top: sp::S8, bottom: sp::S2, ..iced::Padding::ZERO };
-    column![
+    let page = column![
         topbar::view(home::here(v.model), v.clock_label, v.battery, v.model),
         widgets::scrolling(CONTENT, container(content).padding(padding).center_x(Length::Fill)).height(Length::Fill),
         space().height(sp::S6),
         container(iced::widget::Row::from_vec(hints(&v)).spacing(sp::S6)).center_x(Length::Fill),
         space().height(sp::S8),
     ]
-    .into()
+    .into();
+    match v.open.asking {
+        Some(question) => widgets::over(page, ask(&v, question), true, Message::Back),
+        None => page,
+    }
+}
+
+/// The question before signing out, or before changing the server (Dialog).
+fn ask<'a>(v: &View<'a>, question: Question) -> Element<'a, Message> {
+    let model = v.model;
+    let press = |label, kind, control| widgets::push(label, kind, model.focus == Some(control), Message::Press(control));
+    let sessions = match model.desk.running() {
+        0 => None,
+        1 => Some("Your open session will close.".to_owned()),
+        n => Some(format!("Your {n} open sessions will close.")),
+    };
+    let unsaved = model.desk.tiles().any(|(_, tile)| !tile.unsaved.is_empty()).then(|| "Changes in Rebase that aren't saved are lost.".to_owned());
+    let (title, last, main) = match question {
+        Question::SignOut => (
+            "Sign out?",
+            "Sunday keeps your email and asks for your key again. To sign in as somebody else, choose Use a different email there.",
+            "Sign out",
+        ),
+        Question::ChangeServer => (
+            "Change the server?",
+            "You are signed out first. Sunday then asks for the new server's address, with this one filled in. Until another one answers, this one stays set.",
+            "Change server",
+        ),
+    };
+    let body = sessions.into_iter().chain(unsaved).chain([last.to_owned()]).collect();
+    widgets::dialog(title.to_owned(), body, vec![press("Cancel", Kind::Secondary, Control::Cancel), press(main, Kind::Primary, Control::Confirm)])
 }
 
 fn hints<'a>(v: &View<'a>) -> Vec<Element<'a, Message>> {
+    if v.open.asking.is_some() {
+        return vec![widgets::hint("Tab", "Move"), widgets::hint("Esc", "Cancel")];
+    }
     let back = widgets::hint("Esc", if v.open.page == Page::Main { "Close" } else { "Back" });
     let up_down = || row![widgets::hint("↑", ""), widgets::hint("↓", "Move")].into();
     let group = match v.model.focus {
@@ -133,6 +166,7 @@ fn main<'a>(v: &View<'a>) -> Vec<Element<'a, Message>> {
         ],
         Some(format!("The top bar shows {}.", v.clock_label)),
     ));
+    groups.push(group("Account", vec![account(v), server(v)], None));
     let volume = match model.volume.level() {
         Some(_) => format!("Volume {}%", model.volume.percent()),
         None => "Sound off".to_owned(),
@@ -151,6 +185,30 @@ fn main<'a>(v: &View<'a>) -> Vec<Element<'a, Message>> {
         None,
     ));
     groups
+}
+
+fn account<'a>(v: &View<'a>) -> Element<'a, Message> {
+    let model = v.model;
+    let email = model.email.as_deref().expect("Settings are only for somebody who has signed in");
+    let about = match model.desk.running() {
+        0 => "No sessions are open.".to_owned(),
+        1 => "Signing out closes your open session.".to_owned(),
+        n => format!("Signing out closes your {n} open sessions."),
+    };
+    let button = widgets::push_icon(Icon::Signout, "Sign out…", Kind::Secondary, false, Some(Message::Row(Item::Account)));
+    let words = column![styled(format!("Signed in as {email}"), ts::BODY_STRONG), styled(about, ts::CAPTION).color(PALETTE.ink_muted)].width(Length::Fill);
+    setting(v, Group::Account, Item::Account, None, words.into(), button)
+}
+
+/// Which server the device signs in to. Only one that the device asked for can be changed here.
+fn server<'a>(v: &View<'a>) -> Element<'a, Message> {
+    let (server, source) = v.model.server.as_ref().expect("somebody who has signed in did so on a server");
+    let trail: Element<'a, Message> = match source {
+        Source::Device => widgets::push("Change…", Kind::Secondary, false, Message::Row(Item::Server)),
+        Source::Image => styled("Set by this image", ts::CAPTION).color(PALETTE.ink_muted).into(),
+    };
+    let words = column![styled("Server", ts::BODY_STRONG), styled(server.host().to_owned(), ts::CAPTION).color(PALETTE.ink_muted)].width(Length::Fill);
+    setting(v, Group::Account, Item::Server, None, words.into(), trail)
 }
 
 fn sound<'a>(v: &View<'a>) -> Vec<Element<'a, Message>> {

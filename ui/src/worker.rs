@@ -40,6 +40,10 @@ pub enum Command {
     /// Unlock by signing in again (true), as with a key that is new here, or with a key that
     /// is known.
     Anew(bool),
+    /// Forget the session and sign in again, as the same person.
+    SignOut,
+    /// Forget the session and end: another server comes, with a worker of its own.
+    Stop,
 }
 
 #[derive(Debug, Clone)]
@@ -56,8 +60,8 @@ pub enum Event {
     UnknownKey,
     /// Sign-in can't go on by itself.
     Stopped(String),
-    /// There is a session; the machine list follows.
-    SignedIn,
+    /// There is a session for this email; the machine list follows.
+    SignedIn { email: String },
     /// Waiting for a key that unlocks the device.
     Unlocking { email: String },
     /// The person has shown that it is them.
@@ -122,6 +126,8 @@ struct Worker<K> {
     anew: bool,
     /// The server has said that the session is over, while the device was locked.
     expired: Arc<AtomicBool>,
+    /// It has been told to end.
+    stopped: bool,
 }
 
 impl<K: SecurityKey> Worker<K> {
@@ -141,6 +147,7 @@ impl<K: SecurityKey> Worker<K> {
             locked: false,
             anew: false,
             expired: Arc::default(),
+            stopped: false,
         };
         worker.tell(Event::Ready(Handle { commands: sender, interrupt }));
         worker.tell(Event::Logins(worker.account.logins().clone()));
@@ -152,16 +159,20 @@ impl<K: SecurityKey> Worker<K> {
         let _ = self.events.unbounded_send(event);
     }
 
-    fn run(mut self) -> ! {
-        loop {
+    fn run(mut self) {
+        while !self.stopped {
             self.turn();
         }
+        log::info!("the worker for {} has ended", self.server.host());
     }
 
     fn turn(&mut self) {
         self.interrupt.store(false, Ordering::SeqCst);
         while let Ok(command) = self.commands.try_recv() {
             self.apply(command);
+        }
+        if self.stopped {
+            return;
         }
         // Then signing in is what unlocks it, with one touch for both.
         if self.expired.swap(false, Ordering::SeqCst) {
@@ -198,6 +209,15 @@ impl<K: SecurityKey> Worker<K> {
             Command::Login { machine, account } => self.account.set_login(machine, account),
             Command::Locked(locked) => (self.locked, self.anew) = (locked, false),
             Command::Anew(anew) => self.anew = anew,
+            Command::SignOut => {
+                log::info!("signed out");
+                self.account.set_session(None);
+                self.asking = None;
+            }
+            Command::Stop => {
+                self.account.set_session(None);
+                self.stopped = true;
+            }
         }
     }
 
@@ -223,7 +243,8 @@ impl<K: SecurityKey> Worker<K> {
     }
 
     fn list_machines(&mut self, session: &str) {
-        self.tell(Event::SignedIn);
+        let email = self.account.email().expect("a session is for someone whose email is known").to_owned();
+        self.tell(Event::SignedIn { email });
         self.tell(Event::Trying);
         match self.server.machines(session) {
             Ok(machines) => {
@@ -373,6 +394,26 @@ mod tests {
         assert!(said.contains(&r#"SigningIn { email: "sam@example.com" }"#.to_owned()), "{said:?}");
         assert!(said.last().unwrap().starts_with("Failed"), "{said:?}");
         assert!(worker.locked);
+    }
+
+    #[test]
+    fn signing_out_keeps_the_person() {
+        let (mut worker, mut stream, handle) = worker("worker-signout", 1, 1);
+        handle.send(Command::SignOut);
+        handle.send(Command::Retry);
+        worker.backoff = Backoff::up_to(0);
+        worker.turn();
+        assert_eq!((worker.account.session(), worker.account.email(), worker.account.keys().len()), (None, Some("sam@example.com"), 1));
+        assert!(said(&mut stream).iter().any(|event| event == r#"SigningIn { email: "sam@example.com" }"#));
+    }
+
+    #[test]
+    fn stopping_ends_it() {
+        let (mut worker, mut stream, handle) = worker("worker-stop", 1, 1);
+        handle.send(Command::Stop);
+        worker.turn();
+        assert_eq!((worker.stopped, worker.account.session()), (true, None));
+        assert_eq!(said(&mut stream)[1..], ["Heard"], "it tried nothing more");
     }
 
     /// One touch is enough in the morning, when the session is over too.

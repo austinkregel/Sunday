@@ -29,6 +29,17 @@ const SHOW_ROOM: f32 = 76.0;
 /// the focus ring.
 const BAR: f32 = 4.0;
 const BAR_MARGIN: f32 = 6.0;
+/// The Switch: its track, its thumb, and how far the thumb is from the track's edge (3 inside
+/// a border of 1).
+const SWITCH_WIDTH: f32 = 40.0;
+const SWITCH_HEIGHT: f32 = 24.0;
+const SWITCH_THUMB: f32 = 16.0;
+const SWITCH_INSET: f32 = 4.0;
+/// The slider: its track, its thumb, and the room for the value beside it.
+const SLIDER_TRACK: f32 = 200.0;
+const SLIDER_RAIL: f32 = 4.0;
+const SLIDER_THUMB: f32 = 16.0;
+const SLIDER_VALUE: f32 = 36.0;
 /// The connecting ring goes round in this many steps, one second in all. Drawing it as often
 /// as the screen could show it would keep the GPU busy for a small ring.
 const STEPS: u32 = 30;
@@ -228,26 +239,93 @@ pub fn row_button<'a, M: Clone + 'a>(
     focused: bool,
     message: Option<M>,
 ) -> Element<'a, M> {
-    let p = PALETTE;
     let control = button(container(content).width(Length::Fill).center_y(Length::Fill))
         .width(Length::Fill)
         .height(height)
         .padding([0.0, sides])
-        .style(move |_, status| {
-            let background = match status {
-                _ if selected => Some(p.surface_selected),
-                button::Status::Hovered | button::Status::Pressed => Some(p.surface_hover),
-                button::Status::Active | button::Status::Disabled => None,
-            };
-            button::Style {
-                background: background.map(Into::into),
-                text_color: p.ink,
-                border: Border { radius: corners, ..Border::default() },
-                ..button::Style::default()
-            }
-        })
+        .style(move |_, status| row_style(status, selected, corners))
         .on_press_maybe(message);
-    ring(control, corners, true, focused.then_some(p.focus_ring))
+    ring(control, corners, true, focused.then_some(PALETTE.focus_ring))
+}
+
+fn row_style(status: button::Status, selected: bool, corners: Radius) -> button::Style {
+    let p = PALETTE;
+    let background = match status {
+        _ if selected => Some(p.surface_selected),
+        button::Status::Hovered | button::Status::Pressed => Some(p.surface_hover),
+        button::Status::Active | button::Status::Disabled => None,
+    };
+    button::Style {
+        background: background.map(Into::into),
+        text_color: p.ink,
+        border: Border { radius: corners, ..Border::default() },
+        ..button::Style::default()
+    }
+}
+
+/// A row of a settings page (ListRow): at least `least` high, and taller when its words wrap.
+/// A tall row has room above and below them.
+pub fn setting_row<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>, least: f32, corners: Radius, focused: bool, message: Option<M>) -> Element<'a, M> {
+    let above = if least > size::ROW_HEIGHT { sp::S3 } else { 0.0 };
+    let inside = row![container(content).width(Length::Fill), space().height(least - 2.0 * above)].align_y(Alignment::Center);
+    let control = button(inside)
+        .width(Length::Fill)
+        .padding([above, sp::S4])
+        .style(move |_, status| row_style(status, false, corners))
+        .on_press_maybe(message);
+    ring(control, corners, true, focused.then_some(PALETTE.focus_ring))
+}
+
+/// An on/off setting (Switch): the word, then the track with its thumb. It takes no presses
+/// itself: the row it is in does.
+pub fn switch<'a, M: 'a>(on: bool) -> Element<'a, M> {
+    let p = PALETTE;
+    let thumb = container(space().width(SWITCH_THUMB).height(SWITCH_THUMB)).style(filled(if on { p.on_accent } else { p.ink_muted }, None, radius::FULL));
+    let track = container(thumb)
+        .width(SWITCH_WIDTH)
+        .center_y(SWITCH_HEIGHT)
+        .padding([0.0, SWITCH_INSET])
+        .align_x(if on { Alignment::End } else { Alignment::Start })
+        .style(if on { filled(p.accent, Some(p.accent), radius::FULL) } else { filled(Color::TRANSPARENT, Some(p.line_strong), radius::FULL) });
+    let word = styled(if on { "On" } else { "Off" }, ts::CAPTION).color(p.ink_muted);
+    row![word, track].spacing(sp::S2).align_y(Alignment::Center).into()
+}
+
+/// A level from 0 to 100 in steps of 10 (the design's slider): the value in words, then the
+/// track. `off` writes "Off" and greys the fill, as for a volume that is off. The keys are the
+/// program's to handle; the mouse can take hold of it.
+pub fn slider<'a, M: Clone + 'a>(percent: u8, off: bool, on_change: impl Fn(u8) -> M + 'a) -> Element<'a, M> {
+    let p = PALETTE;
+    assert!(percent <= 100, "a slider goes up to 100, not {percent}");
+    let words = if off || percent == 0 { "Off".to_owned() } else { format!("{percent}%") };
+    let value = container(styled(words, ts::CAPTION).color(p.ink_muted)).width(SLIDER_VALUE).align_right(SLIDER_VALUE);
+    let reach = SLIDER_TRACK * f32::from(percent) / 100.0;
+    let part = |width: f32, color: Color| container(space().width(width).height(SLIDER_RAIL)).style(filled(color, None, radius::FULL));
+    // The thumb overhangs the ends of the track by half its width, so the drawing is that much wider.
+    let rail = container(row![part(reach, if off { p.ink_muted } else { p.accent }), part(SLIDER_TRACK - reach, p.line_strong)])
+        .padding([0.0, SLIDER_THUMB / 2.0])
+        .center_y(SLIDER_THUMB);
+    let thumb = container(space().width(SLIDER_THUMB).height(SLIDER_THUMB)).style(filled(if off { p.ink_muted } else { p.accent }, None, radius::FULL));
+    let thumb = container(thumb).padding(iced::Padding { left: reach, ..iced::Padding::ZERO });
+    // iced's slider puts the middle of its handle where this one's is, and draws nothing here.
+    let hold = iced::widget::slider(0..=100u8, percent, on_change)
+        .step(10u8)
+        .width(SLIDER_TRACK + SLIDER_THUMB)
+        .height(SLIDER_THUMB)
+        .style(|_, _| iced::widget::slider::Style {
+            rail: iced::widget::slider::Rail {
+                backgrounds: (Color::TRANSPARENT.into(), Color::TRANSPARENT.into()),
+                width: 0.0,
+                border: Border::default(),
+            },
+            handle: iced::widget::slider::Handle {
+                shape: iced::widget::slider::HandleShape::Circle { radius: SLIDER_THUMB / 2.0 },
+                background: Color::TRANSPARENT.into(),
+                border_width: 0.0,
+                border_color: Color::TRANSPARENT,
+            },
+        });
+    row![value, stack![rail, thumb, hold]].spacing(sp::S3).align_y(Alignment::Center).into()
 }
 
 /// The marks of StatusIndicator. They always come with a word.

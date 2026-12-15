@@ -49,6 +49,16 @@ impl Volume {
         }
     }
 
+    /// What the slider in Settings does: this, and on.
+    pub fn set(&mut self, percent: u8) {
+        assert!(percent <= 100 && percent.is_multiple_of(STEP), "the volume goes from 0 to 100 in steps of {STEP}, not to {percent}");
+        *self = Volume { percent, muted: false };
+    }
+
+    pub fn percent(self) -> u8 {
+        self.percent
+    }
+
     /// From 0 to 1, or nothing if it is off.
     pub fn level(self) -> Option<f64> {
         (!self.muted && self.percent > 0).then(|| f64::from(self.percent) / 100.0)
@@ -127,6 +137,21 @@ mod tests {
         }
         assert_eq!(turn(Turn::Down), None);
         assert_eq!(turn(Turn::Up), Some(0.1));
+    }
+
+    #[test]
+    fn the_slider() {
+        let mut volume = Volume { percent: 70, muted: true };
+        volume.set(40);
+        assert_eq!(volume.level(), Some(0.4), "it is on again");
+        volume.set(0);
+        assert_eq!((volume.level(), volume.percent()), (None, 0));
+    }
+
+    #[test]
+    #[should_panic(expected = "steps of 10")]
+    fn the_slider_keeps_to_its_steps() {
+        Volume::default().set(45);
     }
 
     #[test]

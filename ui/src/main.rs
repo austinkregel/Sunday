@@ -45,6 +45,8 @@ mod panel;
 mod power;
 mod session;
 mod sessions;
+mod settings;
+mod settings_page;
 mod signin;
 mod sound;
 mod terminal;
@@ -71,10 +73,12 @@ use sunday_kit::{account, battery, icons, server, style, threads, widgets};
 use account::Access;
 use battery::{News, Notice};
 use clock::Clock;
+use cues::Family;
 use desk::Towards;
 use join::{Row, Screen};
 use model::{Control, Model, Now, Phase, Press};
 use server::Server;
+use settings::{About, Appearance, Families, Item};
 use sound::Sound;
 use style::tokens::size;
 use volume::Volume;
@@ -106,6 +110,12 @@ pub enum Message {
     Choose(Row),
     /// A time zone was clicked.
     Zone(String),
+    /// A row of settings was clicked.
+    Row(Item),
+    /// A Play button for a family of sounds.
+    Sample(Family),
+    /// The volume slider, with the mouse.
+    Slide(u8),
     /// Tab, or Shift+Tab.
     Move { back: bool },
     /// Enter or Space.
@@ -135,13 +145,15 @@ struct State {
     battery: News,
     caps_lock: bool,
     sound: Sound,
+    about: About,
 }
 
 impl State {
     fn new() -> State {
         let state_directory = environment::state_directory();
         let now = Now::read();
-        let clock = match zones::remembered(&state_directory).map(|zone| Clock::of(&zone)) {
+        let appearance = Appearance::remembered(&state_directory);
+        let mut clock = match zones::remembered(&state_directory).map(|zone| Clock::of(&zone)) {
             Some(Ok(clock)) => clock,
             // The clock names the zone then, and another one can be chosen.
             Some(Err(why)) => {
@@ -150,10 +162,11 @@ impl State {
             }
             None => Clock::system(),
         };
+        clock.set_look(appearance);
         let clock_label = clock.label(now.calendar);
         let caps_lock = caps_lock::is_on(Path::new(LIGHTS));
         let volume = Volume::remembered(&state_directory);
-        let mut model = Model::new(Zones::new(zones::load()), volume);
+        let mut model = Model::new(Zones::new(zones::load()), volume, appearance, Families::remembered(&state_directory));
         let setup = match environment::server(&state_directory) {
             Ok(Some((server, source))) => {
                 log::info!("server {} ({source:?})", server.origin());
@@ -170,13 +183,14 @@ impl State {
             }
         };
         model.set_cable(wifi::cable_connected(Path::new(NETWORK_INTERFACES)), now);
-        State { state_directory, setup, model, now, clock, clock_label, battery: News::default(), caps_lock, sound: Sound::start(volume) }
+        State { state_directory, setup, model, now, clock, clock_label, battery: News::default(), caps_lock, sound: Sound::start(volume), about: About::read() }
     }
 
     fn update(&mut self, message: Message) -> Task<Message> {
         self.now = Now::read();
         let focus = (self.model.focus, self.model.field());
         let volume = self.model.volume;
+        let (appearance, families) = (self.model.appearance, self.model.families);
         // The keys that can move to a row out of view. A click is on one in view.
         let by_key = matches!(message, Message::Step(_) | Message::Back | Message::Activate | Message::Letters(_) | Message::Move { .. });
         match message {
@@ -212,6 +226,9 @@ impl State {
             Message::Move { back } => self.model.move_focus(back),
             Message::Activate => self.model.activate(),
             Message::Zone(name) => self.model.zones.choose(name),
+            Message::Row(item) => self.model.press_row(item),
+            Message::Sample(family) => self.model.play(family),
+            Message::Slide(percent) => self.model.slide(percent),
             Message::Choose(row) => self.model.choose(row),
             Message::Step(step) => self.model.step(step),
             Message::Back => self.model.back(),
@@ -238,6 +255,18 @@ impl State {
                 log::error!("the volume can't be saved: {e}");
             }
         }
+        if self.model.appearance != appearance {
+            self.clock.set_look(self.model.appearance);
+            self.clock_label = self.clock.label(self.now.calendar);
+            if let Err(e) = self.model.appearance.remember(&self.state_directory) {
+                log::error!("how the clock looks can't be saved: {e}");
+            }
+        }
+        if self.model.families != families
+            && let Err(e) = self.model.families.remember(&self.state_directory)
+        {
+            log::error!("which sounds play can't be saved: {e}");
+        }
         self.play();
         let scroll = |list, y| operation::snap_to(list, RelativeOffset { x: 0.0, y });
         let scroll = match self.model.focus {
@@ -256,9 +285,14 @@ impl State {
         Task::batch([scroll, keyboard].into_iter().chain(check))
     }
 
-    /// Plays what there is to hear now. What belongs to Home's screens isn't heard over a session.
+    /// Plays what there is to hear now, of the families that are on. What belongs to Home's
+    /// screens isn't heard over a session. Play buttons are on Home, and play any family.
     fn play(&mut self) {
-        let cues = std::mem::take(&mut self.model.cues);
+        for sample in std::mem::take(&mut self.model.samples) {
+            self.sound.play(sample);
+        }
+        let families = self.model.families;
+        let cues: Vec<_> = std::mem::take(&mut self.model.cues).into_iter().filter(|cue| families.plays(cue.family())).collect();
         if cues.is_empty() {
             return;
         }
@@ -304,6 +338,14 @@ impl State {
             (None, Phase::Email { typed, problem }) => panel::email(panel(), typed, problem.as_deref()),
             (None, Phase::Key(key)) => panel::key(panel(), key),
             (None, Phase::Home { .. }) if self.model.locked_screen() => panel::locked(panel()),
+            (None, Phase::Home { .. }) if let Some(open) = self.model.shown_settings() => settings_page::view(settings_page::View {
+                clock: &self.clock,
+                clock_label: &self.clock_label,
+                battery,
+                model: &self.model,
+                open,
+                about: &self.about,
+            }),
             (None, Phase::Home { list }) => {
                 notice &= matches!(battery.notice, Some(Notice::Cancelled(_)));
                 home::view(home::View {

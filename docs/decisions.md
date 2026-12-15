@@ -1501,8 +1501,8 @@ not the user's, who asked for volume keys.
 **Checked on a build host** with a pretend card, through ALSA's library: what the control is set
 to, and that what comes out is the sound's file, byte for byte.
 
-**Left out until there is a Settings page:** a switch for each family of sounds. All are on but
-Prompt, the bell of a terminal, which is silent. Also left out: USB devices that come and go, since
+**A switch for each family of sounds** is in Settings › Sound since D36. Prompt, the bell of a
+terminal, is silent. Also left out: USB devices that come and go, since
 nothing on the screen shows them, and sounds for locking and unlocking, which the table in D22
 doesn't have.
 
@@ -1628,6 +1628,36 @@ Rebase's editor stays private: its source isn't published, also not as part of a
   by a path outside.
 - **On a build host,** `legal-info` packs `native/target` too, which made Rebase's archive
   10 GB on 2026-12-15. The release job starts from fresh copies, which have no `target`.
+
+## D36: Settings (2026-12-15)
+
+**Decisions (user, 2026-12-15):** everything that can be set lives in Settings, and where the
+design has no row for it, one is made like the rest. Light and Dark come later. Settings come in
+four steps; this is the first. Still to come: the account (signing out keeps the email and asks
+for the key, with a way to switch to another person) and the server; how soon the device locks
+(5, 15 or 30 seconds, 1, 15 or 30 minutes); and a powerwash request and the diagnostics report,
+which only the guard can do.
+
+- **Opened** from the Settings item in the top bar, after the date and time, once somebody has
+  signed in and the device is open. While Settings show, the item has their fill. Settings close
+  by themselves when the person signs out or another signs in.
+- **Rows** (`ui/src/settings_page.rs`): Wi-Fi (opens the list of networks), Show the date and
+  24-hour time (AppearanceSetting), and under This device: Sound, Time zone (opens the zone
+  picker of D23), and About this device (version, name, hardware, licences). Wi-Fi isn't there
+  without a Wi-Fi device.
+- **Settings › Sound:** the volume, the same one as the keys (D31), and a switch and a Play button
+  for Attention, Service and Feedback. Chime's System and Prompt families aren't there, because
+  Sunday plays none of their sounds. Play plays the family's sound also while it is off, and at
+  0% nothing.
+- **Keyboard:** each group is one Tab stop and the arrow keys move between its rows, as the
+  design says. A Close (or Back) button at the top is also a way out with the mouse, which the
+  design doesn't have. Esc goes back one page, and from Settings to Home with the keyboard on
+  the Settings item.
+- **Kept** in the state directory, so a powerwash forgets them: `appearance` and `sounds`, lines
+  of `name on` or `name off`. A setting that isn't written is as it starts (all on). A line that
+  is neither, or a name Sunday doesn't know, stops Home, like a damaged `volume`.
+- **The version** About shows is the one in `ui/Cargo.toml`. Nothing checks yet that it is the
+  release's tag.
 
 ## Open questions
 

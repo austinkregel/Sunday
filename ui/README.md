@@ -15,12 +15,14 @@ machines there. Its screens, with their place in the design:
 | The lock screen | `src/panel.rs` | none yet; made like SignIn |
 | The time zone | `src/timezone.rs`, and `src/zones.rs` for which there are | none yet; made like the list of networks |
 | The power menu | `src/power.rs` | none yet; made from ListRow and Dialog |
+| Settings, Settings › Sound and About this device | `src/settings_page.rs`, and `src/settings.rs` for what is kept | Settings, AppearanceSetting, SoundSetting, Switch; Time zone and About are made like the rest |
 | The top bar on all of them | `src/topbar.rs` | TopBar |
 
 The Wi-Fi list opens by itself before sign-in when there is no network. Later, the
 network item in the top bar opens it (decisions D26).
 
-Left out until something backs them: Settings, and a machine's Desktop and Game buttons.
+Left out until something backs them: a machine's Desktop and Game buttons, and in Settings the
+theme, the account and powerwash (decisions D36).
 
 Controls are in `kit/src/widgets.rs` and take every size and colour from the design's
 tokens. Use them for new screens, so that all of them look and behave alike.
@@ -70,7 +72,7 @@ Never run it on a build host: it would hold that computer's consoles, and could 
 
 `src/cues.rs` says which of Chime's sounds goes with what, `src/model.rs` notices when, and
 `src/sound.rs` plays them with ALSA's library (decisions D22 and D31). `src/volume.rs` is the
-volume. Only the sounds for the battery and for a new session are played when Home's console, tty1,
+volume. Settings › Sound turns each family of sounds on or off (`Family` in `src/cues.rs`). Only the sounds for the battery and for a new session are played when Home's console, tty1,
 isn't on the screen. On a build host that is always so.
 
 ### Sessions

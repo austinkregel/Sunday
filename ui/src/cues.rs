@@ -22,7 +22,48 @@ pub enum Cue {
     SessionDropped,
 }
 
+/// The families of Chime's sounds that Sunday plays, which can each be turned off (SoundSetting).
+/// Chime's System and Prompt aren't here: Sunday plays none of their sounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Family {
+    Attention,
+    Service,
+    Feedback,
+}
+
+impl Family {
+    pub const ALL: [Family; 3] = [Family::Attention, Family::Service, Family::Feedback];
+
+    /// As Chime names it, lower case.
+    pub fn name(self) -> &'static str {
+        match self {
+            Family::Attention => "attention",
+            Family::Service => "service",
+            Family::Feedback => "feedback",
+        }
+    }
+
+    /// What Play plays for it.
+    pub fn sample(self) -> Cue {
+        match self {
+            Family::Attention => Cue::BatteryLow,
+            Family::Service => Cue::NetworkThere,
+            Family::Feedback => Cue::SignedIn,
+        }
+    }
+}
+
 impl Cue {
+    /// Which family it is in, as the rows of SoundSetting say.
+    pub fn family(self) -> Family {
+        use Cue::*;
+        match self {
+            ChargerConnected | ChargerDisconnected | BatteryLow | BatteryCritical => Family::Attention,
+            NetworkThere | NetworkLost | ServerLost | ServerBack | SessionDropped => Family::Service,
+            SignedIn | SignInFailed | JoinFailed | SessionConnected => Family::Feedback,
+        }
+    }
+
     /// The name in Chime's sound theme.
     pub fn name(self) -> &'static str {
         match self {
@@ -107,6 +148,13 @@ mod tests {
     fn a_device_that_starts_almost_empty_says_so() {
         let reading = Some(Reading { percent: 8, charge: Charge::Discharging });
         assert_eq!(Battery::default().hear(News { reading, notice: Some(Notice::Critical(8)) }), Some(Cue::BatteryCritical));
+    }
+
+    /// SoundSetting's samples: battery-low, network-connectivity-established and chime-success.
+    #[test]
+    fn each_family_plays_one_of_its_own() {
+        let samples: Vec<_> = Family::ALL.into_iter().map(|family| (family.sample().family(), family.sample().name())).collect();
+        assert_eq!(samples, [(Family::Attention, "battery-low"), (Family::Service, "network-connectivity-established"), (Family::Feedback, "chime-success")]);
     }
 
     #[test]

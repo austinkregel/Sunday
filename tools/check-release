@@ -1,0 +1,63 @@
+#!/bin/bash
+# check-release OUTPUT: whether the image built in the Buildroot folder OUTPUT is fit to be a
+# release (decisions D33, D34, D35). It reads the root filesystem out of
+# OUTPUT/images/rootfs.erofs with Buildroot's own erofs tools, so it sees what the device gets,
+# with the units that the image has enabled. It names every check that fails, and fails if any
+# does.
+set -euo pipefail
+
+out=${1:?usage: check-release OUTPUT}
+image=$out/images/rootfs.erofs
+fsck=$out/host/bin/fsck.erofs
+[ -f "$image" ] || { echo "check-release: $image isn't there" >&2; exit 1; }
+[ -x "$fsck" ] || { echo "check-release: $fsck isn't there" >&2; exit 1; }
+
+root=$(mktemp -d)
+# The extracted folders keep their modes, and some can't be written to.
+trap 'chmod -R u+rwX "$root"; rm -rf "$root"' EXIT
+"$fsck" -d1 --extract="$root/fs" "$image"
+fs=$root/fs
+
+failed=0
+fail() { echo "check-release: FAILED: $*" >&2; failed=1; }
+pass() { echo "check-release: ok: $*"; }
+
+# Root can't log in: its password is locked (D34).
+root_password=$(awk -F: '$1 == "root" { print $2 }' "$fs/etc/shadow")
+if [ "$root_password" = "*" ]; then
+	pass "root's password is locked"
+else
+	fail "root's password in /etc/shadow is '${root_password}', not '*'"
+fi
+
+# No getty of any kind is enabled (D34).
+gettys=$(find "$fs/etc/systemd/system" "$fs/usr/lib/systemd/system" -path '*.wants/*getty*' -not -name getty.target)
+if [ -z "$gettys" ]; then
+	pass "no getty is enabled"
+else
+	fail "gettys are enabled: ${gettys//$fs/}"
+fi
+
+# The image names no server, so the device asks (D33).
+if [ -e "$fs/etc/sunday/server.env" ]; then
+	# Not what it says: the log may be public, and the address is somebody's own.
+	fail "/etc/sunday/server.env is in the image"
+else
+	pass "no server is named"
+fi
+
+# No BusyBox, and /bin/sh is bash.
+busybox=$(find "$fs" -name busybox)
+if [ -z "$busybox" ]; then
+	pass "no busybox"
+else
+	fail "busybox is in the image: ${busybox//$fs/}"
+fi
+sh=$(readlink -f "$fs/bin/sh")
+if [ "${sh#"$fs"}" = /usr/bin/bash ]; then
+	pass "/bin/sh is bash"
+else
+	fail "/bin/sh leads to ${sh#"$fs"}, not /usr/bin/bash"
+fi
+
+exit $failed

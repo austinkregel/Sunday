@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""check-not-shipped REPOSITORY PATH...: that no source file of REPOSITORY is in PATH.
+
+Our copy of Rebase's editor is private (decisions D35). Its program is in the image, its
+source must not be in what a release publishes. This hashes every Rust file that git tracks
+in REPOSITORY and looks for the same contents in each PATH: a file, a folder, or an archive
+(tar of any compression, or zip), opened all the way down, archives in archives included. A
+match names both files and fails. An archive given as PATH, or in a folder given, that can't
+be opened fails too. One inside an archive that can't be opened is test data of some
+project, like an empty file named .tar.gz: it is compared as a file and named in the output.
+So is a file in a zip that is encrypted, which can't be read without its password: some
+crates' tests have them.
+
+Everything is read as a stream: a file in an archive is hashed as it is read, and an archive
+in an archive is first copied to a temporary file. So the memory it takes doesn't grow with
+what it reads; the sources of a release unpack to many gigabytes.
+"""
+
+import hashlib
+import lzma
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import zipfile
+import zlib
+from pathlib import Path
+from typing import BinaryIO
+
+CHUNK = 1 << 20
+# What reading something that isn't the archive its name says raises. A gzip that isn't one is
+# an OSError without an errno; one with an errno, like a full disk, is a real failure.
+NOT_AN_ARCHIVE = (tarfile.TarError, zipfile.BadZipFile, EOFError, lzma.LZMAError, zlib.error)
+
+
+def tracked_sources(repository: Path) -> dict[str, str]:
+    names = subprocess.run(["git", "-C", str(repository), "ls-files", "-z", "--", "*.rs"], check=True, capture_output=True).stdout.split(b"\0")
+    hashes = {}
+    for name in filter(None, names):
+        data = (repository / name.decode()).read_bytes()
+        hashes[hashlib.sha256(data).hexdigest()] = name.decode()
+    if not hashes:
+        sys.exit(f"check-not-shipped: git tracks no Rust files in {repository}")
+    return hashes
+
+
+def is_archive(name: str) -> bool:
+    return name.endswith((".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".tar.zst", ".tar.lz", ".zip"))
+
+
+class Search:
+    def __init__(self, sources: dict[str, str]):
+        self.sources = sources
+        self.found: list[str] = []
+        self.unopened: list[str] = []
+        self.counted = 0
+
+    def compare(self, where: str, digest: str) -> None:
+        self.counted += 1
+        source = self.sources.get(digest)
+        if source:
+            self.found.append(f"{where} has the contents of {source}")
+
+    def file(self, path: Path) -> None:
+        """A file given, or found in a folder given."""
+        with open(path, "rb") as f:
+            self.compare(str(path), hashlib.file_digest(f, "sha256").hexdigest())
+        if is_archive(path.name):
+            with open(path, "rb") as f:
+                if not self.archive(str(path), path.name, f):
+                    sys.exit(f"check-not-shipped: {path} can't be opened as the archive its name says")
+
+    def member(self, where: str, name: str, stream: BinaryIO) -> None:
+        """A file in an archive, read once."""
+        if not is_archive(name):
+            self.compare(where, hashlib.file_digest(stream, "sha256").hexdigest())
+            return
+        with tempfile.TemporaryFile() as copy:
+            digest = hashlib.sha256()
+            while chunk := stream.read(CHUNK):
+                digest.update(chunk)
+                copy.write(chunk)
+            self.compare(where, digest.hexdigest())
+            size = copy.tell()
+            copy.seek(0)
+            if not self.archive(where, name, copy):
+                self.unopened.append(f"{where} ({size} bytes)")
+
+    def archive(self, where: str, name: str, f: BinaryIO) -> bool:
+        """Looks at every file in an archive. False if it can't be opened as one."""
+        try:
+            if name.endswith(".zip"):
+                with zipfile.ZipFile(f) as z:
+                    for info in z.infolist():
+                        if info.flag_bits & 0x1:
+                            self.unopened.append(f"{where}!{info.filename} (encrypted, {info.file_size} bytes)")
+                        elif not info.is_dir():
+                            with z.open(info) as inner:
+                                self.member(f"{where}!{info.filename}", info.filename, inner)
+            elif name.endswith((".tar.zst", ".tar.lz")):
+                tool = "zstd" if name.endswith(".zst") else "lzip"
+                if not shutil.which(tool):
+                    sys.exit(f"check-not-shipped: {where} needs {tool}, which isn't on the PATH (Buildroot's host/bin has it)")
+                with subprocess.Popen([tool, "-dc"], stdin=f, stdout=subprocess.PIPE) as p:
+                    self.tar(where, tarfile.open(fileobj=p.stdout, mode="r|"))
+                if p.returncode:
+                    return False
+            else:
+                self.tar(where, tarfile.open(fileobj=f, mode="r|*"))
+        except NOT_AN_ARCHIVE:
+            return False
+        except OSError as e:
+            if e.errno is not None:
+                raise
+            return False
+        return True
+
+    def tar(self, where: str, t: tarfile.TarFile) -> None:
+        with t:
+            for m in t:
+                if m.isfile():
+                    self.member(f"{where}!{m.name}", m.name, t.extractfile(m))
+
+
+def main() -> None:
+    if len(sys.argv) < 3:
+        sys.exit(__doc__)
+    search = Search(tracked_sources(Path(sys.argv[1])))
+    for argument in sys.argv[2:]:
+        path = Path(argument)
+        if not path.exists():
+            sys.exit(f"check-not-shipped: {path} isn't there")
+        files = [path] if path.is_file() else sorted(p for p in path.rglob("*") if p.is_file() and not p.is_symlink())
+        for file in files:
+            search.file(file)
+    if search.unopened:
+        print("check-not-shipped: in archives, but couldn't be looked into: named like archives but not ones (compared as files), or encrypted:\n  " + "\n  ".join(search.unopened))
+    if search.found:
+        sys.exit("check-not-shipped: FAILED:\n  " + "\n  ".join(search.found))
+    print(f"check-not-shipped: none of {len(search.sources)} source files of {sys.argv[1]} in {search.counted} files")
+
+
+if __name__ == "__main__":
+    main()

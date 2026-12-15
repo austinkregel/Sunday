@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""crate-licences OUT BUILD_DIR...: the licences of the Rust crates in an image.
+
+sunday-ui.mk and rebase.mk vendor each package's crates into VENDOR/ in its build folder.
+Buildroot's legal-info doesn't look there, so a release collects them with this
+(decisions D35). For each crate it copies the licence files it comes with into
+OUT/<crate>-<version>/, and OUT/manifest.csv lists every crate with the licence its
+Cargo.toml names and the packages that use it.
+
+A crate that has neither a licence file nor a licence in its Cargo.toml stops this: its
+terms are unknown.
+"""
+
+import csv
+import re
+import shutil
+import sys
+import tomllib
+from pathlib import Path
+
+# The names crates give the files with their terms, as cargo-about and Debian's tools look for them.
+LICENCE_FILE = re.compile(r"^(LICEN[CS]E|COPYING|COPYRIGHT|NOTICE|AUTHORS|UNLICENSE)([-._].*)?$", re.IGNORECASE)
+
+
+def main(out: Path, builds: list[Path]) -> None:
+    crates: dict[str, dict] = {}
+    problems = []
+    for build in builds:
+        vendor = build / "VENDOR"
+        if not vendor.is_dir():
+            sys.exit(f"crate-licences: {vendor} isn't there; was {build.name} built?")
+        package = build.name
+        for crate in sorted(p for p in vendor.iterdir() if p.is_dir()):
+            with open(crate / "Cargo.toml", "rb") as f:
+                manifest = tomllib.load(f)["package"]
+            key = f"{manifest['name']}-{manifest['version']}"
+            files = sorted(p for p in crate.iterdir() if p.is_file() and LICENCE_FILE.match(p.name))
+            if "license-file" in manifest:
+                files.append(crate / manifest["license-file"])
+            licence = manifest.get("license", "")
+            if not files and not licence:
+                problems.append(f"{crate}: no licence file and no licence in Cargo.toml")
+                continue
+            entry = crates.setdefault(key, {"name": manifest["name"], "version": manifest["version"], "licence": licence, "files": set(), "used by": set()})
+            entry["used by"].add(package)
+            for file in files:
+                if not file.is_file():
+                    problems.append(f"{crate}: Cargo.toml names {file.name}, which isn't there")
+                    continue
+                target = out / key / file.name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(file, target)
+                entry["files"].add(file.name)
+    if problems:
+        sys.exit("crate-licences:\n  " + "\n  ".join(problems))
+    with open(out / "manifest.csv", "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["crate", "version", "licence", "files", "used by"])
+        for key in sorted(crates):
+            c = crates[key]
+            writer.writerow([c["name"], c["version"], c["licence"], " ".join(sorted(c["files"])), " ".join(sorted(c["used by"]))])
+    print(f"crate-licences: {len(crates)} crates from {', '.join(b.name for b in builds)} in {out}")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 3:
+        sys.exit(__doc__)
+    out = Path(sys.argv[1])
+    if out.exists():
+        sys.exit(f"crate-licences: {out} is there already")
+    out.mkdir(parents=True)
+    main(out, [Path(a) for a in sys.argv[2:]])

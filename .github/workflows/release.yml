@@ -1,0 +1,180 @@
+name: Release
+
+# Builds the release image (README.md, "A release image"; decisions D33 to D35), checks it, and
+# collects what has to go with it, as a draft release that a person then publishes. It runs for
+# a tag v… and for nothing else: not for pull requests (D35). The tests of the programs are in
+# checks.yml, which has run for every commit on main.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Image
+    runs-on: ubuntu-24.04
+    # The build alone took 2 h 31 min on these machines, without Rebase (D35).
+    timeout-minutes: 355
+    outputs:
+      name: ${{ steps.name.outputs.name }}
+    steps:
+      # All three lie where Rebase's native/Cargo.toml looks for them
+      - uses: actions/checkout@v4
+        with:
+          path: buildroot/sunday
+          submodules: true
+      - uses: actions/checkout@v4
+        with:
+          repository: austinkregel/rebase
+          ref: main
+          path: rebase
+      - uses: actions/checkout@v4
+        with:
+          repository: austinkregel/iced-code-editor
+          ref: trial
+          ssh-key: ${{ secrets.ICED_CODE_EDITOR_KEY }}
+          persist-credentials: false
+          path: iced-code-editor
+
+      - name: Name
+        id: name
+        run: |
+          echo "name=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+          echo "$GITHUB_REF_NAME"
+
+      - name: Make room
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift \
+            /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: Configure a release
+        working-directory: buildroot/sunday
+        run: |
+          # A release names no server (D33). The file is outside git, so this only guards
+          # against a step that would make one.
+          test ! -e local/server.env
+          mkdir -p local
+          ln -s "$GITHUB_WORKSPACE/rebase/native" local/rebase
+          make -C buildroot O="$PWD/output-release" BR2_EXTERNAL="$PWD" sunday_framework13_defconfig
+          buildroot/support/kconfig/merge_config.sh -m -O output-release output-release/.config configs/release.fragment
+          make -C output-release olddefconfig
+
+      - name: Build
+        working-directory: buildroot/sunday
+        run: |
+          (while sleep 600; do echo "$(date +%T) $(df -h --output=used,avail / | tail -1)"; done) &
+          make -C output-release > build.log 2>&1 || { tail -80 build.log; exit 1; }
+
+      - name: Check the image
+        working-directory: buildroot/sunday
+        run: tools/check-release output-release
+
+      - name: Collect the licences and sources
+        working-directory: buildroot/sunday
+        run: |
+          make -C output-release legal-info > legal-info.log 2>&1 || { tail -40 legal-info.log; exit 1; }
+          tools/crate-licences crate-licences output-release/build/sunday-ui-*/ output-release/build/rebase-*/
+          mkdir -p crate-licences/iced-code-editor
+          cp "$GITHUB_WORKSPACE/iced-code-editor/LICENSE" crate-licences/iced-code-editor/LICENSE
+          # Buildroot doesn't save itself or this tree (legal-info's own warning), so a release
+          # has them as one archive: Sunday as tagged, with the Buildroot it was built with.
+          prefix=sunday-${{ steps.name.outputs.name }}
+          git archive --prefix="$prefix/" -o sunday.tar HEAD
+          git -C buildroot archive --prefix="$prefix/buildroot/" -o "$PWD/buildroot.tar" HEAD
+          tar --concatenate -f sunday.tar buildroot.tar
+          rm buildroot.tar
+          gzip -9 -n sunday.tar
+
+      - name: Check that the editor's source isn't among them
+        working-directory: buildroot/sunday
+        # Buildroot's own lzip and zstd open sources packed with them (mtools is a .tar.lz). At the
+        # end of the PATH, so that its python3 and git aren't taken for the system's.
+        run: PATH="$PATH:$PWD/output-release/host/bin" tools/check-not-shipped "$GITHUB_WORKSPACE/iced-code-editor" output-release/legal-info crate-licences sunday.tar.gz
+
+      - name: Put the release together
+        working-directory: buildroot/sunday
+        run: |
+          name=sunday-${{ steps.name.outputs.name }}
+          mkdir release
+          {
+            echo "sunday $(git rev-parse HEAD)"
+            echo "buildroot $(git -C buildroot rev-parse HEAD) $(git -C buildroot describe --tags --always)"
+            echo "rebase $(git -C "$GITHUB_WORKSPACE/rebase" rev-parse HEAD)"
+            echo "iced-code-editor $(git -C "$GITHUB_WORKSPACE/iced-code-editor" rev-parse HEAD)"
+          } > versions.txt
+          cp output-release/images/sunday.img.gz "release/$name.img.gz"
+          mv sunday.tar.gz "release/$name-source.tar.gz"
+          tar -cf "release/$name-sources.tar" -C output-release/legal-info sources
+          tar -cf "release/$name-host-sources.tar" -C output-release/legal-info host-sources
+          tar -czf "release/$name-licences.tar.gz" versions.txt crate-licences \
+            -C output-release/legal-info --exclude=./sources --exclude=./host-sources .
+          # GitHub takes files of less than 2 GiB in a release.
+          for f in release/*; do
+            size=$(stat -c %s "$f")
+            echo "$f $size"
+            [ "$size" -lt 2147483648 ] || { echo "$f is too big for a release" >&2; exit 1; }
+          done
+          (cd release && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+          cat versions.txt
+
+      - name: Time and room
+        if: always()
+        working-directory: buildroot/sunday
+        run: |
+          df -h /
+          # Not there if the build stopped before it began
+          if [ -f output-release/build/build-time.log ]; then cp output-release/build/build-time.log .; fi
+
+      # What can be looked at, also when the build fails
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs
+          path: |
+            buildroot/sunday/build-time.log
+            buildroot/sunday/build.log
+            buildroot/sunday/legal-info.log
+            buildroot/sunday/versions.txt
+            buildroot/sunday/release/SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: buildroot/sunday/release
+          compression-level: 0
+
+  publish:
+    name: Draft release
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+      - name: Make a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: ${{ needs.build.outputs.name }}
+        run: |
+          cat > notes.md <<EOF
+          Sunday $NAME for the Framework 13 (12th-gen Intel).
+
+          - \`sunday-$NAME.img.gz\`: the disk image. README.md says how to flash it.
+          - The image names no server: the device asks for its compute-agent-server the first time it starts.
+          - There is no console login, and root can't log in.
+          - \`-licences.tar.gz\`: the licences of everything in the image, with Buildroot's manifests and the versions it was built from.
+          - \`-sources.tar\` and \`-host-sources.tar\`: the sources of the programs in the image and of the tools that built it, as Buildroot saved them.
+          - \`-source.tar.gz\`: Sunday as tagged, with Buildroot.
+          - \`SHA256SUMS\`: the checksums of all of these.
+          EOF
+          gh release create "$NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
+            --title "Sunday $NAME" --notes-file notes.md release/*

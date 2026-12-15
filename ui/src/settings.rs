@@ -11,6 +11,7 @@ use std::path::Path;
 use sunday_kit::files;
 
 use crate::cues::Family;
+use sunday_guard::LOCK_CHOICES;
 
 /// In the state directory.
 const APPEARANCE: &str = "appearance";
@@ -23,6 +24,8 @@ pub enum Page {
     /// Settings › Sound.
     Sound,
     About,
+    /// How soon the device locks.
+    Lock,
 }
 
 /// A group of rows under a heading.
@@ -34,9 +37,10 @@ pub enum Group {
     Device,
     Volume,
     Families,
+    LockTimes,
 }
 
-const GROUPS: usize = 6;
+const GROUPS: usize = 7;
 
 /// A row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,10 +52,14 @@ pub enum Item {
     Account,
     Server,
     Sound,
+    /// How soon it locks.
+    Lock,
     TimeZone,
     About,
     Volume,
     Family(Family),
+    /// Lock after this many seconds without use.
+    LockAfter(u32),
 }
 
 impl Group {
@@ -60,9 +68,10 @@ impl Group {
             Group::Network => &[Item::Wifi],
             Group::Appearance => &[Item::ShowDate, Item::Hours24],
             Group::Account => &[Item::Account, Item::Server],
-            Group::Device => &[Item::Sound, Item::TimeZone, Item::About],
+            Group::Device => &[Item::Sound, Item::Lock, Item::TimeZone, Item::About],
             Group::Volume => &[Item::Volume],
             Group::Families => &[Item::Family(Family::Attention), Item::Family(Family::Service), Item::Family(Family::Feedback)],
+            Group::LockTimes => &LOCK_TIMES,
         }
     }
 }
@@ -74,6 +83,7 @@ impl Page {
             Page::Main => wifi.then_some(Group::Network).into_iter().chain([Group::Appearance, Group::Account, Group::Device]).collect(),
             Page::Sound => vec![Group::Volume, Group::Families],
             Page::About => Vec::new(),
+            Page::Lock => vec![Group::LockTimes],
         }
     }
 
@@ -83,7 +93,28 @@ impl Page {
             Page::Main => None,
             Page::Sound => Some((Group::Device, Item::Sound)),
             Page::About => Some((Group::Device, Item::About)),
+            Page::Lock => Some((Group::Device, Item::Lock)),
         }
+    }
+}
+
+/// The guard's choices, as rows.
+const LOCK_TIMES: [Item; LOCK_CHOICES.len()] = {
+    let mut rows = [Item::Lock; LOCK_CHOICES.len()];
+    let mut at = 0;
+    while at < rows.len() {
+        rows[at] = Item::LockAfter(LOCK_CHOICES[at]);
+        at += 1;
+    }
+    rows
+};
+
+/// "15 seconds", "1 minute".
+pub fn duration(seconds: u32) -> String {
+    match seconds {
+        60 => "1 minute".to_owned(),
+        s if s % 60 == 0 => format!("{} minutes", s / 60),
+        s => format!("{s} seconds"),
     }
 }
 
@@ -293,6 +324,15 @@ mod tests {
         assert_eq!(open.item(Group::Device), Item::Sound, "a page starts at the top");
         assert_eq!(open.group_of(Item::Family(Family::Service), true), Some(Group::Families));
         assert_eq!(open.group_of(Item::Wifi, true), None);
+    }
+
+    #[test]
+    fn the_guards_choices_in_words() {
+        let words: Vec<_> = Group::LockTimes.items().iter().map(|item| match item {
+            Item::LockAfter(seconds) => duration(*seconds),
+            other => panic!("{other:?}"),
+        }).collect();
+        assert_eq!(words, ["5 seconds", "15 seconds", "30 seconds", "1 minute", "15 minutes", "30 minutes"]);
     }
 
     #[test]

@@ -15,7 +15,7 @@ use crate::home;
 use crate::icons::{Icon, icon};
 use crate::model::{Control, Model};
 use crate::panel::TITLE;
-use crate::settings::{About, Group, Item, Open, Page, Question};
+use crate::settings::{self, About, Group, Item, Open, Page, Question};
 use sunday_kit::environment::Source;
 use crate::style::tokens::{radius, size, space as sp, text_style as ts};
 use crate::style::{PALETTE, filled, styled};
@@ -39,6 +39,7 @@ pub fn view<'a>(v: View<'a>) -> Element<'a, Message> {
         Page::Main => ("Settings", main(&v)),
         Page::Sound => ("Sound", sound(&v)),
         Page::About => ("About this device", about(&v)),
+        Page::Lock => ("Lock", lock(&v)),
     };
     let leave = if v.open.page == Page::Main { "Close" } else { "Back" };
     let leave = widgets::push(leave, Kind::Quiet, v.model.focus == Some(Control::Close), Message::Press(Control::Close));
@@ -103,6 +104,7 @@ fn hints<'a>(v: &View<'a>) -> Vec<Element<'a, Message>> {
         Item::Family(_) if v.open.play => vec![widgets::hint("Enter", "Play"), widgets::hint("←", "Switch"), tab, back],
         Item::Family(_) => vec![up_down(), widgets::hint("Space", "Switch"), widgets::hint("→", "Play"), tab, back],
         Item::ShowDate | Item::Hours24 => vec![up_down(), widgets::hint("Space", "Switch"), tab, back],
+        Item::LockAfter(_) => vec![up_down(), widgets::hint("Enter", "Choose"), back],
         _ if group.items().len() > 1 => vec![up_down(), widgets::hint("Enter", "Open"), tab, back],
         _ => vec![widgets::hint("Enter", "Open"), tab, back],
     }
@@ -138,7 +140,7 @@ fn setting<'a>(v: &View<'a>, group: Group, item: Item, lead: Option<Svg<'a>>, wo
     let rows = group.items();
     let at = rows.iter().position(|i| *i == item).expect("the row is in its group");
     let here = v.model.focus == Some(Control::Rows(group)) && v.open.item(group) == item;
-    let tall = !matches!(item, Item::Wifi | Item::Sound | Item::TimeZone | Item::About);
+    let tall = !matches!(item, Item::Wifi | Item::Sound | Item::Lock | Item::TimeZone | Item::About | Item::LockAfter(_));
     let content = row![].push(lead).push(words).push(trail).spacing(sp::S4).align_y(Alignment::Center);
     let height = if tall { size::ROW_HEIGHT_TALL } else { size::ROW_HEIGHT };
     // The keyboard is on the Play button in the row, not on the row.
@@ -179,6 +181,10 @@ fn main<'a>(v: &View<'a>) -> Vec<Element<'a, Message>> {
         "This device",
         vec![
             setting(v, Group::Device, Item::Sound, None, words("Sound".to_owned(), None), opens(volume)),
+            setting(v, Group::Device, Item::Lock, None, words("Lock".to_owned(), None), opens(match model.lock.after {
+                Some(seconds) => format!("After {}", settings::duration(seconds)),
+                None => "The guard hasn't said yet".to_owned(),
+            })),
             setting(v, Group::Device, Item::TimeZone, None, words("Time zone".to_owned(), None), opens(v.clock.place())),
             setting(v, Group::Device, Item::About, None, words("About this device".to_owned(), None), opens(format!("Sunday {}{name}", v.about.version))),
         ],
@@ -234,6 +240,21 @@ fn sound<'a>(v: &View<'a>) -> Vec<Element<'a, Message>> {
         ),
         muted("Sunday stays quiet at startup and on the powerwash screen, when you switch sessions, and while a session reconnects.".to_owned()),
     ]
+}
+
+/// How soon the device locks: one row for each of the guard's choices, the one chosen ticked.
+fn lock<'a>(v: &View<'a>) -> Vec<Element<'a, Message>> {
+    let rows = Group::LockTimes.items().iter().map(|item| {
+        let Item::LockAfter(seconds) = *item else { unreachable!("the group has only times") };
+        let tick = (v.model.lock.after == Some(seconds)).then(|| icon(Icon::Check, SMALL_ICON, PALETTE.accent));
+        let trail = row![].push(tick);
+        setting(v, Group::LockTimes, *item, None, words(settings::duration(seconds), None), trail.into())
+    });
+    vec![group(
+        "Lock after nobody has used it for",
+        rows.collect(),
+        Some("The screen locks itself when nobody has used the keyboard or the touchpad for this long. A key that has signed in here unlocks it.".to_owned()),
+    )]
 }
 
 /// A row that only says something.

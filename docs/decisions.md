@@ -1403,7 +1403,7 @@ somebody walks away from the device.
 
 | | |
 |---|---|
-| Locks | Lock in the power menu, Super+L anywhere, 10 minutes without use, every sleep, and every start of a device that somebody is signed in on |
+| Locks | Lock in the power menu, Super+L anywhere, a time without use that Settings chooses (D36; 10 minutes until then), every sleep, and every start of a device that somebody is signed in on |
 | Unlocks | a touch of a key that has signed in on this device, or signing in again |
 | Sleeps | Sleep in the power menu, and closing the lid, also on the charger. With another screen connected, the lid does nothing |
 | The power button | opens the power menu on Home, from any session: Lock, Sleep, Restart, Power off. Pressed again, it closes it. Held, the firmware switches the device off |
@@ -1633,9 +1633,8 @@ Rebase's editor stays private: its source isn't published, also not as part of a
 
 **Decisions (user, 2026-12-15):** everything that can be set lives in Settings, and where the
 design has no row for it, one is made like the rest. Light and Dark come later. Settings come in
-four steps. Still to come: how soon the device locks (5, 15 or 30 seconds, 1, 15 or 30 minutes;
-a new device starts at 15 seconds), and a powerwash request and the diagnostics report, which
-only the guard can do.
+four steps. Still to come: a powerwash request and the diagnostics report, which only the guard
+can do.
 
 - **Opened** from the Settings item in the top bar, after the date and time, once somebody has
   signed in and the device is open. While Settings show, the item has their fill. Settings close
@@ -1665,6 +1664,15 @@ only the guard can do.
   can't be changed. One the device asked for (D33) has Change…: it signs out, ends the worker,
   and asks for the address with the old one in the field. The old one stays kept until another
   one answers, so a restart or a mistyped address leaves the device as it was.
+- **Lock (step 3):** how long nobody uses the device before it locks: 5, 15 or 30 seconds, 1, 15
+  or 30 minutes (user, 2026-12-15), and no "never". A new device, or one that had 10 minutes
+  fixed, starts at **15 seconds** (user). The guard keeps the choice in its state directory
+  (`lock-after`), so a powerwash forgets it, takes no other value (`LOCK_CHOICES` in
+  `ui/guard/src/lib.rs`), and tells Home what it is when Home connects and at each change.
+  Before anybody signs in the screen goes dark after 10 minutes, as before: the choice is the
+  person's, and a short one would darken the sign-in screen too. An open device stays lit until
+  it locks, also with 30 minutes.
+- **A page scrolls** to the row that has the keyboard.
 - **The version** About shows is the one in `ui/Cargo.toml`. Nothing checks yet that it is the
   release's tag.
 

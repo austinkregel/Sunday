@@ -53,6 +53,8 @@ pub struct Lock {
     /// guard waits for that before the device sleeps.
     uncovered: u8,
     pub menu: Option<Menu>,
+    /// After how many seconds without use the device locks, as the guard has said.
+    pub after: Option<u32>,
 }
 
 impl Lock {

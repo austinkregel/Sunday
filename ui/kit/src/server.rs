@@ -295,7 +295,7 @@ mod tests {
             let json = format!(r#"{{"clientId":"a1","lastPong":0,"connected":true,"capabilities":{{"sunshine":{sunshine}}}}}"#);
             serde_json::from_str::<Machine>(&json).unwrap()
         };
-        let enabled = with(r#"{"state":"enabled","meta":{"address":"192.168.1.20","port":47989,"hostname":"argon","gamestreamVersion":"7.1.431.-1"}}"#);
+        let enabled = with(r#"{"state":"enabled","meta":{"address":"192.168.1.20","port":47989,"hostname":"studio","gamestreamVersion":"7.1.431.-1"}}"#);
         assert_eq!(enabled.sunshine(), Some(Ok(Sunshine { address: "192.168.1.20".into(), port: 47989 })));
         let off = with(r#"{"state":"unavailable","detail":"nothing answers on port 47989"}"#);
         assert_eq!(off.sunshine(), Some(Err("nothing answers on port 47989")));

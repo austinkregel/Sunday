@@ -1729,7 +1729,7 @@ four steps.
 first, to keep the image small. Of three ways to decode, the user chose to start with
 moonlight-embedded as it is, decoding on the CPU, and to measure on the device before anything
 else. Machines say themselves that they stream: compute-agent reports it, and nobody types an
-address. Sunshine is on Argon, and won't be on Kratos.
+address.
 
 **Why the CPU.** PROVEN (moonlight-embedded at commit 9867661 and its release 2.7.1): its VAAPI
 and VDPAU paths draw into an X11 window (`src/video/ffmpeg_vaapi.c` includes `va_x11.h` and

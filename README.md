@@ -67,6 +67,20 @@ its editor, run `make -C output rebase-dirclean all`; after one to `ui/`,
 `make -C output sunday-ui-dirclean rebase-dirclean all`. Not `-rebuild`: that keeps files in the
 build folder that are gone from the source, and they get in the way.
 
+### A release image
+
+A release has no login on F12 and a locked root (decisions D34), and names no server, so the
+device asks for one (D33). Build it in a folder of its own:
+
+```bash
+make -C buildroot O=$PWD/output-release BR2_EXTERNAL=$PWD sunday_framework13_defconfig
+buildroot/support/kconfig/merge_config.sh -m -O output-release output-release/.config configs/release.fragment
+make -C output-release olddefconfig
+make -C output-release
+```
+
+`local/server.env` must not be there for a release: the image would name that server.
+
 ## Flashing and booting (Framework 13)
 
 1. Write the image to a USB stick of 8 GB or more. This erases the stick.

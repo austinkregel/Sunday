@@ -1552,6 +1552,35 @@ everybody.
 The server isn't shown on the sign-in screen of the design system, which says the server is "set
 when the device is provisioned". Asking on first start is that provisioning.
 
+## D34: A release has no console login, and root is locked (2026-12-15)
+
+**Decision (user):** the root console on F12 goes in releases only. Development images keep it.
+
+- **How:** `configs/release.fragment` is merged over `sunday_framework13_defconfig` (README.md,
+  "A release image"). It turns off two options and nothing else; the merged configuration
+  differs from the development one only in those (checked 2026-12-15):
+  - `BR2_TARGET_GENERIC_GETTY` off: no login on tty12.
+  - `BR2_TARGET_ENABLE_ROOT_LOGIN` off: root's password in `/etc/shadow` becomes `*`
+    (`package/skeleton-init-common/skeleton-init-common.mk`), which nothing can log in with.
+- **The trap, and what closes it:** systemd's own preset enables `getty@.service`, and that unit's
+  default instance is tty1, which is Home's (D23). Buildroot clears the default only when it has
+  a getty of its own (`package/systemd/systemd.mk`). Without one, the image would get a login on
+  tty1, which `sunday-ui.service` conflicts with. The overlay's
+  `usr/lib/systemd/system/getty@.service.d/00-sunday.conf` clears it in every image; Buildroot's
+  drop-in sorts after it and names tty12 in development images. Checked with Buildroot's
+  `systemctl --root … preset-all` on a copy of the built target:
+  - unchanged, with the getty off: `getty@tty1` enabled;
+  - with the drop-in, as a release: no getty;
+  - with the drop-in, as development: `getty@tty12`, as before.
+- **No other way to a shell:** systemd's getty generator adds logins only on kernel consoles that
+  aren't virtual terminals (`src/getty-generator/getty-generator.c`), and Sunday's is tty1. The
+  emergency and rescue shells go through `sulogin`, which refuses a locked root unless forced
+  (`login-utils/sulogin.c` in util-linux 2.41.5). Forcing it takes the kernel command line, and
+  the boot menu can't edit that (`editor no`, D15). Until Secure Boot (D15, H7), a person with
+  the device can still boot something else.
+- **What goes with it:** recovery on a release is the screen after sunday-ui ends (D27) and
+  powerwash. `sunday-report` still asks for `getty@tty12.service`, which a release doesn't have.
+
 ## Open questions
 
 - **Rust GUI toolkit:** decided, iced (D7). Still to show: displaying `on_rgba` frames

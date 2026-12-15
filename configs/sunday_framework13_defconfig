@@ -21,7 +21,8 @@ BR2_INIT_SYSTEMD=y
 BR2_INIT_SYSTEMD_VAR_FACTORY=y
 # tty1 is sunday-ui's (Cage); sessions have tty2 to tty11; the console login is on tty12 (D8, D16)
 BR2_TARGET_GENERIC_GETTY_PORT="tty12"
-# Phase 0 only: root has no password so the image can be inspected on the console (D16)
+# Development only: root has no password so the image can be inspected on the console (D16).
+# A release has neither this login nor root's (configs/release.fragment, D34).
 BR2_TARGET_GENERIC_ROOT_PASSWD=""
 BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_SUNDAY_PATH)/board/framework13/rootfs-overlay"
 BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_SUNDAY_PATH)/board/framework13/post-build.sh"

@@ -20,7 +20,7 @@ and why, and it overrides anything else in the repo.
 | `external.desc`, `Config.in`, `external.mk` | The files Buildroot requires for an external tree; `external.mk` also builds kbd's optional programs for `setlogcons` |
 | `configs/sunday_framework13_defconfig` | The build configuration for the Framework 13 (12th-gen Intel) |
 | `board/framework13/` | Kernel fragment, disk layout, boot entries, root filesystem overlay, post-build and post-image scripts |
-| `package/` | Buildroot packages of our own: `sunday-ui` with its guard, Rebase (an editor for your machines), and the mouse pointers they use |
+| `package/` | Buildroot packages of our own: `sunday-ui` with its guard, Rebase (an editor for your machines), the mouse pointers they use, and moonlight-embedded for game streaming |
 | `patches/` | Our patches to Buildroot's packages, by package name |
 | `ui/` | `sunday-ui`, Sunday's own screens in Rust and iced, and `sunday-guard`, which locks the device and switches it off (see [ui/README.md](ui/README.md)) |
 | `tools/import-design-system` | Copies the design system's tokens and icons into `ui/kit/design/` |

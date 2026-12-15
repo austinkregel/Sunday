@@ -1,3 +1,4 @@
 source "$BR2_EXTERNAL_SUNDAY_PATH/package/adwaita-cursors/Config.in"
+source "$BR2_EXTERNAL_SUNDAY_PATH/package/moonlight-embedded/Config.in"
 source "$BR2_EXTERNAL_SUNDAY_PATH/package/rebase/Config.in"
 source "$BR2_EXTERNAL_SUNDAY_PATH/package/sunday-ui/Config.in"

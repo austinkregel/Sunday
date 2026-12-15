@@ -1723,6 +1723,44 @@ four steps.
 - **The version** About shows is the one in `ui/Cargo.toml`. Nothing checks yet that it is the
   release's tag.
 
+## D37: Game streaming with moonlight-embedded, decoding on the CPU first (2026-12-15)
+
+**User decisions (2026-12-15):** Moonlight comes after Settings, and moonlight-embedded is tried
+first, to keep the image small. Of three ways to decode, the user chose to start with
+moonlight-embedded as it is, decoding on the CPU, and to measure on the device before anything
+else. Machines say themselves that they stream: compute-agent reports it, and nobody types an
+address. Sunshine is on Argon, and won't be on Kratos.
+
+**Why the CPU.** PROVEN (moonlight-embedded at commit 9867661 and its release 2.7.1): its VAAPI
+and VDPAU paths draw into an X11 window (`src/video/ffmpeg_vaapi.c` includes `va_x11.h` and
+`X11/Xlib.h`; `CMakeLists.txt` builds them only with `XLIB_FOUND`). Sunday has no X11, so it
+uses SDL (Wayland, under Cage) and FFmpeg's software decoders. Under SDL it asks for H.264 only,
+unless told `-codec h265` (`platform_prefers_codec` in `src/platform.c`). The other two ways,
+not taken yet:
+- a patch of ours that decodes with VAAPI and hands the frames to SDL, which would also bring
+  Intel's VAAPI driver into the image;
+- moonlight-qt, which decodes on the GPU under Wayland but needs Qt 6.
+
+**The package** (`package/moonlight-embedded/`): release 2.7.1, whose archive has its submodules
+(moonlight-common-c with enet, h264bitstream, SDL_GameControllerDB) and no top folder. Built
+with SDL and FFmpeg, without X11, CEC and PulseAudio. FFmpeg has only the `h264` and `hevc`
+decoders and no programs. avahi is there for its client library, which libgamestream links to;
+it would be used only to look for hosts, and Sunday always names the host. No avahi daemon.
+FFmpeg's libavdevice, libavformat, libavfilter and libswresample are switched off
+(`BR2_PACKAGE_FFMPEG_EXTRACONF`): Moonlight links only libavcodec and libavutil.
+- **PROVEN (2026-12-15, build host):** it builds with `COMPILE_OPTIONS "SDL;ALSA"`. What it adds
+  to the image, stripped as the image has it and before erofs compresses it, is 12.7 MB, 7.1 MB
+  of it libavcodec. The root slot had 138 MB of 512 MB in use. The built `moonlight`, started
+  with the image's own loader and libraries, prints its help.
+
+**Where a machine streams from.** compute-agent's `sunshine` capability (compute-agent PR #9,
+2026-12-15): on each telemetry tick the agent asks Sunshine for its `serverinfo` on
+`127.0.0.1:47989` and reports `address` (the one the machine reaches its server from), `port`,
+`hostname` and `gamestreamVersion`. The server passes capabilities through as they are.
+
+**Still to do:** pairing (Sunday shows the PIN to type into Sunshine), the Game session on its
+own console as Rebase is (D29), gamepads, and measuring CPU use and delay on the device.
+
 ## Open questions
 
 - **Rust GUI toolkit:** decided, iced (D7). Still to show: displaying `on_rgba` frames

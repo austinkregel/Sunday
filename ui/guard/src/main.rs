@@ -1,6 +1,7 @@
 //! sunday-guard: the lock, sleep, switching off, and the keys for power and brightness
 //! (docs/decisions.md D30). It runs as root, because the kernel and logind let nobody else do
-//! these things, and does nothing else. Home tells it what the person wants (lib.rs).
+//! these things, and does nothing else. Home tells it what the person wants (lib.rs). A powerwash
+//! request and the diagnostics report it has systemd run (units.rs).
 //!
 //! STATE_DIRECTORY/lock-after holds the seconds without use after which it locks, once
 //! somebody has chosen (lib.rs, LOCK_CHOICES). What it knows of the lock is in two files, so
@@ -27,11 +28,11 @@ use std::time::{Duration, Instant};
 
 use sunday_guard::backlight::{self, Backlight};
 use sunday_guard::battery::{self, Battery};
-use sunday_guard::{LOCK_CHOICES, LOCKS_FIRST, Say, announce_end, say};
+use sunday_guard::{LOCK_CHOICES, LOCKS_FIRST, Say, announce_end, say, units};
 
 use console::Consoles;
 use power::Power;
-use watch::{Act, Heard, Watch};
+use watch::{Act, Heard, Job, Watch};
 
 /// systemd hands over the socket as the first descriptor after the standard ones
 /// (sd_listen_fds(3)).
@@ -54,6 +55,8 @@ struct Guard {
     /// After how many seconds without use it locks, once somebody has chosen.
     lock_after: PathBuf,
     home: Home,
+    /// How what runs on its own is heard.
+    heard: Sender<Heard>,
 }
 
 fn main() {
@@ -66,6 +69,7 @@ fn main() {
     let state = std::env::var_os("STATE_DIRECTORY").expect("STATE_DIRECTORY must be set");
 
     let home = Home::default();
+    let (heard, news) = mpsc::channel();
     let mut guard = Guard {
         consoles: Consoles::open().unwrap_or_else(|e| panic!("cannot open the consoles: {e}")),
         power: Power::connect().unwrap_or_else(|e| panic!("cannot talk to logind: {e}")),
@@ -74,13 +78,13 @@ fn main() {
         unlocked: Path::new(RUNTIME).join("unlocked"),
         lock_after: Path::new(&state).join("lock-after"),
         home: home.clone(),
+        heard: heard.clone(),
     };
     let locks_after = locks_after(&guard.lock_after);
     let owned = guard.owned.exists();
     let locked = owned && !guard.unlocked.exists();
     log::info!("{}", if locked { "locked" } else { "not locked" });
 
-    let (heard, news) = mpsc::channel();
     let asleep = guard.power.listen().unwrap_or_else(|e| panic!("cannot listen to logind: {e}"));
     work("logind", &heard, move |heard| asleep(&heard));
     work("input", &heard, |heard| input::run(&heard));
@@ -263,6 +267,18 @@ impl Guard {
             Act::HoldSleep => self.power.hold_sleep().map_err(reason),
             Act::Restart => self.power.restart().map_err(reason),
             Act::PowerOff => self.power.power_off().map_err(reason),
+            Act::Run(job) => {
+                self.run(job);
+                Ok(())
+            }
+        }
+    }
+
+    /// Waits for it beside the rest: a report takes a while.
+    fn run(&self, job: Job) {
+        let heard = self.heard.clone();
+        if let Err(e) = thread::Builder::new().name(job.unit().into()).spawn(move || ran(&heard, job, units::run(job.unit()))) {
+            ran(&self.heard, job, Err(format!("cannot start a thread for {}: {e}", job.unit())));
         }
     }
 
@@ -281,6 +297,14 @@ impl Guard {
             *home = None;
         }
     }
+}
+
+fn ran(heard: &Sender<Heard>, job: Job, done: Result<(), String>) {
+    match &done {
+        Ok(()) => log::info!("{} is done", job.unit()),
+        Err(why) => log::error!("{why}"),
+    }
+    heard.send(Heard::Ran(job, done)).expect("the guard listens as long as it runs");
 }
 
 fn gone(path: &Path) -> io::Result<()> {

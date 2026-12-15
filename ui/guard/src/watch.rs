@@ -20,7 +20,27 @@ pub const ENDS_AFTER: Duration = Duration::from_secs(60);
 /// Switching off takes a moment, in which the battery is as empty as before.
 const ENDING: Duration = Duration::from_secs(60);
 
+/// What the guard has systemd run for Home, and waits for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Job {
+    /// Asks for a powerwash at the next start (`systemd-factory-reset request`).
+    Powerwash,
+    /// `sunday-report`, which writes onto the SUNDAY partition.
+    Report,
+}
+
+impl Job {
+    pub fn unit(self) -> &'static str {
+        match self {
+            Job::Powerwash => "systemd-factory-reset-request.service",
+            Job::Report => "sunday-report.service",
+        }
+    }
+}
+
+const REQUEST_POWERWASH: &str = "request a powerwash";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Heard {
     Home(Ask),
     /// A Home has connected. It knows nothing yet.
@@ -39,6 +59,8 @@ pub enum Heard {
     Battery(Reading),
     /// The last `Act::Lock` didn't work. The consoles can be switched.
     NotLocked,
+    /// systemd is done with a job, and it worked or not.
+    Ran(Job, Result<(), String>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +85,8 @@ pub enum Act {
     PowerOff,
     /// Say everywhere that the device switches off after this time, or that it doesn't.
     Announce(Option<Duration>),
+    /// Have systemd run it. How it ended is heard (`Heard::Ran`).
+    Run(Job),
 }
 
 pub struct Watch {
@@ -81,6 +105,8 @@ pub struct Watch {
     ended: Option<Instant>,
     /// Nobody has used the device for this long: it locks itself.
     locks_after: Duration,
+    /// A report is being written. Asking again waits for it.
+    reporting: bool,
 }
 
 impl Watch {
@@ -88,7 +114,7 @@ impl Watch {
     pub fn new(owned: bool, locked: bool, locks_after: u32, now: Instant) -> Watch {
         assert!(LOCK_CHOICES.contains(&locks_after), "{locks_after} seconds isn't one of the times to lock after");
         let locks_after = Duration::from_secs(locks_after.into());
-        Watch { owned, locked, covered: false, sleeps_by: None, used: now, woke: None, dark: false, ends: None, ended: None, locks_after }
+        Watch { owned, locked, covered: false, sleeps_by: None, used: now, woke: None, dark: false, ends: None, ended: None, locks_after, reporting: false }
     }
 
     pub fn hear(&mut self, heard: Heard, now: Instant) -> Vec<Act> {
@@ -148,6 +174,16 @@ impl Watch {
                 acts.extend(self.sleeps_by.take().map(|_| Act::LetSleep));
                 acts
             }
+            // The request is kept, so the restart asks at the keyboard.
+            Heard::Ran(Job::Powerwash, Ok(())) => vec![Act::Restart],
+            Heard::Ran(Job::Powerwash, Err(why)) => vec![Act::Say(Say::Failed { what: REQUEST_POWERWASH.to_owned(), why })],
+            Heard::Ran(Job::Report, done) => {
+                self.reporting = false;
+                vec![Act::Say(match done {
+                    Ok(()) => Say::ReportSaved,
+                    Err(why) => Say::ReportFailed(why),
+                })]
+            }
         }
     }
 
@@ -177,6 +213,20 @@ impl Watch {
                 vec![Act::LockAfter(seconds), Act::Say(Say::LocksAfter(seconds))]
             }
             Ask::LockAfter(seconds) => vec![Act::Say(Say::Failed { what: "lock after that time".to_owned(), why: format!("{seconds} seconds isn't one of the choices") })],
+            // Only whoever has the device open, on Home's own screen, can ask for these.
+            Ask::Powerwash | Ask::SaveReport if !self.owned || self.locked => {
+                let why = if self.locked { "the device is locked" } else { "nobody is signed in" }.to_owned();
+                vec![Act::Say(match ask {
+                    Ask::Powerwash => Say::Failed { what: REQUEST_POWERWASH.to_owned(), why },
+                    _ => Say::ReportFailed(why),
+                })]
+            }
+            Ask::Powerwash => vec![Act::Run(Job::Powerwash)],
+            Ask::SaveReport if self.reporting => Vec::new(),
+            Ask::SaveReport => {
+                self.reporting = true;
+                vec![Act::Run(Job::Report)]
+            }
         }
     }
 
@@ -326,6 +376,39 @@ mod tests {
         let mut long = Watch::new(true, false, 30 * 60, start);
         assert_eq!(long.tick(after(start, 20 * 60)), []);
         assert_eq!(long.tick(after(start, 30 * 60)), LOCKED);
+    }
+
+    #[test]
+    fn a_powerwash_is_asked_for_then_it_restarts() {
+        let now = Instant::now();
+        let mut watch = Watch::new(true, false, 900, now);
+        assert_eq!(watch.hear(Heard::Home(Ask::Powerwash), now), [Act::Run(Job::Powerwash)]);
+        assert_eq!(watch.hear(Heard::Ran(Job::Powerwash, Ok(())), now), [Act::Restart]);
+        let failed = watch.hear(Heard::Ran(Job::Powerwash, Err("no EFI".into())), now);
+        assert_eq!(failed, [Act::Say(Say::Failed { what: "request a powerwash".into(), why: "no EFI".into() })], "and it doesn't restart");
+    }
+
+    #[test]
+    fn a_report_is_written_once_at_a_time() {
+        let now = Instant::now();
+        let mut watch = Watch::new(true, false, 900, now);
+        assert_eq!(watch.hear(Heard::Home(Ask::SaveReport), now), [Act::Run(Job::Report)]);
+        assert_eq!(watch.hear(Heard::Home(Ask::SaveReport), now), [], "the first one answers");
+        assert_eq!(watch.hear(Heard::Ran(Job::Report, Ok(())), now), [Act::Say(Say::ReportSaved)]);
+        assert_eq!(watch.hear(Heard::Home(Ask::SaveReport), now), [Act::Run(Job::Report)]);
+        assert_eq!(watch.hear(Heard::Ran(Job::Report, Err("full".into())), now), [Act::Say(Say::ReportFailed("full".into()))]);
+    }
+
+    #[test]
+    fn only_an_open_device_asks_for_them() {
+        let now = Instant::now();
+        let refused = |watch: &mut Watch, why: &str| {
+            let powerwash = Act::Say(Say::Failed { what: "request a powerwash".into(), why: why.into() });
+            assert_eq!(watch.hear(Heard::Home(Ask::Powerwash), now), [powerwash]);
+            assert_eq!(watch.hear(Heard::Home(Ask::SaveReport), now), [Act::Say(Say::ReportFailed(why.into()))]);
+        };
+        refused(&mut Watch::new(true, true, 900, now), "the device is locked");
+        refused(&mut Watch::new(false, false, 900, now), "nobody is signed in");
     }
 
     #[test]

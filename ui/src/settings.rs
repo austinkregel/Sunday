@@ -55,6 +55,10 @@ pub enum Item {
     /// How soon it locks.
     Lock,
     TimeZone,
+    /// Saving a diagnostics report.
+    Report,
+    /// Asking for a powerwash.
+    Powerwash,
     About,
     Volume,
     Family(Family),
@@ -68,7 +72,7 @@ impl Group {
             Group::Network => &[Item::Wifi],
             Group::Appearance => &[Item::ShowDate, Item::Hours24],
             Group::Account => &[Item::Account, Item::Server],
-            Group::Device => &[Item::Sound, Item::Lock, Item::TimeZone, Item::About],
+            Group::Device => &[Item::Sound, Item::Lock, Item::TimeZone, Item::Report, Item::Powerwash, Item::About],
             Group::Volume => &[Item::Volume],
             Group::Families => &[Item::Family(Family::Attention), Item::Family(Family::Service), Item::Family(Family::Feedback)],
             Group::LockTimes => &LOCK_TIMES,
@@ -135,6 +139,19 @@ pub struct Open {
 pub enum Question {
     SignOut,
     ChangeServer,
+    /// Restart, and ask at the keyboard then.
+    Powerwash,
+}
+
+/// The diagnostics report that was asked for last (docs/decisions.md D19). The guard has it
+/// written.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Report {
+    #[default]
+    None,
+    Saving,
+    Saved(jiff::Timestamp),
+    Failed(String),
 }
 
 impl Open {
@@ -312,9 +329,10 @@ mod tests {
         assert_eq!(open.item(Group::Device), Item::Sound);
         open.step(Group::Device, Step::Up);
         assert_eq!(open.item(Group::Device), Item::Sound);
-        open.step(Group::Device, Step::Down);
-        open.step(Group::Device, Step::Down);
-        open.step(Group::Device, Step::Down);
+        // One more than it has.
+        for _ in Group::Device.items() {
+            open.step(Group::Device, Step::Down);
+        }
         assert_eq!(open.item(Group::Device), Item::About, "it stays on the last");
         assert_eq!(open.item(Group::Appearance), Item::ShowDate, "each group has its own");
         open.play = true;

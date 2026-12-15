@@ -6,6 +6,7 @@
 
 pub mod backlight;
 pub mod battery;
+pub mod units;
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -83,6 +84,11 @@ pub enum Ask {
     PowerOff,
     /// Lock after nobody has used the device for this many seconds, one of `LOCK_CHOICES`.
     LockAfter(u32),
+    /// Ask for a powerwash at the next start, then restart. Nothing is erased unless somebody
+    /// at the keyboard confirms it then (docs/decisions.md D15).
+    Powerwash,
+    /// Write a diagnostics report onto the SUNDAY partition (docs/decisions.md D19).
+    SaveReport,
 }
 
 /// What the volume keys do.
@@ -111,6 +117,10 @@ pub enum Say {
     Awake,
     /// Something that was asked for can't be done.
     Failed { what: String, why: String },
+    /// The diagnostics report that was asked for is written.
+    ReportSaved,
+    /// It isn't, and why.
+    ReportFailed(String),
 }
 
 /// Writes one message.
@@ -146,9 +156,14 @@ mod tests {
         say(&mut lines, &Ask::Owned(true)).unwrap();
         say(&mut lines, &Ask::PowerOff).unwrap();
         say(&mut lines, &Ask::LockAfter(15)).unwrap();
+        say(&mut lines, &Ask::SaveReport).unwrap();
         say(&mut lines, &Say::Failed { what: "sleep".into(), why: "two\nlines".into() }).unwrap();
+        say(&mut lines, &Say::ReportFailed("full".into())).unwrap();
         let lines = String::from_utf8(lines).unwrap();
-        assert_eq!(lines, "{\"owned\":true}\n\"power_off\"\n{\"lock_after\":15}\n{\"failed\":{\"what\":\"sleep\",\"why\":\"two\\nlines\"}}\n");
+        assert_eq!(
+            lines,
+            "{\"owned\":true}\n\"power_off\"\n{\"lock_after\":15}\n\"save_report\"\n{\"failed\":{\"what\":\"sleep\",\"why\":\"two\\nlines\"}}\n{\"report_failed\":\"full\"}\n"
+        );
         assert_eq!(serde_json::from_str::<Ask>(lines.lines().next().unwrap()).unwrap(), Ask::Owned(true));
     }
 }

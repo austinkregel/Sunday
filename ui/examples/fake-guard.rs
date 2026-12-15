@@ -5,7 +5,8 @@
 //!
 //! Each line it is given stands for something that happens to the device: `lock`, `power` for
 //! the power button, `fail` for something that can't be done, `awake`, `empty` when the battery
-//! is, `charger`, or `louder`, `softer` and `mute` for the volume keys.
+//! is, `charger`, `louder`, `softer` and `mute` for the volume keys, or `saved` and `unsaved` for
+//! how a diagnostics report went. A powerwash it only prints.
 
 use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixListener;
@@ -51,6 +52,8 @@ fn main() {
                     "louder" => also(Say::Volume(Turn::Up)),
                     "softer" => also(Say::Volume(Turn::Down)),
                     "mute" => also(Say::Volume(Turn::Off)),
+                    "saved" => also(Say::ReportSaved),
+                    "unsaved" => also(Say::ReportFailed("sunday-report.service ended with \"failed\"".into())),
                     _ => println!("{word:?} is not one of the words at the top of this file"),
                 }
             }

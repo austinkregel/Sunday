@@ -144,9 +144,10 @@ The GPT layout comes from `board/framework13/genimage.cfg`:
 
 | Partition | Size | Contents |
 |---|---|---|
-| `esp` | 256M | systemd-boot, loader entries, `bzImage`; also where `sunday-report` writes (D19) |
+| `esp` | 256M | systemd-boot, loader entries, `bzImage` |
 | `sunday_root_a` | 512M | erofs root (lz4hc), read-only |
 | `_empty` | 512M | reserved root slot for later A/B updates (`systemd-sysupdate`) |
+| `sunday-reports` | 256M | FAT32 labelled `SUNDAY`, Microsoft basic data; where `sunday-report` writes (D19, since 2026-12-15) |
 | `sunday-data` | rest of the disk | ext4, created by `systemd-repart` on first boot, `FactoryReset=yes` |
 
 The root slots use the Discoverable Partitions root-x86-64 type UUID
@@ -486,6 +487,16 @@ on its own is not.** What the fourth boot and the sources show for this image:
       erase.
     - Phase 1 rule: apps never run as root, and a UI "Powerwash" button only
       *requests* a reset.
+  - **The Settings button (2026-12-15, D36).** Settings › Powerwash asks "Restart to
+    powerwash?" (the design's PowerwashDialog). "Restart and ask" sends `Powerwash` to the
+    guard (D30), the only program that may. The guard refuses while the device is locked or
+    nobody is signed in. It has systemd start `systemd-factory-reset-request.service`, which
+    sets `FactoryResetRequest`, and restarts through logind only once that unit has run and
+    ended well. Otherwise Home says why, and nothing restarts. After the restart the console
+    question above decides, as for every other request.
+    - Not `factory-reset.target`: it *wants* the request and the reboot, so a request that
+      failed would still restart, and then nothing would be asked.
+    - **Not verifiable here:** the request on the device's firmware.
   - **H6 applied 2026-12-08: kexec is off** (`# CONFIG_KEXEC is not set`;
     `CONFIG_KEXEC_FILE` was already off). Both verified in the final kernel config.
   - **Decision (user, 2026-12-08): kernel lockdown WILL be enabled.** It is deferred
@@ -860,10 +871,31 @@ login shell.
   (`buildroot/system/Config.in:407-410`), so that is set explicitly.
 - Removing a package requires a clean rebuild, so `output/` was cleaned.
 
-## D19: Diagnostics leave the device on the USB stick's ESP (2026-12-08)
+## D19: Diagnostics leave the device on the USB stick (2026-12-08; on its own partition since 2026-12-15)
 
 Sunday has no SSH and nothing that uploads, so command output cannot be sent from the
-device. The ESP is FAT, which every OS reads, so it is the channel.
+device. A FAT partition, which every OS reads, is the channel.
+
+**Since 2026-12-15 (user decision): the `SUNDAY` partition, not the ESP.** The user reads the
+reports on another computer and wanted the partition to mount there like a USB stick's.
+- `board/framework13/genimage.cfg` makes `reports.vfat`: 256 MiB, FAT32 (`mkdosfs -F 32`),
+  volume label `SUNDAY`, empty. Partition 4 is named `sunday-reports` and has the Microsoft
+  basic data type (`EBD0A0A2-…`), which is what a USB stick's partition has. **PROVEN** (genimage
+  20 here, 2026-12-15): `sfdisk -d` shows the type and name, `fatlabel` says `SUNDAY`, `file`
+  says FAT (32 bit).
+- **INFERRED, unchecked:** other computers mount a partition of that type by themselves; macOS
+  doesn't mount one typed as EFI System, which is why the README had `diskutil mount` before.
+- The size is the room the ESP had (about 250 MB), so as many reports fit as before.
+- A powerwash doesn't touch it: only the data partition is `FactoryReset=yes`.
+- Anyone who has the stick can read the reports, as they could on the ESP. They hold the logs.
+- Settings › Diagnostics report starts it, through the guard (D30, D36). The guard has systemd
+  start `sunday-report.service` (`rootfs-overlay/usr/lib/systemd/system/`), because the report
+  mounts a partition and reads everything, which the guard may not. The unit ends a report that
+  takes more than 5 minutes.
+- What follows was written for the ESP; the way the partition is found is the same, by its name
+  `sunday-reports` instead of `esp`, and it is mounted at `/run/sunday-report`.
+
+**Before 2026-12-15:**
 - **PROVEN:** `esp.vfat` is FAT16 with no volume label, so it appears as `NO NAME`.
 - **INFERRED, unchecked:** macOS does not auto-mount partitions typed as EFI System. The
   README therefore mounts it explicitly with `diskutil mount`, which works whether or not
@@ -1432,6 +1464,16 @@ and switches off. Home runs as `sunday-ui`, which may do none of these.
 - Home tells the guard that the key was right, over a socket that only Home's user may use. Its
   sessions run as the same user. So a fault in one of Sunday's programs that lets a machine run
   code here could also unlock the device. Nothing that runs on the machines themselves can.
+- **What it has systemd do (2026-12-15, D36):** a powerwash request and the diagnostics report
+  need more than the guard may (EFI variables; mounting a partition and reading every log). So
+  the guard asks systemd over D-Bus to start the unit, and waits for how its job ended
+  (`ui/guard/src/units.rs`). It holds a reference to the unit while it waits, because systemd
+  otherwise forgets a one-shot unit as soon as it has ended. Its job being "done" isn't enough: a
+  unit whose conditions aren't met is "done" without having run, so the guard checks that too.
+  **PROVEN** (systemd user manager here, 2026-12-15, with trial units): a unit that ran, one that
+  failed, one whose condition was false, one that stays active, and one that doesn't exist each
+  gave the right answer; without the reference, the first was reported as "not loaded".
+  Root may start units without polkit, as it may ask logind (above).
 - Two files say how things are: `owned` in `/var/lib/sunday-guard` while somebody is signed in,
   and `unlocked` in `/run/sunday-guard`. With the first and without the second it is locked. So
   neither a crash nor a restart unlocks anything. Home shows nothing before it has heard from the
@@ -1633,15 +1675,15 @@ Rebase's editor stays private: its source isn't published, also not as part of a
 
 **Decisions (user, 2026-12-15):** everything that can be set lives in Settings, and where the
 design has no row for it, one is made like the rest. Light and Dark come later. Settings come in
-four steps. Still to come: a powerwash request and the diagnostics report, which only the guard
-can do.
+four steps.
 
 - **Opened** from the Settings item in the top bar, after the date and time, once somebody has
   signed in and the device is open. While Settings show, the item has their fill. Settings close
   by themselves when the person signs out or another signs in.
 - **Rows** (`ui/src/settings_page.rs`): Wi-Fi (opens the list of networks), Show the date and
-  24-hour time (AppearanceSetting), and under This device: Sound, Time zone (opens the zone
-  picker of D23), and About this device (version, name, hardware, licences). Wi-Fi isn't there
+  24-hour time (AppearanceSetting), and under This device: Sound, Lock, Time zone (opens the zone
+  picker of D23), Diagnostics report, Powerwash, and About this device (version, name, hardware,
+  licences). Wi-Fi isn't there
   without a Wi-Fi device.
 - **Settings › Sound:** the volume, the same one as the keys (D31), and a switch and a Play button
   for Attention, Service and Feedback. Chime's System and Prompt families aren't there, because
@@ -1672,6 +1714,11 @@ can do.
   Before anybody signs in the screen goes dark after 10 minutes, as before: the choice is the
   person's, and a short one would darken the sign-in screen too. An open device stays lit until
   it locks, also with 30 minutes.
+- **Powerwash and the report (step 4):** both are asked of the guard, which has systemd run them
+  (D30). Powerwash asks first with the design's PowerwashDialog (focus on Cancel; "Restart and
+  ask" in the design's outlined danger style) and only *requests* one: the keyboard decides after
+  the restart (D15). Save report writes one onto the `SUNDAY` partition (D19); the row says
+  Saving… until the guard answers, then when it was saved, or why it wasn't. One report at a time.
 - **A page scrolls** to the row that has the keyboard.
 - **The version** About shows is the one in `ui/Cargo.toml`. Nothing checks yet that it is the
   release's tag.

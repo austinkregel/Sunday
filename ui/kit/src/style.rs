@@ -14,7 +14,7 @@ pub mod tokens {
 
 use tokens::{Palette, TextStyle, radius, size};
 
-const SANS: &str = "Atkinson Hyperlegible Next";
+pub const SANS: &str = "Atkinson Hyperlegible Next";
 pub const MONO: &str = "Atkinson Hyperlegible Mono";
 /// For what a terminal shows and `MONO` has no shape for: arrows, Greek, Cyrillic and many
 /// symbols. Sunday's own words never need it.

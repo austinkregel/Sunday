@@ -22,7 +22,7 @@ The Wi-Fi list opens by itself before sign-in when there is no network. Later, t
 network item in the top bar opens it (decisions D26).
 
 Left out until something backs them: a machine's Desktop and Game buttons, and in Settings the
-theme and powerwash (decisions D36).
+theme (decisions D36).
 
 Controls are in `kit/src/widgets.rs` and take every size and colour from the design's
 tokens. Use them for new screens, so that all of them look and behave alike.
@@ -65,7 +65,9 @@ device locked, puts it to sleep and switches it off, and it reads the power butt
 for brightness and volume. The volume itself is Home's. Home tells it what the person wants, over `SUNDAY_RUN/sunday-guard/home`: `Ask`s
 one way and `Say`s the other (`guard/src/lib.rs`), each a line of JSON. `guard/src/watch.rs`
 decides, and its tests say how. Besides whether somebody is signed in, it keeps how soon the
-device locks (`lock-after` in its state directory), which Settings chooses.
+device locks (`lock-after` in its state directory), which Settings chooses. For a powerwash
+request and the diagnostics report it has systemd start a unit and waits for how it ends
+(`guard/src/units.rs`), because both need more than the guard may do.
 
 Never run it on a build host: it would hold that computer's consoles, and could switch it off.
 
@@ -173,7 +175,8 @@ With an empty `SUNDAY_RUN`, opening a session says that it can't be started: tha
 sockets and a logind that may switch consoles. Rebase is started as `rebase`, from the `PATH`.
 
 Home shows nothing before it has heard from the guard. A stand-in remembers whether the device is
-locked, and does nothing else (`examples/fake-guard.rs`; with `locked`, it starts locked):
+locked, and does nothing else (`examples/fake-guard.rs`; with `locked`, it starts locked). A
+report it answers when told `saved` or `unsaved`, and a powerwash it only prints:
 
 ```bash
 SUNDAY_RUN=$PWD/target/run cargo run --features software --example fake-guard

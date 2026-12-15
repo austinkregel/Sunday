@@ -1,6 +1,7 @@
 //! The sign-in screen (SignIn, the security key variant): one panel that asks for the
 //! email, then for the key. It differs from the design where the project decided so:
-//! no PIN step, and an email field the first time (docs/decisions.md).
+//! no PIN step, and an email field the first time (docs/decisions.md). Before it, on an
+//! image that names no server, the same panel asks for the server's address (D33).
 
 use iced::widget::{column, container, row, space};
 use iced::{Alignment, Element, Length};
@@ -23,11 +24,18 @@ pub const TITLE: TextStyle = TextStyle { letter_spacing_em: 0.0, ..ts::TITLE_LG 
 const STEP_INDENT: f32 = 20.0;
 
 pub struct View<'a> {
-    pub host: &'a str,
+    /// None until the person has said which server.
+    pub host: Option<&'a str>,
     pub clock: &'a Clock,
     pub clock_label: &'a str,
     pub battery: News,
     pub model: &'a Model,
+}
+
+impl View<'_> {
+    fn host(&self) -> &str {
+        self.host.expect("the server is known before anyone signs in")
+    }
 }
 
 /// A screen with one thing on it: the bar, the thing, and which keys to use. The thing
@@ -93,10 +101,32 @@ pub fn email<'a>(v: View<'a>, typed: &'a str, problem: Option<&'a str>) -> Eleme
         styled("Sign in", TITLE),
         no_network(&v),
         widgets::field(field, Message::Typed, Message::Press(Control::Continue)),
-        muted(format!("Signing in to {}", v.host)),
+        muted(format!("Signing in to {}", v.host())),
         buttons(None, Some(press(&v, "Continue", Kind::Primary, Control::Continue))),
     ];
     sign_in(&v, content)
+}
+
+/// The image names no server, so the person says which one, once.
+pub fn server<'a>(v: View<'a>, typed: &'a str, problem: Option<&'a str>, checking: bool) -> Element<'a, Message> {
+    let field = Field {
+        id: v.model.field().expect("this screen has one"),
+        label: "Server address".into(),
+        value: typed,
+        help: Some("The compute-agent-server you sign in to, like machines.example.com. Sunday remembers it on this device."),
+        error: problem,
+        focused: v.model.focus == Some(Control::Field),
+        locked: checking,
+        secret: None,
+    };
+    let mut content = column![styled("Which server?", TITLE), no_network(&v), widgets::field(field, Message::Typed, Message::Press(Control::Continue))];
+    let go_on = if checking {
+        content = content.push(widgets::working(format!("Checking {typed}…")));
+        None
+    } else {
+        Some(press(&v, "Continue", Kind::Primary, Control::Continue))
+    };
+    sign_in(&v, content.push(buttons(None, go_on)))
 }
 
 pub fn key<'a>(v: View<'a>, key: &'a KeyPhase) -> Element<'a, Message> {
@@ -129,11 +159,11 @@ pub fn key<'a>(v: View<'a>, key: &'a KeyPhase) -> Element<'a, Message> {
             let line = row![icon(Icon::Check, size::ICON_SIZE, PALETTE.accent), words];
             content = content.push(line.spacing(TIGHT).align_y(Alignment::Center));
         }
-        content = content.push(steps()).push(status(v.host, key.step));
+        content = content.push(steps()).push(status(v.host(), key.step));
         if key.unknown_key {
             content = content.push(widgets::alert("That key isn't set up for this account. Try another key.", ts::BODY));
         }
-        content = content.push(muted(format!("Signing in to {} as {}", v.host, key.email)));
+        content = content.push(muted(format!("Signing in to {} as {}", v.host(), key.email)));
     }
     let back = v.model.lock.can_go_back().then(|| press(&v, "Back", Kind::Quiet, Control::Known));
     let change = v.model.can_change_email().then(|| press(&v, "Use a different email", Kind::Quiet, Control::ChangeEmail));
@@ -162,7 +192,7 @@ pub fn locked<'a>(v: View<'a>) -> Element<'a, Message> {
             content = content.push(widgets::alert("That key hasn't been used on this device. Sign in with it, or try another key.", ts::BODY));
         }
     }
-    content = content.push(muted(format!("Signed in to {} as {}", v.host, key.email)));
+    content = content.push(muted(format!("Signed in to {} as {}", v.host(), key.email)));
     let anew = press(&v, "Sign in with another key", Kind::Quiet, Control::Anew);
     content = content.push(buttons(Some(anew), retry));
     sign_in(&v, content)

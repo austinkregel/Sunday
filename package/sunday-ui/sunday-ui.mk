@@ -29,22 +29,29 @@ define SUNDAY_UI_VENDOR_CRATES
 endef
 SUNDAY_UI_POST_RSYNC_HOOKS += SUNDAY_UI_VENDOR_CRATES
 
-# The server this image signs in to. It names somebody's own network, so it is a
-# local file and not part of the source (ui/README.md).
+# The server this image signs in to, if it names one (D33). It names somebody's own
+# network, so it is a local file and not part of the source (ui/README.md). Without it,
+# Home asks for the server the first time; release images have none.
 SUNDAY_UI_SERVER_ENV = $(BR2_EXTERNAL_SUNDAY_PATH)/local/server.env
 
 define SUNDAY_UI_CHECK_SERVER
-	@grep -qs '^SUNDAY_SERVER_URL=https://.' $(SUNDAY_UI_SERVER_ENV) || { \
+	@[ ! -e $(SUNDAY_UI_SERVER_ENV) ] || grep -qs '^SUNDAY_SERVER_URL=https://.' $(SUNDAY_UI_SERVER_ENV) || { \
 		echo "sunday-ui: $(SUNDAY_UI_SERVER_ENV) must have a line" >&2; \
 		echo "sunday-ui: SUNDAY_SERVER_URL=https://<your compute-agent-server>" >&2; \
+		echo "sunday-ui: or not be there, and the device asks" >&2; \
 		exit 1; \
 	}
 endef
 SUNDAY_UI_PRE_CONFIGURE_HOOKS += SUNDAY_UI_CHECK_SERVER
 SUNDAY_UI_PRE_INSTALL_TARGET_HOOKS += SUNDAY_UI_CHECK_SERVER
 
+# The target folder outlives a build: a file left from an earlier one goes.
 define SUNDAY_UI_INSTALL_SERVER_ENV
-	$(INSTALL) -D -m 0644 $(SUNDAY_UI_SERVER_ENV) $(TARGET_DIR)/etc/sunday/server.env
+	if [ -e $(SUNDAY_UI_SERVER_ENV) ]; then \
+		$(INSTALL) -D -m 0644 $(SUNDAY_UI_SERVER_ENV) $(TARGET_DIR)/etc/sunday/server.env; \
+	else \
+		rm -f $(TARGET_DIR)/etc/sunday/server.env; \
+	fi
 endef
 SUNDAY_UI_POST_INSTALL_TARGET_HOOKS += SUNDAY_UI_INSTALL_SERVER_ENV
 

@@ -25,7 +25,7 @@ and why, and it overrides anything else in the repo.
 | `ui/` | `sunday-ui`, Sunday's own screens in Rust and iced, and `sunday-guard`, which locks the device and switches it off (see [ui/README.md](ui/README.md)) |
 | `tools/import-design-system` | Copies the design system's tokens and icons into `ui/kit/design/` |
 | `tools/dev-display` | A headless Wayland display, viewed over VNC, for running `sunday-ui` on a build host |
-| `local/server.env` | The address of your compute-agent-server (gitignored; you create it) |
+| `local/server.env` | The address of your compute-agent-server, if the image names one (gitignored; you create it) |
 | `local/rebase` | A link to the source of Rebase's port (gitignored; you create it) |
 | `docs/decisions.md` | Decisions and research findings |
 | `dl/` | Source downloads for this project only (gitignored) |
@@ -33,14 +33,15 @@ and why, and it overrides anything else in the repo.
 
 ## Building
 
-First say which server the image signs in to. The address is kept out of git:
+An image can name the server it signs in to. Without that, the device asks for the server the
+first time it starts, and keeps the answer (decisions D33). The address is kept out of git:
 
 ```bash
 mkdir -p local
 echo 'SUNDAY_SERVER_URL=https://machines.example.com' > local/server.env
 ```
 
-Then link to the folder `native/` of Rebase's port, which isn't published yet:
+Link to the folder `native/` of Rebase's port, which isn't published yet:
 
 ```bash
 ln -s /path/to/rebase/native local/rebase

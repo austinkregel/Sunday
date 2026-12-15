@@ -167,6 +167,15 @@ pub fn sign_in(
     }
 }
 
+/// Whether a server is one that Sunday can sign in to: its sign-in leads to a login page.
+pub fn check(server: &Server) -> Result<(), SignInError> {
+    let page = open(&server::agent(TIMEOUT), &server.at("/auth/login"))?;
+    if page.status != 200 || page.url.path() != "/login" {
+        return Err(SignInError::Unexpected(format!("expected the login page, got {page}")));
+    }
+    Ok(())
+}
+
 struct Page {
     url: Url,
     status: u16,
@@ -505,6 +514,17 @@ mod tests {
             assert_eq!(sent["credential"]["id"], "AQID");
             assert_eq!(response["authenticatorData"], "BA");
             assert_eq!(response["signature"], "BQ");
+        }
+
+        /// Before the address is kept, it has to lead to a sign-in.
+        #[test]
+        fn a_server_is_checked() {
+            let signed = Arc::new(Mutex::new(String::new()));
+            assert_eq!(check(&serve(respond(signed, let_in))), Ok(()));
+            let other = serve(|_, _, _, _| answer("404 Not Found", &[], "nothing here"));
+            assert!(matches!(check(&other), Err(SignInError::Unexpected(why)) if why.contains("expected the login page, got 404")));
+            let gone = Server::parse("http://localhost:9").unwrap();
+            assert!(matches!(check(&gone), Err(SignInError::Unreachable { .. })));
         }
 
         #[test]

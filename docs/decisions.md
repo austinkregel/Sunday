@@ -1115,7 +1115,7 @@ replaces the pairing code and the password form that were still candidates.
   `BR2_PACKAGE_ACL`. While another virtual terminal is showing, sunday-ui has no
   access.
 - **The server's address** is in `local/server.env`, outside git, and is installed as
-  `/etc/sunday/server.env`. The build stops without it.
+  `/etc/sunday/server.env`. Since D33 an image can leave it out, and the device asks.
 - **Machines** come from `GET /api/status`, asked every 5 seconds. No WebSocket is
   needed until there are sessions to open.
 - **Failures:** after 15 s without an answer the screen says which host can't be
@@ -1522,6 +1522,35 @@ is MIT too.
 Passing on an image is another matter: it has programs under the GPL in it, and whoever passes
 it on has to offer their sources. Buildroot's manual counts Buildroot itself and the files that
 control the build among those.
+
+## D33: The device asks for its server, unless the image names one (2026-12-15)
+
+**Decision (user):** an image can still name the server, and then that one is used. Without one,
+the device asks the first time it starts. Release images name none, so that one image serves
+everybody.
+
+- **Where it comes from** (`ui/kit/src/environment.rs`): `SUNDAY_SERVER_URL` if it is set, from
+  `/etc/sunday/server.env`, which both units read only if it is there (`EnvironmentFile=-`).
+  Otherwise the file `server` in the state directory, `/var/lib/sunday-ui/server`. A powerwash
+  removes it with the rest of `/var`, and the device asks again.
+- **The question** comes after the guard has said whether the device is locked, and before the
+  email. The panel and its words follow the sign-in screen's (`ui/src/panel.rs`). The address may
+  be typed without `https://`; Sunday adds it. Anything after the host is refused with a reason.
+- **What counts as a server:** Sunday opens its `/auth/login` and expects to end up, after the
+  redirects, on a page `/login` that answers 200. That is the first step of every sign-in
+  (`signin::sign_in`), so a server that passes can at least begin one. Only then is the address
+  kept. A server that can't be reached, or answers otherwise, is named with the reason, and the
+  field is given back.
+- **A kept address that can't be read** is asked for again, with a line that says so. The log has
+  why.
+- **Sessions and Rebase** read the same state directory (`StateDirectory=sunday-ui` in
+  `sunday-session@.service`), so they use the same server.
+- **The build** no longer stops without `local/server.env`. If the file is there it must still
+  have the line `SUNDAY_SERVER_URL=https://…`. Without it, an earlier build's
+  `/etc/sunday/server.env` is removed from the target folder.
+
+The server isn't shown on the sign-in screen of the design system, which says the server is "set
+when the device is provisioned". Asking on first start is that provisioning.
 
 ## Open questions
 

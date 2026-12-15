@@ -1587,8 +1587,8 @@ when the device is provisioned". Asking on first start is that provisioning.
 Rebase's editor stays private: its source isn't published, also not as part of a release.
 
 - **When:** a tag `v…` runs `.github/workflows/release.yml`, which makes a draft release. A
-  person publishes it. A pull request that changes the workflow, the release fragment or the
-  tools below runs the same build without publishing. One of GitHub's machines (4 cores, 15 GB)
+  person publishes it. Nothing else runs it, pull requests included (user, 2026-12-15). One of
+  GitHub's machines (4 cores, 15 GB)
   built every package but Rebase in 2 h 31 min, using 42 GB of disk (2026-12-14, a trial run
   on the branch `image-trial`); the job may take 5 h 55 min.
 - **What is built:** this tree as tagged, with the release fragment (D34), Rebase's `main`, and

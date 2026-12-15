@@ -1,28 +1,19 @@
 name: Release
 
 # Builds the release image (README.md, "A release image"; decisions D33 to D35), checks it, and
-# collects what has to go with it. A tag v… publishes it all as a draft release, which a person
-# then publishes. A pull request that changes how a release is made runs the same build, without
-# publishing, so that a change is seen to work before it is merged. The tests of the programs
-# are in checks.yml, which has run for every commit on main.
+# collects what has to go with it, as a draft release that a person then publishes. It runs for
+# a tag v… and for nothing else: not for pull requests (D35). The tests of the programs are in
+# checks.yml, which has run for every commit on main.
 on:
   push:
     tags: ['v*']
-  pull_request:
-    paths:
-      - .github/workflows/release.yml
-      - configs/release.fragment
-      - tools/check-release
-      - tools/check-not-shipped
-      - tools/crate-licences
-  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -30,9 +21,6 @@ jobs:
     runs-on: ubuntu-24.04
     # The build alone took 2 h 31 min on these machines, without Rebase (D35).
     timeout-minutes: 355
-    # Our copy of Rebase's editor is in a private repository. Pull requests from forks don't
-    # get the key to it, so for those this job is shown as skipped.
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     outputs:
       name: ${{ steps.name.outputs.name }}
     steps:
@@ -57,13 +45,8 @@ jobs:
       - name: Name
         id: name
         run: |
-          case "$GITHUB_EVENT_NAME" in
-            push) name=$GITHUB_REF_NAME ;;
-            pull_request) name=pr-${{ github.event.pull_request.number }} ;;
-            *) name=$(git -C buildroot/sunday rev-parse --short HEAD) ;;
-          esac
-          echo "name=$name" >> "$GITHUB_OUTPUT"
-          echo "$name"
+          echo "name=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+          echo "$GITHUB_REF_NAME"
 
       - name: Make room
         run: |
@@ -147,7 +130,7 @@ jobs:
           # Not there if the build stopped before it began
           if [ -f output-release/build/build-time.log ]; then cp output-release/build/build-time.log .; fi
 
-      # For a pull request, what can be looked at; the image and sources are only kept for a tag.
+      # What can be looked at, also when the build fails
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -159,7 +142,6 @@ jobs:
             buildroot/sunday/versions.txt
             buildroot/sunday/release/SHA256SUMS
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push'
         with:
           name: release
           path: buildroot/sunday/release
@@ -168,7 +150,6 @@ jobs:
   publish:
     name: Draft release
     needs: build
-    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     permissions:
       contents: write

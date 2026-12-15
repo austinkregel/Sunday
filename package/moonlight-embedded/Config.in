@@ -1,0 +1,28 @@
+config BR2_PACKAGE_MOONLIGHT_EMBEDDED
+	bool "moonlight-embedded"
+	depends on BR2_PACKAGE_WAYLAND # sdl2's Wayland video
+	depends on BR2_PACKAGE_HAS_LIBEGL && BR2_PACKAGE_HAS_LIBGLES
+	depends on BR2_PACKAGE_HAS_UDEV
+	depends on BR2_USE_MMU # dbus
+	depends on BR2_TOOLCHAIN_HAS_THREADS # dbus, avahi
+	select BR2_PACKAGE_SDL2
+	select BR2_PACKAGE_SDL2_OPENGLES
+	select BR2_PACKAGE_SDL2_WAYLAND
+	select BR2_PACKAGE_FFMPEG
+	select BR2_PACKAGE_OPUS
+	select BR2_PACKAGE_LIBCURL
+	select BR2_PACKAGE_OPENSSL
+	select BR2_PACKAGE_EXPAT
+	select BR2_PACKAGE_AVAHI
+	select BR2_PACKAGE_DBUS # libavahi-client
+	select BR2_PACKAGE_LIBEVDEV
+	select BR2_PACKAGE_UTIL_LINUX
+	select BR2_PACKAGE_UTIL_LINUX_LIBUUID
+	select BR2_PACKAGE_ALSA_LIB
+	help
+	  The Moonlight client for game streaming from Sunshine
+	  (docs/decisions.md D9). Under Wayland it draws with SDL and
+	  decodes video with FFmpeg on the CPU: its VAAPI path needs
+	  X11, which Sunday doesn't have.
+
+	  https://github.com/moonlight-stream/moonlight-embedded

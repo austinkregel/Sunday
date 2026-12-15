@@ -105,6 +105,24 @@ BR2_PACKAGE_VULKAN_LOADER=y
 BR2_PACKAGE_CAGE=y
 BR2_PACKAGE_SUNDAY_UI=y
 
+# Game streaming (D9, D37): moonlight-embedded with SDL, decoding on the CPU. FFmpeg with only
+# the decoders it uses; avahi only for its client library, which it links to.
+BR2_PACKAGE_MOONLIGHT_EMBEDDED=y
+# BR2_PACKAGE_AVAHI_AUTOIPD is not set
+# BR2_PACKAGE_FFMPEG_FFMPEG is not set
+BR2_PACKAGE_FFMPEG_ENCODERS=""
+BR2_PACKAGE_FFMPEG_DECODERS="h264 hevc"
+BR2_PACKAGE_FFMPEG_MUXERS=""
+BR2_PACKAGE_FFMPEG_DEMUXERS=""
+BR2_PACKAGE_FFMPEG_PARSERS=""
+BR2_PACKAGE_FFMPEG_BSFS=""
+BR2_PACKAGE_FFMPEG_PROTOCOLS=""
+BR2_PACKAGE_FFMPEG_FILTERS=""
+# BR2_PACKAGE_FFMPEG_INDEVS is not set
+# BR2_PACKAGE_FFMPEG_OUTDEVS is not set
+# Moonlight links only libavcodec and libavutil.
+BR2_PACKAGE_FFMPEG_EXTRACONF="--disable-avdevice --disable-avformat --disable-avfilter --disable-swresample"
+
 # Images: erofs root mounted directly by the kernel (no initramfs), GPT disk via genimage (D11, D12)
 # BR2_TARGET_ROOTFS_TAR is not set
 BR2_TARGET_ROOTFS_EROFS=y

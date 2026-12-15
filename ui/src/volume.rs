@@ -86,7 +86,10 @@ pub fn notice<'a>(volume: Volume, problem: Option<String>) -> Element<'a, Messag
     let below: Element<'a, Message> = match problem {
         Some(why) => styled(format!("Sunday can't play sounds: {why}."), ts::BODY).color(p.ink_muted).into(),
         None => {
-            let part = |width: Length, color| container(space().width(width).height(TRACK_HEIGHT)).style(filled(color, None, radius::FULL));
+            // The share is the container's own: one takes its width from what it holds, and
+            // iced makes any FillPortion in there a plain Fill (Length::fluid), which halved
+            // the track at every level but 0 and 100.
+            let part = |width: Length, color| container(space().height(TRACK_HEIGHT)).width(width).style(filled(color, None, radius::FULL));
             let full = u16::from(volume.percent);
             let filled = (full > 0).then(|| part(Length::FillPortion(full), if on { p.accent } else { p.ink_muted }));
             let rest = (full < 100).then(|| part(Length::FillPortion(100 - full), p.line_strong));

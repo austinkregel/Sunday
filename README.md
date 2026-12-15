@@ -25,6 +25,7 @@ and why, and it overrides anything else in the repo.
 | `ui/` | `sunday-ui`, Sunday's own screens in Rust and iced, and `sunday-guard`, which locks the device and switches it off (see [ui/README.md](ui/README.md)) |
 | `tools/import-design-system` | Copies the design system's tokens and icons into `ui/kit/design/` |
 | `tools/dev-display` | A headless Wayland display, viewed over VNC, for running `sunday-ui` on a build host |
+| `tools/check-release`, `tools/check-not-shipped`, `tools/crate-licences` | What the release workflow checks and collects (decisions D35) |
 | `local/server.env` | The address of your compute-agent-server, if the image names one (gitignored; you create it) |
 | `local/rebase` | A link to the source of Rebase's port (gitignored; you create it) |
 | `docs/decisions.md` | Decisions and research findings |
@@ -80,6 +81,10 @@ make -C output-release
 ```
 
 `local/server.env` must not be there for a release: the image would name that server.
+
+GitHub builds the releases (`.github/workflows/release.yml`, decisions D35). Pushing a tag `v…`
+builds the image with Rebase's `main` and our editor's `trial`, checks it, and makes a draft
+release with the image, the licences and the sources. Publishing the draft is up to a person.
 
 ## Flashing and booting (Framework 13)
 

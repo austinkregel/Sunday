@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""check-not-shipped REPOSITORY PATH...: that no source file of REPOSITORY is in PATH.
+
+Our copy of Rebase's editor is private (decisions D35). Its program is in the image, its
+source must not be in what a release publishes. This hashes every Rust file that git tracks
+in REPOSITORY and looks for the same contents in each PATH: a file, a folder, or an archive
+(tar of any compression, or zip), opened all the way down, archives in archives included. A
+match names both files and fails. An archive given as PATH, or in a folder given, that can't
+be opened fails too. One inside an archive that can't be opened is test data of some
+project, like an empty file named .tar.gz: it is compared as a file and named in the output.
+"""
+
+import hashlib
+import io
+import subprocess
+import sys
+import tarfile
+import zipfile
+from pathlib import Path
+
+
+def tracked_sources(repository: Path) -> dict[str, str]:
+    names = subprocess.run(["git", "-C", str(repository), "ls-files", "-z", "--", "*.rs"], check=True, capture_output=True).stdout.split(b"\0")
+    hashes = {}
+    for name in filter(None, names):
+        data = (repository / name.decode()).read_bytes()
+        hashes[hashlib.sha256(data).hexdigest()] = name.decode()
+    if not hashes:
+        sys.exit(f"check-not-shipped: git tracks no Rust files in {repository}")
+    return hashes
+
+
+def is_archive(name: str) -> bool:
+    return name.endswith((".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2", ".tbz2", ".tar.zst", ".tar.lz", ".zip"))
+
+
+def contents(name: str, data: bytes):
+    """Every file in an archive, as (path, bytes)."""
+    if name.endswith(".zip"):
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            for info in z.infolist():
+                if not info.is_dir():
+                    yield info.filename, z.read(info)
+        return
+    if name.endswith((".tar.zst", ".tar.lz")):
+        tool = "zstd" if name.endswith(".zst") else "lzip"
+        data = subprocess.run([tool, "-dc"], input=data, check=True, capture_output=True).stdout
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:*") as t:
+        for member in t:
+            if member.isfile():
+                yield member.name, t.extractfile(member).read()
+
+
+def look(where: str, name: str, data: bytes, sources: dict[str, str], found: list[str], counted: list[int], unopened: list[str], nested: bool) -> None:
+    counted[0] += 1
+    source = sources.get(hashlib.sha256(data).hexdigest())
+    if source:
+        found.append(f"{where} has the contents of {source}")
+    if not is_archive(name):
+        return
+    try:
+        inner_files = list(contents(name, data))
+    except (tarfile.TarError, zipfile.BadZipFile, EOFError, OSError, subprocess.CalledProcessError) as e:
+        if not nested:
+            sys.exit(f"check-not-shipped: {where} can't be opened: {e}")
+        unopened.append(f"{where} ({len(data)} bytes)")
+        return
+    for inner, inner_data in inner_files:
+        look(f"{where}!{inner}", inner, inner_data, sources, found, counted, unopened, True)
+
+
+def main() -> None:
+    if len(sys.argv) < 3:
+        sys.exit(__doc__)
+    sources = tracked_sources(Path(sys.argv[1]))
+    found: list[str] = []
+    unopened: list[str] = []
+    counted = [0]
+    for argument in sys.argv[2:]:
+        path = Path(argument)
+        if not path.exists():
+            sys.exit(f"check-not-shipped: {path} isn't there")
+        files = [path] if path.is_file() else sorted(p for p in path.rglob("*") if p.is_file() and not p.is_symlink())
+        for file in files:
+            look(str(file), file.name, file.read_bytes(), sources, found, counted, unopened, False)
+    if unopened:
+        print("check-not-shipped: named like archives inside archives, but not ones, so compared as files:\n  " + "\n  ".join(unopened))
+    if found:
+        sys.exit("check-not-shipped: FAILED:\n  " + "\n  ".join(found))
+    print(f"check-not-shipped: none of {len(sources)} source files of {sys.argv[1]} in {counted[0]} files")
+
+
+if __name__ == "__main__":
+    main()

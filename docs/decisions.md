@@ -1581,6 +1581,48 @@ when the device is provisioned". Asking on first start is that provisioning.
 - **What goes with it:** recovery on a release is the screen after sunday-ui ends (D27) and
   powerwash. `sunday-report` still asks for `getty@tty12.service`, which a release doesn't have.
 
+## D35: GitHub builds the releases, with their licences and sources (2026-12-15)
+
+**Decision (user):** GitHub builds a release and publishes its files with it. Our copy of
+Rebase's editor stays private: its source isn't published, also not as part of a release.
+
+- **When:** a tag `v…` runs `.github/workflows/release.yml`, which makes a draft release. A
+  person publishes it. A pull request that changes the workflow, the release fragment or the
+  tools below runs the same build without publishing. One of GitHub's machines (4 cores, 15 GB)
+  built every package but Rebase in 2 h 31 min, using 42 GB of disk (2026-12-14, a trial run
+  on the branch `image-trial`); the job may take 5 h 55 min.
+- **What is built:** this tree as tagged, with the release fragment (D34), Rebase's `main`, and
+  the editor's `trial`, which the job reads with a read-only deploy key
+  (`ICED_CODE_EDITOR_KEY`). `versions.txt` in the licences says which commits they were.
+- **Checks before anything is kept:**
+  - `tools/check-release` reads the root filesystem out of `rootfs.erofs`: root locked, no
+    getty enabled, no `/etc/sunday/server.env`, no BusyBox, `/bin/sh` is bash. On the
+    development image of 2026-12-14 it fails the first three, as it should.
+  - `tools/check-not-shipped` hashes every Rust file git tracks in the editor and looks for the
+    same contents in everything that is published, archives in archives included. It found
+    one planted two archives deep, and none among the 108,475 files of the crate licences and
+    the sources of bash, systemd and Linux.
+- **What a release has**, each below GitHub's 2 GiB a file:
+  - the image, `sunday-<tag>.img.gz`;
+  - `-licences.tar.gz`: Buildroot's `legal-info` without the sources (manifests, licence
+    files, the configuration), the licences of the Rust crates, the editor's licence, and
+    `versions.txt`;
+  - `-sources.tar` and `-host-sources.tar`: the sources Buildroot saved, about 1.2 GB and
+    0.8 GB (measured on the development build);
+  - `-source.tar.gz`: this tree and Buildroot as built. `legal-info` saves neither (it says so
+    itself), and Buildroot's manual counts both among what has to be offered;
+  - `SHA256SUMS`.
+- **Rust crates:** `sunday-ui.mk` and `rebase.mk` vendor the crates, and `legal-info` doesn't
+  look at them. `tools/crate-licences` copies each crate's licence files and lists every crate
+  with the licence its `Cargo.toml` names. Of the 647 crates of the development build, 70 come
+  without a file of their own (iced's crates among them): for those the list has only the
+  licence's name.
+- **The editor:** its program is MIT, and its licence is in the release. `legal-info` packs
+  the folder `local/rebase` leads to, `native/`, and the editor isn't in it: Rebase reaches it
+  by a path outside.
+- **On a build host,** `legal-info` packs `native/target` too, which made Rebase's archive
+  10 GB on 2026-12-15. The release job starts from fresh copies, which have no `target`.
+
 ## Open questions
 
 - **Rust GUI toolkit:** decided, iced (D7). Still to show: displaying `on_rgba` frames

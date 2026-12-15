@@ -33,6 +33,7 @@ mod cues;
 mod desk;
 #[cfg(test)]
 mod fake_iwd;
+mod games;
 mod guard;
 mod home;
 mod join;
@@ -40,6 +41,7 @@ mod key;
 mod known;
 mod lock;
 mod model;
+mod moonlight;
 mod networks;
 mod panel;
 mod power;
@@ -97,6 +99,7 @@ pub enum Message {
     Worker(worker::Event),
     Wifi(wifi::Event),
     Sessions(sessions::Event),
+    Games(games::Event),
     Guard(guard::Event),
     Battery(News),
     /// The screen is about to be drawn.
@@ -112,6 +115,8 @@ pub enum Message {
     Zone(String),
     /// A row of settings was clicked.
     Row(Item),
+    /// One of what a machine offers to stream was clicked.
+    App(usize),
     /// A Play button for a family of sounds.
     Sample(Family),
     /// The volume slider, with the mouse.
@@ -214,6 +219,7 @@ impl State {
             Message::Worker(event) => self.model.hear(event, self.now),
             Message::Wifi(event) => self.model.hear_wifi(event, self.now),
             Message::Sessions(event) => self.model.hear_sessions(event, self.now),
+            Message::Games(event) => self.model.hear_games(event, self.now),
             Message::Guard(event) => self.model.hear_guard(event, self.now),
             Message::Battery(news) => {
                 self.battery = news;
@@ -229,6 +235,7 @@ impl State {
             Message::Activate => self.model.activate(),
             Message::Zone(name) => self.model.zones.choose(name),
             Message::Row(item) => self.model.press_row(item),
+            Message::App(index) => self.model.press_app(index),
             Message::Sample(family) => self.model.play(family),
             Message::Slide(percent) => self.model.slide(percent),
             Message::Choose(row) => self.model.choose(row),
@@ -387,6 +394,7 @@ impl State {
             },
             Subscription::run(wifi::start).map(Message::Wifi),
             Subscription::run(sessions::start).map(Message::Sessions),
+            Subscription::run(games::start).map(Message::Games),
             Subscription::run(guard::start).map(Message::Guard),
             Subscription::run(battery::start).map(Message::Battery),
             if self.model.lock.is_uncovered() { window::frames().map(|_| Message::Frame) } else { Subscription::none() },

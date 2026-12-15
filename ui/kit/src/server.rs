@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use rustls_platform_verifier::BuilderVerifierExt;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use ureq::Agent;
 use ureq::tls::{RootCerts, TlsConfig};
 use url::{Host, Url};
@@ -44,6 +44,8 @@ pub struct Machine {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 struct Capabilities {
     login: Option<Capability>,
+    /// Sunshine, for streaming games. Agents before 0.0.60 say nothing of it.
+    sunshine: Option<Capability>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -60,6 +62,16 @@ struct Meta {
     /// The accounts that the machine opens without their password.
     #[serde(default)]
     passwordless: Vec<String>,
+    /// Sunshine's: where the device reaches it.
+    address: Option<String>,
+    port: Option<u16>,
+}
+
+/// Where Sunshine is on a machine, for Moonlight.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sunshine {
+    pub address: String,
+    pub port: u16,
 }
 
 impl Machine {
@@ -74,6 +86,19 @@ impl Machine {
             Some(login) => Err(&login.detail),
             None => Err("its agent doesn't offer them yet"),
         }
+    }
+
+    /// Where its games can be streamed from, or why not. `None` when its agent says nothing of
+    /// it.
+    pub fn sunshine(&self) -> Option<Result<Sunshine, &str>> {
+        let sunshine = self.capabilities.sunshine.as_ref()?;
+        if sunshine.state != "enabled" {
+            return Some(Err(&sunshine.detail));
+        }
+        Some(match (&sunshine.meta.address, sunshine.meta.port) {
+            (Some(address), Some(port)) => Ok(Sunshine { address: address.clone(), port }),
+            _ => Err("its agent says Sunshine runs there, but not where to reach it"),
+        })
     }
 
     /// Whether it asks for this account's password.
@@ -260,5 +285,20 @@ mod tests {
         let json = r#"{"clientId":"a1","lastPong":0,"connected":true,"capabilities":{"login":{"state":"enabled","meta":{"passwordless":["root"]}}}}"#;
         let machine: Machine = serde_json::from_str(json).unwrap();
         assert_eq!([machine.asks_password("root"), machine.asks_password("ada")], [false, true]);
+        assert_eq!(machine.sunshine(), None);
+    }
+
+    /// As compute-agent 0.0.60 reports it (internal/app/sunshine.go).
+    #[test]
+    fn reads_where_sunshine_is() {
+        let with = |sunshine: &str| {
+            let json = format!(r#"{{"clientId":"a1","lastPong":0,"connected":true,"capabilities":{{"sunshine":{sunshine}}}}}"#);
+            serde_json::from_str::<Machine>(&json).unwrap()
+        };
+        let enabled = with(r#"{"state":"enabled","meta":{"address":"192.168.1.20","port":47989,"hostname":"argon","gamestreamVersion":"7.1.431.-1"}}"#);
+        assert_eq!(enabled.sunshine(), Some(Ok(Sunshine { address: "192.168.1.20".into(), port: 47989 })));
+        let off = with(r#"{"state":"unavailable","detail":"nothing answers on port 47989"}"#);
+        assert_eq!(off.sunshine(), Some(Err("nothing answers on port 47989")));
+        assert!(with(r#"{"state":"enabled","meta":{}}"#).sunshine().unwrap().is_err());
     }
 }

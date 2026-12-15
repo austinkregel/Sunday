@@ -190,7 +190,7 @@ mod tests {
         let control = Control::start(listener, None, report, |_| {});
         let resume = || match control.now().open {
             Open::Terminal(login) => login.resume,
-            Open::Rebase => unreachable!("it was opened as a terminal"),
+            Open::Rebase | Open::Game(_) => unreachable!("it was opened as a terminal"),
         };
 
         Reports::state(&control, &terminal::State::Reconnecting { since: 7, why: "down".into() });

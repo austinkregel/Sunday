@@ -8,14 +8,16 @@ use std::time::{Duration, Instant};
 use jiff::Timestamp;
 
 use crate::cues::{self, Cue, Family};
-use crate::desk::{self, Desk, RowButton, Sheet, Stop, Terminal, Towards};
+use crate::desk::{self, Desk, Game, OnMachine, RowButton, Sheet, Stop, Towards};
+use crate::games;
+use crate::moonlight;
 use crate::guard;
 use crate::join::{Row, Screen, Step as RowStep, Wifi};
 use crate::lock::{Lock, Menu, Way};
 use crate::server::{Machine, Server};
 use crate::sessions;
 use crate::signin::Step;
-use crate::session::State;
+use crate::session::{Kind, State, Stream};
 use crate::settings::{self, Appearance, Families, Group, Item, Open, Page, Question, Report};
 use sunday_kit::environment::Source;
 use crate::wifi::{self, JoinError};
@@ -57,8 +59,12 @@ pub enum Control {
     /// So are the strip of sessions and the list of machines.
     Sessions,
     Machines,
-    /// The session type in the picker. There is one so far.
-    Choice,
+    /// A session type in the picker.
+    Choice(Kind),
+    /// What a machine offers to stream; the arrow keys move inside it.
+    Apps,
+    /// Pairs with Sunshine again.
+    PairAgain,
     /// The picker's main button.
     Open,
     EndSession,
@@ -161,6 +167,11 @@ pub struct Model {
     outage: Option<Outage>,
     try_started: Option<Instant>,
     worker: Option<Handle>,
+    games: Option<games::Handle>,
+    /// The number of the last piece of work given to the games thread.
+    jobs: u64,
+    /// The work that the picker waited for last. It is cancelled once the picker doesn't.
+    waiting: Option<u64>,
     /// Commands the worker hasn't heard yet. Until it has, what it reports is about
     /// something the person has already moved on from.
     unheard: usize,
@@ -185,6 +196,13 @@ pub struct Model {
     pub samples: Vec<Cue>,
     battery: cues::Battery,
     sounded: Sounded,
+}
+
+/// The kinds of session a machine offers, in the picker's order.
+pub fn kinds(machine: &Machine) -> Vec<Kind> {
+    let terminal = machine.terminal().is_ok().then_some(Kind::Terminal);
+    let game = machine.sunshine().is_some_and(|sunshine| sunshine.is_ok()).then_some(Kind::Game);
+    terminal.into_iter().chain(game).collect()
 }
 
 /// What was heard last, for what has an end that can be heard too.
@@ -212,6 +230,9 @@ impl Model {
             outage: None,
             try_started: None,
             worker: None,
+            games: None,
+            jobs: 0,
+            waiting: None,
             unheard: 0,
             volume,
             volume_until: None,
@@ -290,10 +311,25 @@ impl Model {
             return match sheet {
                 Sheet::End(slot) if self.desk.tile(*slot).is_some_and(|tile| !tile.unsaved.is_empty()) => vec![Cancel, EndSession, ShowSession],
                 Sheet::End(_) => vec![Cancel, EndSession],
-                // It is there already, so there is no account to choose.
-                Sheet::Open { machine, .. } if matches!(self.desk.terminal(machine), Terminal::Running(_)) => vec![Choice, Open],
-                Sheet::Open { .. } if self.refusal().is_none() => vec![Choice, Field, Open],
-                Sheet::Open { .. } => vec![Cancel],
+                Sheet::Open { machine, kind, game, .. } => {
+                    // With a reason not to, a kind is only there to choose another.
+                    let kinds = self.picked().map(kinds).unwrap_or_default();
+                    let shown = kinds.len() > 1 || self.refusal().is_none();
+                    let choices = kinds.into_iter().filter(|_| shown).map(Choice);
+                    let rest: Vec<Control> = match (kind, game) {
+                        // It is there already, so there is nothing to choose.
+                        _ if matches!(self.desk.on(machine, *kind), OnMachine::Running(_)) => vec![Open],
+                        _ if self.refusal().is_some() => vec![Cancel],
+                        (Kind::Terminal, _) => vec![Field, Open],
+                        (Kind::Game, Game::None) => vec![],
+                        (Kind::Game, Game::Looking { .. } | Game::Pairing { .. }) => vec![Cancel],
+                        (Kind::Game, Game::Apps { apps, .. }) if apps.is_empty() => vec![Retry],
+                        (Kind::Game, Game::Apps { .. }) => vec![Apps, Open],
+                        (Kind::Game, Game::Failed { was_paired: true, .. }) => vec![PairAgain, Retry],
+                        (Kind::Game, Game::Failed { .. }) => vec![Retry],
+                    };
+                    choices.chain(rest).collect()
+                }
             };
         }
         if let Some(open) = self.shown_settings() {
@@ -373,16 +409,24 @@ impl Model {
         }
     }
 
-    /// Why the picker can't open a session now.
+    /// Why the picker can't open the kind of session it is on now.
     pub fn refusal(&self) -> Option<String> {
         let machine = self.picked()?;
+        let Some(Sheet::Open { kind, .. }) = self.sheet() else { return None };
         let name = machine.name();
-        match machine.terminal() {
+        let offered = match kind {
+            Kind::Terminal => machine.terminal().map_err(|why| format!("{name} has no terminals for Sunday: {why}.")),
+            Kind::Game => match machine.sunshine() {
+                Some(Ok(_)) => Ok(()),
+                Some(Err(why)) => Err(format!("{name} can't stream games: {why}.")),
+                None => Err(format!("{name}'s agent doesn't say whether it streams games.")),
+            },
+        };
+        let place = Some((machine.id().to_owned(), *kind));
+        match offered {
             _ if !machine.connected => Some(format!("{name} is offline.")),
-            Err(why) => Some(format!("{name} has no terminals for Sunday: {why}.")),
-            Ok(()) if self.desk.free().is_none() && !self.desk.tiles().any(|(_, tile)| tile.open.machine() == Some(machine.id())) => {
-                Some(desk::ALL_IN_USE.to_owned())
-            }
+            Err(why) => Some(why),
+            Ok(()) if self.desk.free().is_none() && !self.desk.tiles().any(|(_, tile)| tile.open.place() == place) => Some(desk::ALL_IN_USE.to_owned()),
             Ok(()) => None,
         }
     }
@@ -419,7 +463,13 @@ impl Model {
                 Phase::Email { .. } | Phase::Server { checking: false, .. } => Some(Field),
                 Phase::Key(_) => [ChooseNetwork, Retry].into_iter().find(|c| controls.contains(c)),
                 Phase::Home { .. } if self.locked_screen() => controls.contains(&Retry).then_some(Retry),
-                Phase::Home { .. } => [Choice, Cancel, ChooseNetwork, Machines].into_iter().find(|c| controls.contains(c)),
+                Phase::Home { .. } => {
+                    let chosen = match self.sheet() {
+                        Some(Sheet::Open { kind, .. }) => Some(Choice(*kind)),
+                        _ => None,
+                    };
+                    chosen.into_iter().chain([Cancel, ChooseNetwork, Machines]).find(|c| controls.contains(c))
+                }
                 Phase::Starting | Phase::Server { .. } => None,
             };
         }
@@ -474,6 +524,16 @@ impl Model {
         if matches!(self.desk.sheet, Some(Sheet::Open { .. })) && self.wifi.screen().is_none() && self.picked().is_none() {
             self.desk.sheet = None;
         }
+        // Nobody waits for that work any more: pairing would go on until somebody typed the PIN.
+        let waited = match &self.desk.sheet {
+            Some(Sheet::Open { game, .. }) => game.job(),
+            _ => None,
+        };
+        if self.waiting.is_some() && self.waiting != waited {
+            let job = self.waiting.take().expect("checked");
+            self.games.as_ref().expect("work was given to it").send(games::Command::Cancel(job));
+        }
+        self.waiting = waited;
         // Settings belong to whoever signed in, and only while they are in.
         if !matches!(self.phase, Phase::Home { .. }) {
             self.settings = None;
@@ -827,6 +887,18 @@ impl Model {
                 _ => {}
             },
             Some(Control::Rows(group)) => self.step_rows(group, towards),
+            Some(Control::Apps) => {
+                if let Some(Sheet::Open { game: Game::Apps { apps, at, .. }, .. }) = &mut self.desk.sheet {
+                    let last = apps.len().saturating_sub(1);
+                    *at = match towards {
+                        Towards::Up => at.saturating_sub(1),
+                        Towards::Down => (*at + 1).min(last),
+                        Towards::First => 0,
+                        Towards::Last => last,
+                        Towards::Left | Towards::Right => *at,
+                    };
+                }
+            }
             Some(Control::Sessions) => self.desk.step_tiles(towards),
             Some(Control::Machines) => {
                 if let Phase::Home { list: Some(list) } = &self.phase {
@@ -845,8 +917,14 @@ impl Model {
                     self.desk.letters(text, &list.machines, now.steady);
                 }
             }
-            // The number of a session type opens it.
-            Some(Control::Choice | Control::Open) if text == "1" => self.press(Control::Open),
+            // The number of a session type chooses it, and opens it if it is chosen.
+            Some(_) if self.sheet().is_some() => {
+                let choices: Vec<Control> = self.controls().into_iter().filter(|c| matches!(c, Control::Choice(_))).collect();
+                let at = text.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+                if let Some(choice) = at.and_then(|at| choices.get(at)) {
+                    self.press(*choice);
+                }
+            }
             _ => {}
         }
     }
@@ -1046,20 +1124,24 @@ impl Model {
             Press::Stop(stop) => self.desk.choose(stop),
             Press::Row(id) => {
                 self.desk.at_row(&id, None);
-                self.pick(&id, Control::Choice);
+                // Terminals first, as the design has them, if there are any.
+                let kind = self.machine(&id).and_then(|machine| kinds(machine).first().copied()).unwrap_or(Kind::Terminal);
+                self.pick(&id, kind, Control::Choice(kind));
             }
             Press::Button(id, RowButton::Account) => {
                 self.desk.at_row(&id, Some(RowButton::Account));
-                self.pick(&id, Control::Field);
+                self.pick(&id, Kind::Terminal, Control::Field);
             }
-            Press::Button(id, RowButton::Terminal) => {
-                self.desk.at_row(&id, Some(RowButton::Terminal));
-                match self.desk.terminal(&id) {
-                    Terminal::Opening(slot) => self.desk.cancel(slot),
-                    Terminal::Running(slot) => self.desk.show(slot),
-                    Terminal::None | Terminal::Failed(_) => match self.desk.accounts.get(&id).cloned() {
-                        Some(account) if self.desk.free().is_some() => self.open(&id, account),
-                        _ => self.pick(&id, Control::Choice),
+            Press::Button(id, button @ (RowButton::Terminal | RowButton::Game)) => {
+                self.desk.at_row(&id, Some(button));
+                let kind = if button == RowButton::Game { Kind::Game } else { Kind::Terminal };
+                match self.desk.on(&id, kind) {
+                    OnMachine::Opening(slot) => self.desk.cancel(slot),
+                    OnMachine::Running(slot) => self.desk.show(slot),
+                    OnMachine::None | OnMachine::Failed(_) => match self.desk.accounts.get(&id).cloned() {
+                        Some(account) if kind == Kind::Terminal && self.desk.free().is_some() => self.open(&id, account),
+                        // A game is chosen first.
+                        _ => self.pick(&id, kind, Control::Choice(kind)),
                     },
                 }
             }
@@ -1069,16 +1151,90 @@ impl Model {
 
     /// Asks which session to open on a machine, if any can be. The keyboard starts on `at`,
     /// or where something is missing.
-    fn pick(&mut self, id: &str, at: Control) {
+    fn pick(&mut self, id: &str, kind: Kind, at: Control) {
         let Phase::Home { list: Some(list) } = &self.phase else { return };
         let Some(machine) = list.machines.iter().find(|m| m.id() == id && m.connected) else { return };
-        if !self.desk.ready() || matches!(self.desk.terminal(id), Terminal::Opening(_)) {
+        if !self.desk.ready() || matches!(self.desk.on(id, kind), OnMachine::Opening(_)) {
             return;
         }
-        self.desk.ask(machine);
+        let machine = machine.clone();
+        self.desk.ask(&machine, kind);
+        if kind == Kind::Game {
+            self.look(false);
+        }
         let controls = self.controls();
-        let at = if self.desk.accounts.contains_key(id) { at } else { Control::Field };
+        let at = if kind == Kind::Terminal && !self.desk.accounts.contains_key(id) { Control::Field } else { at };
         self.lay_over(if controls.contains(&at) { at } else { controls[0] });
+    }
+
+    /// Asks what the picked machine offers to stream, pairing first if it comes to that, or
+    /// `pair` asks for it.
+    fn look(&mut self, pair: bool) {
+        let Some(machine) = self.picked() else { return };
+        let Some(Ok(sunshine)) = machine.sunshine() else { return };
+        if !machine.connected || matches!(self.desk.game(machine.id()), OnMachine::Running(_)) {
+            return;
+        }
+        let machine = machine.id().to_owned();
+        let email = self.email.clone().expect("a machine is picked only by somebody signed in");
+        self.jobs += 1;
+        let (job, pin) = (self.jobs, moonlight::pin());
+        self.games.as_ref().expect("the games thread is there before anybody signs in").send(games::Command::Look {
+            job,
+            machine,
+            sunshine,
+            email,
+            pin: pin.clone(),
+            pair,
+        });
+        if let Some(Sheet::Open { game, .. }) = &mut self.desk.sheet {
+            *game = Game::Looking { job, pin };
+        }
+    }
+
+    pub fn hear_games(&mut self, event: games::Event, now: Now) {
+        let Some(Sheet::Open { game, .. }) = &mut self.desk.sheet else {
+            if let games::Event::Ready(handle) = event {
+                self.games = Some(handle);
+            }
+            return self.tick(now);
+        };
+        match event {
+            games::Event::Ready(handle) => self.games = Some(handle),
+            games::Event::Pairing(job) => {
+                if let Game::Looking { job: waited, pin } = game
+                    && *waited == job
+                {
+                    *game = Game::Pairing { job, pin: std::mem::take(pin) };
+                }
+            }
+            games::Event::Apps { job, keys, result } => {
+                if game.job() == Some(job) {
+                    // It is done: there is nothing to cancel.
+                    self.waiting = None;
+                    *game = match result {
+                        Ok(apps) => Game::Apps { keys, apps, at: 0 },
+                        Err(games::Failed { why, was_paired }) => Game::Failed { why, was_paired },
+                    };
+                    // What there is to choose from is the next thing.
+                    if matches!(game, Game::Apps { apps, .. } if !apps.is_empty()) && self.focus != Some(Control::Choice(Kind::Terminal)) {
+                        self.focus = Some(Control::Apps);
+                    }
+                }
+            }
+        }
+        self.tick(now);
+    }
+
+    /// A click on one of what a machine offers to stream: it is streamed.
+    pub fn press_app(&mut self, index: usize) {
+        if let Some(Sheet::Open { game: Game::Apps { apps, at, .. }, .. }) = &mut self.desk.sheet
+            && index < apps.len()
+        {
+            *at = index;
+            self.focus = Some(Control::Apps);
+            self.press(Control::Open);
+        }
     }
 
     fn open(&mut self, id: &str, account: String) {
@@ -1095,10 +1251,18 @@ impl Model {
 
     /// The picker's main button.
     fn open_picked(&mut self) {
-        let Some(Sheet::Open { machine, account, .. }) = self.desk.sheet.clone() else { return };
-        if let Terminal::Running(slot) = self.desk.terminal(&machine) {
+        let Some(Sheet::Open { machine, kind, account, game, .. }) = self.desk.sheet.clone() else { return };
+        if let OnMachine::Running(slot) = self.desk.on(&machine, kind) {
             self.desk.sheet = None;
             return self.desk.show(slot);
+        }
+        if kind == Kind::Game {
+            let Game::Apps { keys, apps, at } = game else { return };
+            let Some(picked) = self.picked() else { return };
+            let Some(Ok(sunshine)) = picked.sunshine() else { return };
+            let stream = Stream { machine: machine.clone(), name: picked.name().to_owned(), sunshine, app: apps[at].clone(), keys };
+            self.desk.sheet = None;
+            return self.desk.open_game(stream);
         }
         let account = account.trim().to_owned();
         if account.is_empty() {
@@ -1135,7 +1299,21 @@ impl Model {
                     });
                 }
             }
-            Control::Choice | Control::Open => self.open_picked(),
+            // The chosen one opens; another is chosen.
+            Control::Choice(kind) => match &mut self.desk.sheet {
+                Some(Sheet::Open { kind: chosen, .. }) if *chosen == kind => self.open_picked(),
+                Some(Sheet::Open { kind: chosen, game, problem, .. }) => {
+                    (*chosen, *game, *problem) = (kind, Game::None, None);
+                    if kind == Kind::Game {
+                        self.look(false);
+                    }
+                    self.focus = Some(Control::Choice(kind));
+                }
+                _ => {}
+            },
+            Control::Open | Control::Apps => self.open_picked(),
+            Control::PairAgain => self.look(true),
+            Control::Retry if self.sheet().is_some() => self.look(false),
             Control::EndSession => {
                 if let Some(Sheet::End(slot)) = self.desk.sheet.take() {
                     self.desk.end(slot);
@@ -1664,7 +1842,7 @@ mod tests {
         assert_eq!((m.controls(), m.focus), (vec![Control::Clock, Control::Settings, Control::Power, Control::Sessions, Control::Machines], Some(Control::Machines)));
         m.step(Towards::Down);
         m.activate();
-        assert_eq!((m.controls(), m.focus), (vec![Control::Choice, Control::Field, Control::Open], Some(Control::Field)));
+        assert_eq!((m.controls(), m.focus), (vec![Control::Choice(Kind::Terminal), Control::Field, Control::Open], Some(Control::Field)));
         assert_eq!(m.field(), Some("account"));
 
         m.press(Control::Open);
@@ -1691,7 +1869,7 @@ mod tests {
         m.step(Towards::Left);
         m.step(Towards::Left);
         m.activate();
-        assert_eq!(m.focus, Some(Control::Choice));
+        assert_eq!(m.focus, Some(Control::Choice(Kind::Terminal)));
         assert!(matches!(m.sheet(), Some(Sheet::Open { account, .. }) if account == "ada"));
         m.back();
         assert_eq!((m.sheet(), m.focus), (None, Some(Control::Machines)));
@@ -1719,6 +1897,103 @@ mod tests {
         m.press(Control::Open);
         assert!(matches!(sessions.try_recv(), Ok(sessions::Command::Open { open, .. }) if desk::tests::login(open.clone()).user == "root"));
         assert!(matches!(commands.try_recv(), Ok(Command::Login { account, .. }) if account == "root"));
+    }
+
+    /// A machine with Sunshine and no terminals, as a Windows machine is.
+    fn streams(id: &str, login: bool) -> Machine {
+        let sunshine = serde_json::json!({"state": "enabled", "meta": {"address": "192.168.1.20", "port": 47989}});
+        let login = if login { serde_json::json!({"state": "enabled"}) } else { serde_json::json!({"state": "unavailable", "detail": "not on Windows"}) };
+        let json = serde_json::json!({"clientId": id, "connected": true, "lastPong": 0, "capabilities": {"login": login, "sunshine": sunshine}});
+        serde_json::from_value(json).unwrap()
+    }
+
+    fn gaming(machine: Machine) -> (Model, std::sync::mpsc::Receiver<sessions::Command>, std::sync::mpsc::Receiver<games::Command>) {
+        let (mut m, _commands, sessions) = home(&[]);
+        let (handle, games) = games::test_handle();
+        m.hear_games(games::Event::Ready(handle), now());
+        m.hear(Event::Machines(vec![machine]), now());
+        (m, sessions, games)
+    }
+
+    fn looked(games: &std::sync::mpsc::Receiver<games::Command>) -> (u64, String, bool) {
+        match games.try_recv() {
+            Ok(games::Command::Look { job, machine, email, pin, pair, .. }) => {
+                assert_eq!((machine.as_str(), email.as_str(), pin.len()), ("argon", "sam@example.com", 4));
+                (job, pin, pair)
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_game_is_paired_for_then_chosen() {
+        let (mut m, sessions, games) = gaming(streams("argon", false));
+        assert_eq!(m.desk.buttons(&m.machines()[0]), [RowButton::Game], "no terminals there");
+        m.press_in(Press::Button("argon".into(), RowButton::Game));
+        let (job, pin, pair) = looked(&games);
+        assert!(!pair);
+        assert_eq!((m.controls(), m.focus), (vec![Control::Choice(Kind::Game), Control::Cancel], Some(Control::Choice(Kind::Game))));
+        m.hear_games(games::Event::Pairing(job), now());
+        assert!(matches!(m.sheet(), Some(Sheet::Open { game: Game::Pairing { pin: shown, .. }, .. }) if *shown == pin));
+
+        // What is said of work given up changes nothing.
+        m.hear_games(games::Event::Apps { job: job + 1, keys: "/k".into(), result: Ok(vec![]) }, now());
+        assert!(matches!(m.sheet(), Some(Sheet::Open { game: Game::Pairing { .. }, .. })));
+
+        let apps = vec!["Desktop".to_owned(), "Steam Big Picture".to_owned()];
+        m.hear_games(games::Event::Apps { job, keys: "/k".into(), result: Ok(apps) }, now());
+        assert_eq!((m.controls(), m.focus), (vec![Control::Choice(Kind::Game), Control::Apps, Control::Open], Some(Control::Apps)));
+        m.step(Towards::Down);
+        m.step(Towards::Down);
+        m.activate();
+        let Ok(sessions::Command::Open { slot: 2, open: Open::Game(stream) }) = sessions.try_recv() else { panic!("{:?}", m.sheet()) };
+        assert_eq!((stream.app.as_str(), stream.keys.to_str(), stream.sunshine.port), ("Steam Big Picture", Some("/k"), 47989));
+        assert_eq!(m.sheet(), None);
+        assert!(games.try_recv().is_err(), "nothing was waited for");
+
+        // Once it runs, the button shows it.
+        let report = Report { open: Open::Game(stream), started: Some(1), state: crate::session::State::Connected, unsaved: Vec::new() };
+        m.hear_sessions(sessions::Event::Report { slot: 2, report }, now());
+        m.press_in(Press::Button("argon".into(), RowButton::Game));
+        assert_eq!(sessions.try_recv(), Ok(sessions::Command::Show(2)));
+    }
+
+    #[test]
+    fn pairing_stops_with_the_picker() {
+        let (mut m, _sessions, games) = gaming(streams("argon", false));
+        m.press_in(Press::Row("argon".into()));
+        let (job, ..) = looked(&games);
+        m.hear_games(games::Event::Pairing(job), now());
+        m.back();
+        assert_eq!(games.try_recv(), Ok(games::Command::Cancel(job)));
+
+        // Sunshine has forgotten this device: it can pair again.
+        m.press_in(Press::Row("argon".into()));
+        let (job, ..) = looked(&games);
+        let failed = games::Failed { why: "You must pair with the PC first".into(), was_paired: true };
+        m.hear_games(games::Event::Apps { job, keys: "/k".into(), result: Err(failed) }, now());
+        assert_eq!(m.controls(), [Control::Choice(Kind::Game), Control::PairAgain, Control::Retry]);
+        m.press(Control::PairAgain);
+        assert!(looked(&games).2, "pairing is asked for");
+        m.press(Control::Cancel);
+        assert!(matches!(games.try_recv(), Ok(games::Command::Cancel(_))));
+        assert_eq!(m.sheet(), None);
+    }
+
+    #[test]
+    fn a_machine_with_both_offers_both() {
+        let (mut m, _sessions, games) = gaming(streams("argon", true));
+        assert_eq!(m.desk.buttons(&m.machines()[0]), [RowButton::Terminal, RowButton::Game]);
+        m.press_in(Press::Row("argon".into()));
+        assert_eq!(m.controls(), [Control::Choice(Kind::Terminal), Control::Choice(Kind::Game), Control::Field, Control::Open]);
+        assert!(games.try_recv().is_err(), "terminals come first");
+        m.move_focus(true);
+        m.letters("2", now());
+        let (job, ..) = looked(&games);
+        assert!(matches!(m.sheet(), Some(Sheet::Open { kind: Kind::Game, .. })));
+        m.letters("1", now());
+        assert_eq!(games.try_recv(), Ok(games::Command::Cancel(job)));
+        assert_eq!(m.controls(), [Control::Choice(Kind::Terminal), Control::Choice(Kind::Game), Control::Field, Control::Open]);
     }
 
     #[test]

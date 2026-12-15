@@ -9,7 +9,7 @@ machines there. Its screens, with their place in the design:
 | Screen | Code | Design |
 |---|---|---|
 | Sign in: the email, then the key | `src/panel.rs` | SignIn, `SignInServer.dc.html` |
-| Home: sessions, Rebase and machines, and opening or ending a session | `src/home.rs` | `Home.dc.html`, `HomeEmpty.dc.html`, `Sessions.dc.html`, `SessionPicker.dc.html`, Dialog |
+| Home: sessions, Rebase and machines, and opening or ending a session, with pairing for a game and the choice of what to stream | `src/home.rs` | `Home.dc.html`, `HomeEmpty.dc.html`, `Sessions.dc.html`, `SessionPicker.dc.html`, Dialog; the pairing code is `code-pairing` |
 | A terminal on a machine | `src/terminal.rs`, and `kit/src/terminal/` for the terminal itself | the `term-*` colours and `mono-body` |
 | Wi-Fi: the networks, then a password | `src/networks.rs` | `Main.dc.html`, `WiFiJoin.dc.html` |
 | The lock screen | `src/panel.rs` | none yet; made like SignIn |
@@ -21,8 +21,8 @@ machines there. Its screens, with their place in the design:
 The Wi-Fi list opens by itself before sign-in when there is no network. Later, the
 network item in the top bar opens it (decisions D26).
 
-Left out until something backs them: a machine's Desktop and Game buttons, and in Settings the
-theme (decisions D36).
+Left out until something backs them: a machine's Desktop button, and in Settings the theme
+(decisions D36).
 
 Controls are in `kit/src/widgets.rs` and take every size and colour from the design's
 tokens. Use them for new screens, so that all of them look and behave alike.
@@ -44,7 +44,7 @@ D29). Rebase is built with it too, so it looks the same and needs no sign-in of 
 
 ## How it fits together
 
-Four threads do everything that waits. They send events to `src/model.rs`, which decides
+Five threads do everything that waits. They send events to `src/model.rs`, which decides
 what the screen shows. The screens only draw the model.
 
 | Thread | What it does |
@@ -52,6 +52,7 @@ what the screen shows. The screens only draw the model.
 | `src/worker.rs` | Signs in: the server (`src/signin.rs`, `kit/src/server.rs`) and the key (`src/key.rs`) |
 | `src/wifi.rs` | Talks to iwd over the system D-Bus: scans, joins, and answers iwd when it asks for a password |
 | `src/sessions.rs` | Starts sessions and hears from them |
+| `src/games.rs` | Pairs with Sunshine and asks what a machine offers to stream, with moonlight (`src/moonlight.rs`, decisions D38) |
 | `src/guard.rs` | Talks to the guard (below) |
 
 `src/join.rs` is the part of the model behind the Wi-Fi screens, `src/desk.rs` the part
@@ -86,7 +87,7 @@ The package's `sunday-session@` units start it, through a socket that Home conne
 | Command | What it is |
 |---|---|
 | `sunday-ui` | Home, and the screens before it |
-| `sunday-ui connect <console>` | a session from its start. Home has the screen until its terminal is open (`src/session/connect.rs`). For Rebase, it stays to the end (`src/session/rebase.rs`) |
+| `sunday-ui connect <console>` | a session from its start. Home has the screen until its terminal is open (`src/session/connect.rs`). For Rebase and a game, it stays to the end (`src/session/program.rs`) |
 | `sunday-ui terminal` | its window, in a Cage that has taken that process over (`src/terminal.rs`) |
 
 | In `src/session/` | |
@@ -94,7 +95,7 @@ The package's `sunday-session@` units start it, through a socket that Home conne
 | `mod.rs` | what Home and a session say to each other |
 | `control.rs` | the session's end of that, and what the terminal's follower reports to Home |
 | `connect.rs` | `sunday-ui connect`: opens the terminal with the kit, and starts Cage |
-| `rebase.rs` | Rebase as a session: it runs Cage with it inside, and speaks for it (decisions D29). Which files aren't saved it hears from Rebase (`kit/src/unsaved.rs`) |
+| `program.rs` | Rebase, or moonlight streaming a game, as a session: it runs Cage with the program inside, and speaks for it (decisions D29, D38). Which files aren't saved it hears from Rebase (`kit/src/unsaved.rs`) |
 
 ### Terminals
 

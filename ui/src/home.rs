@@ -2,7 +2,7 @@
 //! SessionPicker.dc.html): the strip of sessions, the person's machines, and what opens over
 //! them.
 //!
-//! Left out until something backs them: the Desktop and Game sessions.
+//! Left out until something backs it: the Desktop session.
 
 use iced::widget::text::Wrapping;
 use iced::widget::{Svg, button, column, container, row, scrollable, space};
@@ -12,13 +12,13 @@ use jiff::Timestamp;
 use crate::Message;
 use crate::battery::{self, News, Notice};
 use crate::clock::Clock;
-use crate::desk::{COLUMNS, RowButton, Sheet, Stop, Terminal, Tile};
+use crate::desk::{COLUMNS, Game, OnMachine, RowButton, Sheet, Stop, Tile};
 use crate::icons::{Icon, drawn, icon};
-use crate::model::{Control, List, Model, Press};
+use crate::model::{self, Control, List, Model, Press};
 use crate::server::Machine;
 use crate::session::{self, Open, SLOTS, State};
 use crate::style::tokens::{radius, shadow, size, space as sp, text_style as ts};
-use crate::style::{PALETTE, filled, floating, kbd, pad, styled};
+use crate::style::{PALETTE, filled, floating, kbd, pad, spaced, styled};
 use crate::topbar;
 use crate::widgets::{self, Field, Kind, Mark, TIGHT};
 
@@ -63,8 +63,8 @@ pub fn view<'a>(v: View<'a>) -> Element<'a, Message> {
             Some(tile) => widgets::over(home, end(&v, tile), true, Message::Back),
             None => home,
         },
-        Some(Sheet::Open { account, problem, .. }) => match v.model.picked() {
-            Some(machine) => widgets::over(home, picker(&v, machine, account, problem.as_deref()), false, Message::Back),
+        Some(Sheet::Open { kind, account, problem, game, .. }) => match v.model.picked() {
+            Some(machine) => widgets::over(home, picker(&v, machine, *kind, account, problem.as_deref(), game), false, Message::Back),
             None => home,
         },
         None => home,
@@ -201,6 +201,7 @@ fn session_tile<'a>(v: &View<'a>, slot: u8, session: &'a Tile, at: Option<Stop>)
     let p = PALETTE;
     let (glyph, kind) = match session.open {
         Open::Terminal(_) => (icon(Icon::Terminal, topbar::ICON, p.ink), "Terminal"),
+        Open::Game(_) => (icon(Icon::Game, topbar::ICON, p.ink), "Game streaming"),
         Open::Rebase => (drawn(REBASE, topbar::ICON, p.ink), "Editor"),
     };
     let top = tile_top(Some(kbd(session::key(slot), false).into()), glyph, session.open.name());
@@ -213,7 +214,12 @@ fn session_tile<'a>(v: &View<'a>, slot: u8, session: &'a Tile, at: Option<Stop>)
                 1 => Some("1 file isn't saved".to_owned()),
                 count => Some(format!("{count} files aren't saved")),
             };
-            (now(Mark::Online, if session.open == Open::Rebase { "Open" } else { "Connected" }), more)
+            let words = match session.open {
+                Open::Rebase => "Open",
+                Open::Game(_) => "Streaming",
+                Open::Terminal(_) => "Connected",
+            };
+            (now(Mark::Online, words), more)
         }
         State::Reconnecting { since, .. } | State::SignedOut { since } => {
             (now(Mark::Connecting, "Reconnecting…"), Some(format!("Lost the connection at {}", time(*since))))
@@ -339,7 +345,7 @@ fn machine_row<'a>(v: &View<'a>, machine: &'a Machine, corners: iced::border::Ra
     let p = PALETTE;
     let terminal = v.model.desk.terminal(machine.id());
     let lead = if machine.connected { p.ink } else { p.ink_muted };
-    let text = column![styled(machine.name(), ts::BODY_STRONG).wrapping(Wrapping::None), status_line(v, machine, &terminal)]
+    let text = column![styled(machine.name(), ts::BODY_STRONG).wrapping(Wrapping::None), status_line(v, machine)]
         .width(Length::Fill)
         .clip(true);
     let buttons = v.model.desk.buttons(machine);
@@ -349,13 +355,17 @@ fn machine_row<'a>(v: &View<'a>, machine: &'a Machine, corners: iced::border::Ra
         .contains(&RowButton::Account)
         .then(|| widgets::push("Account…", Kind::Quiet, on(RowButton::Account), press(RowButton::Account)));
     let action = match terminal {
-        Terminal::Opening(_) => widgets::push("Cancel", Kind::Secondary, on(RowButton::Terminal), press(RowButton::Terminal)),
+        OnMachine::Opening(_) => widgets::push("Cancel", Kind::Secondary, on(RowButton::Terminal), press(RowButton::Terminal)),
         _ => {
             let does = buttons.contains(&RowButton::Terminal).then(|| press(RowButton::Terminal));
             widgets::push_icon(Icon::Terminal, "Terminal", Kind::Secondary, on(RowButton::Terminal), does)
         }
     };
-    let actions = row![account, action].spacing(sp::S2);
+    let game = buttons.contains(&RowButton::Game).then(|| match v.model.desk.game(machine.id()) {
+        OnMachine::Opening(_) => widgets::push("Cancel", Kind::Secondary, on(RowButton::Game), press(RowButton::Game)),
+        _ => widgets::push_icon(Icon::Game, "Game", Kind::Secondary, on(RowButton::Game), Some(press(RowButton::Game))),
+    });
+    let actions = row![account, action, game].spacing(sp::S2);
     let content = row![icon(Icon::Machine, size::ICON_SIZE, lead), text, actions].spacing(sp::S4).align_y(Alignment::Center);
     let choose = machine.connected.then(|| Message::PressIn(Press::Row(machine.id().to_owned())));
     let row = widgets::list_row(content, size::ROW_HEIGHT_TALL, corners, focus == Some(None), choose);
@@ -370,27 +380,29 @@ fn machine_row<'a>(v: &View<'a>, machine: &'a Machine, corners: iced::border::Ra
     row
 }
 
-/// What is going on with a machine, under its name.
-fn status_line<'a>(v: &View<'a>, machine: &'a Machine, terminal: &Terminal<'a>) -> Element<'a, Message> {
+/// What is going on with a machine, under its name: one being opened, or one that couldn't be,
+/// before what runs.
+fn status_line<'a>(v: &View<'a>, machine: &'a Machine) -> Element<'a, Message> {
     let system = system(&machine.platform);
     let after = |words: &str| system.map_or(words.to_owned(), |system| format!("{words} · {system}"));
-    let line = match terminal {
-        Terminal::Opening(_) => row![widgets::mark(Mark::Connecting), muted(format!("{} · Terminal", after("Connecting…")))],
-        Terminal::Failed(why) => {
-            let what = styled("Can't open a terminal", ts::CAPTION).color(PALETTE.status_error);
-            row![icon(Icon::Alert, widgets::SMALL_ICON, PALETTE.status_error), what, muted(format!("· {}", after(why)))]
+    let kinds = [(session::Kind::Terminal, "Terminal", "Can't open a terminal"), (session::Kind::Game, "Game streaming", "Can't stream")];
+    let now = kinds.map(|(kind, label, failed)| (v.model.desk.on(machine.id(), kind), label, failed));
+    if let Some((_, label, _)) = now.iter().find(|(on, ..)| matches!(on, OnMachine::Opening(_))) {
+        let line = row![widgets::mark(Mark::Connecting), muted(format!("{} · {label}", after("Connecting…")))];
+        return line.spacing(TIGHT).align_y(Alignment::Center).into();
+    }
+    if let Some((OnMachine::Failed(why), _, failed)) = now.iter().find(|(on, ..)| matches!(on, OnMachine::Failed(_))) {
+        let what = styled(*failed, ts::CAPTION).color(PALETTE.status_error);
+        let line = row![icon(Icon::Alert, widgets::SMALL_ICON, PALETTE.status_error), what, muted(format!("· {}", after(why)))];
+        return line.spacing(TIGHT).align_y(Alignment::Center).into();
+    }
+    let mark = widgets::mark(if machine.connected { Mark::Online } else { Mark::Offline });
+    let mut line = row![mark, muted(status_words(machine, v.clock, v.now))];
+    for (on, label, _) in now {
+        if let OnMachine::Running(slot) = on {
+            line = line.push(muted("· Running on")).push(kbd(session::key(slot), false)).push(muted(label));
         }
-        Terminal::Running(_) | Terminal::None => {
-            let mark = widgets::mark(if machine.connected { Mark::Online } else { Mark::Offline });
-            let words = status_words(machine, v.clock, v.now);
-            match terminal {
-                Terminal::Running(slot) => {
-                    row![mark, muted(format!("{words} · Running on")), kbd(session::key(*slot), false), muted("Terminal")]
-                }
-                _ => row![mark, muted(words)],
-            }
-        }
-    };
+    }
     line.spacing(TIGHT).align_y(Alignment::Center).into()
 }
 
@@ -409,12 +421,12 @@ fn status_words(machine: &Machine, clock: &Clock, now: Timestamp) -> String {
     words.join(" · ")
 }
 
-/// Opens a session on a machine (SessionPicker). It asks for the account too, which the
-/// design has no place for yet.
-fn picker<'a>(v: &View<'a>, machine: &'a Machine, account: &'a str, problem: Option<&'a str>) -> Element<'a, Message> {
+/// Opens a session on a machine (SessionPicker): the kinds it offers, then what the chosen one
+/// needs. A terminal asks for the account, which the design has no place for yet. A game pairs
+/// with Sunshine first if it has to, and then asks which of its apps to stream.
+fn picker<'a>(v: &View<'a>, machine: &'a Machine, kind: session::Kind, account: &'a str, problem: Option<&'a str>, game: &'a Game) -> Element<'a, Message> {
     let p = PALETTE;
     let name = machine.name();
-    let terminal = v.model.desk.terminal(machine.id());
     let controls = v.model.controls();
     let focused = |control| v.model.focus == Some(control);
     let press = |label, kind, control| widgets::push(label, kind, focused(control), Message::Press(control));
@@ -422,57 +434,122 @@ fn picker<'a>(v: &View<'a>, machine: &'a Machine, account: &'a str, problem: Opt
     let mark = widgets::mark(if machine.connected { Mark::Online } else { Mark::Offline });
     let status = row![mark, muted(status_words(machine, v.clock, v.now))].spacing(TIGHT).align_y(Alignment::Center);
     let mut panel = column![column![styled(format!("Open a session on {name}"), ts::TITLE), status]].spacing(sp::S4);
+    let kinds = model::kinds(machine);
+    let running = matches!(v.model.desk.on(machine.id(), kind), OnMachine::Running(_));
+    let refusal = v.model.refusal().filter(|_| !running);
+    // With a reason not to, a kind is only there to choose another.
+    if kinds.len() > 1 || (!kinds.is_empty() && refusal.is_none()) {
+        let choices = kinds.iter().enumerate().map(|(at, each)| choice(v, machine, at, *each, *each == kind));
+        panel = panel.push(iced::widget::Column::with_children(choices).spacing(sp::S1));
+    }
 
-    if let Some(refusal) = v.model.refusal().filter(|_| !matches!(terminal, Terminal::Running(_))) {
+    if let Some(refusal) = refusal {
         panel = panel.push(styled(refusal, ts::BODY));
         panel = panel.push(container(press("Cancel", Kind::Secondary, Control::Cancel)).align_right(Length::Fill));
-    } else {
-        let what: Element<'a, Message> = match terminal {
-            Terminal::Running(slot) => row![muted("Running on"), kbd(session::key(slot), false), muted("· Enter switches to it.")]
-                .spacing(sp::S1)
-                .align_y(Alignment::Center)
-                .into(),
-            _ => muted(format!("A command line on {name}.")),
-        };
-        let choice = row![
-            kbd("1", false),
-            icon(Icon::Terminal, size::ICON_SIZE, p.ink),
-            column![styled("Terminal", ts::BODY_STRONG), what].width(Length::Fill),
-            icon(Icon::Check, size::ICON_SIZE, p.accent),
-        ];
-        let choice = button(container(choice.spacing(sp::S3).align_y(Alignment::Center)).center_y(Length::Fill))
-            .width(Length::Fill)
-            .height(CHOICE_HEIGHT)
-            .padding([0.0, pad(sp::S3)])
-            .style(move |_, _| button::Style {
-                background: Some(p.surface_selected.into()),
-                text_color: p.ink,
-                border: Border { color: p.accent, width: size::BORDER_WIDTH, radius: radius::MD.into() },
-                ..button::Style::default()
-            })
-            .on_press(Message::Press(Control::Choice));
-        panel = panel.push(widgets::focus_ring(choice, radius::MD, focused(Control::Choice)));
-        if controls.contains(&Control::Field) {
-            let field = Field {
-                id: v.model.field().expect("it is one of the controls"),
-                label: format!("Account on {name}").into(),
-                value: account,
-                help: Some(if machine.asks_password(account.trim()) {
-                    "The name you sign in to it with. Its password is asked for there."
-                } else {
-                    "This machine opens it without a password."
-                }),
-                error: problem,
-                focused: focused(Control::Field),
-                locked: false,
-                secret: None,
-            };
-            panel = panel.push(widgets::field(field, Message::Typed, Message::Press(Control::Open)));
-        }
-        let open = press("Open", Kind::Primary, Control::Open);
-        panel = panel.push(row![widgets::hint("Esc", "Close"), space().width(Length::Fill), open].align_y(Alignment::Center));
+        return container(panel).width(PICKER_WIDTH).padding(sp::S6).style(floating(p.surface_raised, None, radius::XL, shadow::RAISED)).into();
     }
+    if controls.contains(&Control::Field) {
+        let field = Field {
+            id: v.model.field().expect("it is one of the controls"),
+            label: format!("Account on {name}").into(),
+            value: account,
+            help: Some(if machine.asks_password(account.trim()) {
+                "The name you sign in to it with. Its password is asked for there."
+            } else {
+                "This machine opens it without a password."
+            }),
+            error: problem,
+            focused: focused(Control::Field),
+            locked: false,
+            secret: None,
+        };
+        panel = panel.push(widgets::field(field, Message::Typed, Message::Press(Control::Open)));
+    }
+    if kind == session::Kind::Game && !running {
+        panel = panel.push(game_part(v, name, game));
+    }
+    let mut actions = row![].spacing(sp::S2);
+    for (control, label, look) in [
+        (Control::PairAgain, "Pair again", Kind::Secondary),
+        (Control::Retry, "Try again", Kind::Secondary),
+        (Control::Cancel, "Cancel", Kind::Secondary),
+        (Control::Open, "Open", Kind::Primary),
+    ] {
+        if controls.contains(&control) {
+            actions = actions.push(press(label, look, control));
+        }
+    }
+    panel = panel.push(row![widgets::hint("Esc", "Close"), space().width(Length::Fill), actions].align_y(Alignment::Center));
     container(panel).width(PICKER_WIDTH).padding(sp::S6).style(floating(p.surface_raised, None, radius::XL, shadow::RAISED)).into()
+}
+
+/// The digits that choose a kind of session.
+const NUMBERS: [&str; 3] = ["1", "2", "3"];
+
+/// A kind of session in the picker. The chosen one is filled and checked.
+fn choice<'a>(v: &View<'a>, machine: &'a Machine, at: usize, kind: session::Kind, chosen: bool) -> Element<'a, Message> {
+    let p = PALETTE;
+    let name = machine.name();
+    let (glyph, title) = match kind {
+        session::Kind::Terminal => (Icon::Terminal, "Terminal"),
+        session::Kind::Game => (Icon::Game, "Game streaming"),
+    };
+    let what: Element<'a, Message> = match v.model.desk.on(machine.id(), kind) {
+        OnMachine::Running(slot) => {
+            row![muted("Running on"), kbd(session::key(slot), false), muted("· Enter switches to it.")].spacing(sp::S1).align_y(Alignment::Center).into()
+        }
+        _ => muted(match kind {
+            session::Kind::Terminal => format!("A command line on {name}."),
+            session::Kind::Game => format!("Games and apps from {name}, on this screen."),
+        }),
+    };
+    let check = chosen.then(|| icon(Icon::Check, size::ICON_SIZE, p.accent));
+    let line = row![kbd(NUMBERS[at], false), icon(glyph, size::ICON_SIZE, p.ink), column![styled(title, ts::BODY_STRONG), what].width(Length::Fill), check];
+    let control = button(container(line.spacing(sp::S3).align_y(Alignment::Center)).center_y(Length::Fill))
+        .width(Length::Fill)
+        .height(CHOICE_HEIGHT)
+        .padding([0.0, pad(sp::S3)])
+        .style(move |_, status| {
+            let over = matches!(status, button::Status::Hovered | button::Status::Pressed);
+            let background = if chosen { Some(p.surface_selected) } else { over.then_some(p.surface_hover) };
+            let line = if chosen { p.accent } else { iced::Color::TRANSPARENT };
+            button::Style {
+                background: background.map(Into::into),
+                text_color: p.ink,
+                border: Border { color: line, width: size::BORDER_WIDTH, radius: radius::MD.into() },
+                ..button::Style::default()
+            }
+        })
+        .on_press(Message::Press(Control::Choice(kind)));
+    widgets::focus_ring(control, radius::MD, v.model.focus == Some(Control::Choice(kind)))
+}
+
+/// How far the picker is with a game: asking, pairing, or what there is to stream.
+fn game_part<'a>(v: &View<'a>, name: &'a str, game: &'a Game) -> Element<'a, Message> {
+    let p = PALETTE;
+    match game {
+        Game::None => space().into(),
+        Game::Looking { .. } => widgets::working(format!("Asking Sunshine on {name} what it offers…")),
+        Game::Pairing { pin, .. } => column![
+            styled(format!("This device has to pair with Sunshine on {name} first. In Sunshine's web page there, open PIN and enter:"), ts::BODY),
+            container(spaced(pin, ts::CODE_PAIRING)).center_x(Length::Fill),
+            widgets::working("Waiting for it to be entered…"),
+        ]
+        .spacing(sp::S3)
+        .into(),
+        Game::Apps { apps, .. } if apps.is_empty() => {
+            styled(format!("Sunshine on {name} offers nothing to stream. Add an app in its web page, then try again."), ts::BODY).into()
+        }
+        Game::Apps { apps, at, .. } => {
+            let rows = apps.iter().enumerate().map(|(i, app)| {
+                let corners = widgets::row_corners(i, apps.len());
+                widgets::row_button(styled(app.as_str(), ts::BODY), size::ROW_HEIGHT, sp::S3, corners, i == *at, false, Some(Message::App(i)))
+            });
+            let list = container(widgets::list(rows)).width(Length::Fill).style(filled(p.surface, None, radius::MD));
+            column![muted("Stream"), widgets::focus_ring(list, radius::MD, v.model.focus == Some(Control::Apps))].spacing(sp::S2).into()
+        }
+        Game::Failed { why, .. } => widgets::alert(why, ts::BODY),
+    }
 }
 
 /// One below the other, as many as there is room for.
@@ -498,6 +575,10 @@ fn end<'a>(v: &View<'a>, session: &Tile) -> Element<'a, Message> {
     if session.open == Open::Rebase {
         let body = vec!["Nothing changes on your machines.".to_owned()];
         return widgets::dialog("Close Rebase?".to_owned(), body, vec![press("Cancel", Control::Cancel), main("Close Rebase")]);
+    }
+    if let Open::Game(stream) = &session.open {
+        let body = vec![format!("The stream of {} closes here. Sunday doesn't quit it on {name}.", stream.app)];
+        return widgets::dialog(format!("End the Game streaming session on {name}?"), body, vec![press("Cancel", Control::Cancel), main("End session")]);
     }
     let body = if session.state == State::Connected {
         vec![format!("The terminal closes, and what runs in it on {name} stops."), format!("Nothing else on {name} changes.")]

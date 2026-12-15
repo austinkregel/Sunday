@@ -33,6 +33,10 @@ config BR2_PACKAGE_SUNDAY_UI
 	# Keeps the brightness that was chosen (D30)
 	select BR2_PACKAGE_SYSTEMD_BACKLIGHT
 	select BR2_PACKAGE_REBASE # Home offers it (D29)
+	# Home pairs with Sunshine and streams games with it (D38). Its own
+	# dependencies that nothing here selects:
+	depends on BR2_PACKAGE_HAS_LIBEGL && BR2_PACKAGE_HAS_LIBGLES
+	select BR2_PACKAGE_MOONLIGHT_EMBEDDED
 	help
 	  Sunday's own screens (ui/ in this tree), built with the gpu
 	  renderer and started full screen under Cage on tty1. With it

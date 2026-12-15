@@ -1385,7 +1385,7 @@ while it doesn't run. From Rebase, a Home button shows Home's console with login
 `SwitchTo`, as Ctrl+Alt+F1 does, and Rebase stays as it is.
 
 Unlike a terminal, Rebase knows nothing of sessions. `sunday-ui connect` stays as the parent
-of its Cage, tells Home how it is, and ends it when Home says so (`ui/src/session/rebase.rs`).
+of its Cage, tells Home how it is, and ends it when Home says so (`ui/src/session/program.rs`).
 So Rebase needs nothing of the protocol between Home and its sessions, and a crash of it is
 still said on Home. If the parent ends, the kernel ends Cage too. The price is one more small
 process while Rebase runs.
@@ -1758,8 +1758,50 @@ FFmpeg's libavdevice, libavformat, libavfilter and libswresample are switched of
 `127.0.0.1:47989` and reports `address` (the one the machine reaches its server from), `port`,
 `hostname` and `gamestreamVersion`. The server passes capabilities through as they are.
 
-**Still to do:** pairing (Sunday shows the PIN to type into Sunshine), the Game session on its
-own console as Rebase is (D29), gamepads, and measuring CPU use and delay on the device.
+**Still to do:** gamepads, a Settings group for the stream, and measuring CPU use and delay on the
+device. Pairing and the Game session are D38.
+
+## D38: Pairing with Sunshine, and the Game session (2026-12-15)
+
+**User decisions (2026-12-15):** pairing belongs to each person, not to the device: somebody
+else who signs in here pairs again. The stream starts at 1920x1080 and 60 frames a second, for
+now. The address comes from compute-agent (D37), never typed.
+
+**Two of moonlight-embedded's ways are worked around** (`ui/src/moonlight.rs`). PROVEN by
+reading 2.7.1's source:
+- The PIN that it makes comes from `random()`, which nothing in it seeds (`src/main.c:401`; no
+  `srand` anywhere), so every device would show the same ones. Sunday makes the PIN from the
+  kernel's randomness and passes it with `-pin`.
+- `pair` ends with status 0 when pairing fails (`src/main.c:405-409`). Whether it worked is
+  asked with `list` afterwards, which ends with an error unless the device is paired
+  (`pair_check`, `src/main.c:231`). What it writes on its error output is shown as the reason.
+- Nothing in it limits how long it waits for an answer (no timeout in `libgamestream/http.c`):
+  `list` is given 15 seconds. Pairing isn't: it waits for a person, and Home stops it.
+
+**Each person's keys** are in `moonlight/<hash>` in the state directory, where `<hash>` is the
+first 16 bytes of the SHA-256 of their email, so the email isn't in the name. A powerwash forgets
+them with the rest of `/var`. Keys of people who signed in here before stay until then. Which
+machines a person's keys are paired with is in `paired.json` there, so Sunday knows when to pair.
+If Sunshine has forgotten the device, `list` fails, and the picker offers "Pair again".
+
+**Home** (`ui/src/games.rs`, a thread of its own). A machine whose agent reports `sunshine`
+enabled has a Game button, and the picker (SessionPicker) has Game streaming as a kind, after
+Terminal. Choosing it asks what the machine offers. If this person's keys aren't paired with it,
+the picker shows the PIN in the design's `code-pairing` style and waits; closing the picker
+stops pairing. Then it lists the apps, and Open streams the chosen one. A machine without
+terminals, as Windows machines are, has only that kind.
+
+**The session** is like Rebase's (D29): `sunday-ui connect` stays as the parent of Cage, with
+`moonlight stream -1080 -fps 60 -app <app> -keydir <keys> <address> -port <port>` inside
+(`ui/src/session/program.rs`). Ending it from Home ends the stream. Moonlight isn't told to quit
+the app on the machine. Its own key to end the stream is Ctrl+Alt+Shift+Q.
+
+**Checked on a build host (2026-12-15),** in a network namespace of its own with the real server,
+compute-agent 0.0.60, a stand-in for Sunshine's `serverinfo` and a stand-in for `moonlight`: the
+Game button, the PIN, the list after the PIN was "typed", and the stream started with the
+arguments above for the chosen app. The unit tests run the pairing and listing against stand-ins
+that fail in each of the ways above. Not yet on the device, nor with the real moonlight and
+Sunshine.
 
 ## Open questions
 

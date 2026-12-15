@@ -3,7 +3,7 @@
 
 use iced::font::{Family, Weight};
 use iced::widget::text::LineHeight;
-use iced::widget::{Column, Container, Text, column, container, space, text};
+use iced::widget::{Column, Container, Row, Text, column, container, space, text};
 use iced::{Alignment, Border, Color, Font, Theme, theme};
 
 pub mod tokens {
@@ -101,6 +101,13 @@ pub fn styled_weight<'a>(content: impl text::IntoFragment<'a>, style: TextStyle,
 
 pub fn styled<'a>(content: impl text::IntoFragment<'a>, style: TextStyle) -> Text<'a> {
     styled_weight(content, style, style.weight)
+}
+
+/// Text with letter spacing, which the renderer lacks: each character apart, as far from the
+/// next as the style asks. Only for short text that doesn't wrap, such as a code.
+pub fn spaced<'a, M: 'a>(content: &str, style: TextStyle) -> Row<'a, M> {
+    let plain = TextStyle { letter_spacing_em: 0.0, ..style };
+    Row::with_children(content.chars().map(|c| styled(c.to_string(), plain).into())).spacing(style.size * style.letter_spacing_em)
 }
 
 /// iced draws a border over the padding instead of beside it; adding the border

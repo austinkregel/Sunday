@@ -4,10 +4,11 @@
 //! and to end one (Dialog). model.rs decides when each is there.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use crate::server::Machine;
-use crate::session::{Login, Open, Order, SLOTS, State};
+use crate::session::{Kind, Login, Open, Order, SLOTS, State, Stream};
 use crate::sessions::{Command, Event, Handle};
 
 /// Tiles side by side in the strip.
@@ -67,10 +68,36 @@ impl Stop {
 /// What lies over Home.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Sheet {
-    /// The session to open on this machine, and the account to do it as.
-    Open { machine: String, account: String, problem: Option<String> },
+    /// The session to open on this machine: a terminal, with the account to open it as, or a
+    /// game.
+    Open { machine: String, kind: Kind, account: String, problem: Option<String>, game: Game },
     /// Whether to end this one.
     End(u8),
+}
+
+/// How far the picker is with a game.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Game {
+    /// Nothing is asked: the picker is on terminals.
+    None,
+    /// Asking what the machine offers. `pin` is for pairing, if it comes to that.
+    Looking { job: u64, pin: String },
+    /// The PIN is to be typed into Sunshine.
+    Pairing { job: u64, pin: String },
+    /// What it offers, and the one the keyboard is on.
+    Apps { keys: PathBuf, apps: Vec<String>, at: usize },
+    /// `was_paired`: Sunshine may have forgotten this device, and pairing again would help.
+    Failed { why: String, was_paired: bool },
+}
+
+impl Game {
+    /// The work that Home waits for.
+    pub fn job(&self) -> Option<u64> {
+        match self {
+            Game::Looking { job, .. } | Game::Pairing { job, .. } => Some(*job),
+            Game::None | Game::Apps { .. } | Game::Failed { .. } => None,
+        }
+    }
 }
 
 /// The buttons in a machine's row.
@@ -80,11 +107,13 @@ pub enum RowButton {
     Account,
     /// Opens the terminal, shows it, or stops it from being opened.
     Terminal,
+    /// The same for a game, which is chosen first.
+    Game,
 }
 
-/// What a machine's row can do about its terminal.
+/// What a machine's row can do about its terminal, or its game.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Terminal<'a> {
+pub enum OnMachine<'a> {
     /// None is open on it.
     None,
     Opening(u8),
@@ -109,8 +138,9 @@ pub struct Desk {
     tiles: BTreeMap<u8, Tile>,
     /// The consoles with a session's program on them.
     taken: BTreeSet<u8>,
-    /// Why the last session on a machine couldn't be opened, and under `None`, Rebase.
-    failures: HashMap<Option<String>, String>,
+    /// Why the last session of a kind on a machine couldn't be opened, and under `None`,
+    /// Rebase.
+    failures: HashMap<Option<(String, Kind)>, String>,
     /// The account last used on each machine.
     pub accounts: BTreeMap<String, String>,
     pub sheet: Option<Sheet>,
@@ -142,7 +172,7 @@ impl Desk {
                 self.taken = running.into_iter().collect();
             }
             Event::Report { slot, report } => {
-                let machine = report.open.machine().map(str::to_owned);
+                let place = report.open.place();
                 let before = self.tiles.remove(&slot);
                 // What it says on its way out is no news.
                 if before.as_ref().is_some_and(|tile| tile.next) {
@@ -154,13 +184,13 @@ impl Desk {
                     (State::Finished, None) => return,
                     (State::Finished, Some(why)) => State::Ended { why: why.clone() },
                     (State::Failed { why }, None) => {
-                        self.failures.insert(machine, why);
+                        self.failures.insert(place, why);
                         return;
                     }
                     (State::Failed { why }, Some(_)) => State::Ended { why },
                     (state, _) => state,
                 };
-                self.failures.remove(&machine);
+                self.failures.remove(&place);
                 self.tiles.insert(slot, Tile { open: report.open, started: report.started, state, unsaved: report.unsaved, ended, next: false });
             }
             Event::Gone(slot) => {
@@ -173,12 +203,12 @@ impl Desk {
                 } else if tile.has_begun() {
                     self.tiles.insert(slot, Tile { state: State::Ended { why: STOPPED.to_owned() }, unsaved: Vec::new(), ended: None, ..tile });
                 } else {
-                    self.failures.insert(tile.open.machine().map(str::to_owned), STOPPED.to_owned());
+                    self.failures.insert(tile.open.place(), STOPPED.to_owned());
                 }
             }
             Event::NotShown { slot, why } => {
                 if let Some(tile) = self.tiles.get(&slot) {
-                    self.failures.insert(tile.open.machine().map(str::to_owned), format!("Sunday can't show it: {why}"));
+                    self.failures.insert(tile.open.place(), format!("Sunday can't show it: {why}"));
                 }
             }
         }
@@ -196,7 +226,7 @@ impl Desk {
         self.tiles.insert(slot, tile);
     }
 
-    /// The sessions with something to show: Rebase first, then the terminals.
+    /// The sessions with something to show: Rebase first, then those on machines.
     pub fn tiles(&self) -> impl Iterator<Item = (u8, &Tile)> {
         let terminals = self.tiles.iter().filter(|(_, tile)| tile.open != Open::Rebase).map(|(slot, tile)| (*slot, tile));
         self.rebase().into_iter().chain(terminals).filter(|(_, tile)| tile.has_begun())
@@ -236,19 +266,28 @@ impl Desk {
         self.tiles().filter(|(_, tile)| !tile.has_ended()).count()
     }
 
-    pub fn terminal(&self, machine: &str) -> Terminal<'_> {
-        match self.tiles.iter().find(|(_, tile)| tile.open.machine() == Some(machine) && !tile.has_ended()) {
-            Some((slot, tile)) if tile.state == State::Connecting => Terminal::Opening(*slot),
-            Some((slot, _)) => Terminal::Running(*slot),
-            None => self.failures.get(&Some(machine.to_owned())).map_or(Terminal::None, |why| Terminal::Failed(why)),
+    pub fn terminal(&self, machine: &str) -> OnMachine<'_> {
+        self.on(machine, Kind::Terminal)
+    }
+
+    pub fn game(&self, machine: &str) -> OnMachine<'_> {
+        self.on(machine, Kind::Game)
+    }
+
+    pub fn on(&self, machine: &str, kind: Kind) -> OnMachine<'_> {
+        let here = |tile: &Tile| tile.open.machine() == Some(machine) && tile.open.kind() == Some(kind) && !tile.has_ended();
+        match self.tiles.iter().find(|(_, tile)| here(tile)) {
+            Some((slot, tile)) if tile.state == State::Connecting => OnMachine::Opening(*slot),
+            Some((slot, _)) => OnMachine::Running(*slot),
+            None => self.failures.get(&Some((machine.to_owned(), kind))).map_or(OnMachine::None, |why| OnMachine::Failed(why)),
         }
     }
 
     /// Where a machine belongs in the list: those with sessions first, then those that are
     /// there.
     pub fn standing(&self, machine: &Machine) -> u8 {
-        match self.terminal(machine.id()) {
-            Terminal::Running(_) => 0,
+        match (self.terminal(machine.id()), self.game(machine.id())) {
+            (OnMachine::Running(_), _) | (_, OnMachine::Running(_)) => 0,
             _ if machine.connected => 1,
             _ => 2,
         }
@@ -276,9 +315,23 @@ impl Desk {
             }
             self.reconnect(slot);
         } else if let Some(slot) = self.free() {
-            self.failures.remove(&Some(machine.id().to_owned()));
+            self.failures.remove(&Some((machine.id().to_owned(), Kind::Terminal)));
             let login = Login { machine: machine.id().to_owned(), name: machine.name().to_owned(), user: account, resume: None };
             self.begin(slot, Tile { open: Open::Terminal(login), started: None, state: State::Connecting, unsaved: Vec::new(), ended: None, next: false });
+        }
+    }
+
+    /// Streams a game. Nothing happens without a free console; `free` says so before.
+    pub fn open_game(&mut self, stream: Stream) {
+        // One that ended on the same machine is taken up again, on the console it has.
+        let ended = self.tiles.iter_mut().find(|(_, tile)| tile.open.place() == Some((stream.machine.clone(), Kind::Game)) && tile.has_ended());
+        if let Some((slot, tile)) = ended {
+            let slot = *slot;
+            tile.open = Open::Game(stream);
+            self.reconnect(slot);
+        } else if let Some(slot) = self.free() {
+            self.failures.remove(&Some((stream.machine.clone(), Kind::Game)));
+            self.begin(slot, Tile { open: Open::Game(stream), started: None, state: State::Connecting, unsaved: Vec::new(), ended: None, next: false });
         }
     }
 
@@ -413,15 +466,24 @@ impl Desk {
     }
 
     /// The buttons of a row that do something now, from left to right. The account is there
-    /// to change once there is one; before that, Terminal asks for it.
+    /// to change once there is one; before that, Terminal asks for it. Game is there for a
+    /// machine with Sunshine.
     pub fn buttons(&self, machine: &Machine) -> Vec<RowButton> {
-        match self.terminal(machine.id()) {
-            _ if !self.ready() => vec![],
-            Terminal::Opening(_) | Terminal::Running(_) => vec![RowButton::Terminal],
-            Terminal::None | Terminal::Failed(_) if !can_open(machine) => vec![],
-            Terminal::None | Terminal::Failed(_) if self.accounts.contains_key(machine.id()) => vec![RowButton::Account, RowButton::Terminal],
-            Terminal::None | Terminal::Failed(_) => vec![RowButton::Terminal],
+        if !self.ready() {
+            return vec![];
         }
+        let mut buttons = match self.terminal(machine.id()) {
+            OnMachine::Opening(_) | OnMachine::Running(_) => vec![RowButton::Terminal],
+            OnMachine::None | OnMachine::Failed(_) if !can_open(machine) => vec![],
+            OnMachine::None | OnMachine::Failed(_) if self.accounts.contains_key(machine.id()) => vec![RowButton::Account, RowButton::Terminal],
+            OnMachine::None | OnMachine::Failed(_) => vec![RowButton::Terminal],
+        };
+        match self.game(machine.id()) {
+            OnMachine::Opening(_) | OnMachine::Running(_) => buttons.push(RowButton::Game),
+            OnMachine::None | OnMachine::Failed(_) if can_stream(machine) => buttons.push(RowButton::Game),
+            OnMachine::None | OnMachine::Failed(_) => {}
+        }
+        buttons
     }
 
     /// How far down the list the keyboard is, from 0 to 1.
@@ -475,16 +537,21 @@ impl Desk {
         self.in_row = button;
     }
 
-    /// Opens the picker for a machine.
-    pub fn ask(&mut self, machine: &Machine) {
+    /// Opens the picker for a machine, on a kind of session.
+    pub fn ask(&mut self, machine: &Machine, kind: Kind) {
         let account = self.accounts.get(machine.id()).cloned().unwrap_or_default();
-        self.sheet = Some(Sheet::Open { machine: machine.id().to_owned(), account, problem: None });
+        self.sheet = Some(Sheet::Open { machine: machine.id().to_owned(), kind, account, problem: None, game: Game::None });
     }
 }
 
 /// Whether the machine is there and lets Sunday open a terminal.
 pub fn can_open(machine: &Machine) -> bool {
     machine.connected && machine.terminal().is_ok()
+}
+
+/// Whether the machine is there and streams games.
+pub fn can_stream(machine: &Machine) -> bool {
+    machine.connected && machine.sunshine().is_some_and(|sunshine| sunshine.is_ok())
 }
 
 #[cfg(test)]
@@ -541,18 +608,18 @@ pub mod tests {
         let Ok(Command::Open { slot: 2, open }) = commands.try_recv() else { panic!() };
         let open = login(open);
         assert_eq!((open.machine.as_str(), open.user.as_str(), open.resume), ("studio", "ada", None));
-        assert_eq!(desk.terminal("studio"), Terminal::Opening(2));
+        assert_eq!(desk.terminal("studio"), OnMachine::Opening(2));
         assert_eq!(desk.tiles().count(), 0, "there is nothing to switch to yet");
 
         said(&mut desk, 2, "studio", Some(1), State::Connected);
-        assert_eq!((desk.terminal("studio"), desk.running()), (Terminal::Running(2), 1));
+        assert_eq!((desk.terminal("studio"), desk.running()), (OnMachine::Running(2), 1));
         desk.choose(Stop::Session(2));
         assert_eq!(commands.try_recv(), Ok(Command::Show(2)));
 
         desk.end(2);
         assert_eq!(commands.try_recv(), Ok(Command::Tell { slot: 2, order: Order::End }));
         said(&mut desk, 2, "studio", Some(1), State::Finished);
-        assert_eq!(desk.terminal("studio"), Terminal::None);
+        assert_eq!(desk.terminal("studio"), OnMachine::None);
         assert_eq!(desk.free(), Some(3), "its program has the console still");
         desk.hear(Event::Gone(2));
         assert_eq!(desk.free(), Some(2));
@@ -565,15 +632,15 @@ pub mod tests {
         said(&mut desk, 2, "studio", None, State::Connecting);
         said(&mut desk, 2, "studio", None, State::Failed { why: "no answer".into() });
         desk.hear(Event::Gone(2));
-        assert_eq!(desk.terminal("studio"), Terminal::Failed("no answer"));
+        assert_eq!(desk.terminal("studio"), OnMachine::Failed("no answer"));
         assert_eq!(desk.tiles().count(), 0);
 
         // It is forgotten at the next try. One that dies says nothing itself.
         commands.try_recv().unwrap();
         desk.open(&machine("studio"), "ada".into());
-        assert_eq!(desk.terminal("studio"), Terminal::Opening(2));
+        assert_eq!(desk.terminal("studio"), OnMachine::Opening(2));
         desk.hear(Event::Gone(2));
-        assert_eq!(desk.terminal("studio"), Terminal::Failed(STOPPED));
+        assert_eq!(desk.terminal("studio"), OnMachine::Failed(STOPPED));
     }
 
     #[test]
@@ -584,7 +651,7 @@ pub mod tests {
         assert_eq!(slot, 3);
         said(&mut desk, 3, "studio", Some(1), ended("no answer"));
         assert_eq!((desk.running(), desk.tiles().count()), (1, 2));
-        assert_eq!(desk.terminal("studio"), Terminal::None, "another can be opened");
+        assert_eq!(desk.terminal("studio"), OnMachine::None, "another can be opened");
 
         // Its program waits for somebody to have read why, so it has to go first.
         desk.choose(Stop::Reconnect(3));
@@ -594,7 +661,7 @@ pub mod tests {
         desk.hear(Event::Gone(3));
         let Ok(Command::Open { slot: 3, open }) = commands.try_recv() else { panic!() };
         assert_eq!(login(open).resume.as_deref(), Some("t1"));
-        assert_eq!((desk.terminal("studio"), desk.tiles().count()), (Terminal::Opening(3), 2), "the tile stays");
+        assert_eq!((desk.terminal("studio"), desk.tiles().count()), (OnMachine::Opening(3), 2), "the tile stays");
 
         // Cancelled while it waits, it is the ended one again.
         desk.hear(Event::Report { slot: 3, report: report("studio", Some(1), ended("later")) });
@@ -650,7 +717,7 @@ pub mod tests {
         assert_eq!((desk.free(), desk.running()), (Some(3), 0));
         let lost = State::Reconnecting { since: 5, why: "no answer".into() };
         said(&mut desk, 4, "studio", Some(1), lost);
-        assert_eq!(desk.terminal("studio"), Terminal::Running(4));
+        assert_eq!(desk.terminal("studio"), OnMachine::Running(4));
         desk.end(4);
         assert_eq!(commands.try_recv(), Ok(Command::Tell { slot: 4, order: Order::Close }), "the machine can't hear");
         desk.hear(Event::Gone(2));
@@ -693,7 +760,7 @@ pub mod tests {
         desk.choose(Stop::Reconnect(3));
         assert_eq!(commands.try_recv(), Ok(Command::Open { slot: 3, open: Open::Rebase }));
         // Machines know nothing of it.
-        assert_eq!(desk.terminal("studio"), Terminal::Running(2));
+        assert_eq!(desk.terminal("studio"), OnMachine::Running(2));
     }
 
     #[test]

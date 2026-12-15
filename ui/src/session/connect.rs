@@ -1,4 +1,4 @@
-//! `sunday-ui connect <slot>`: a session from its start. Rebase's is in rebase.rs. A
+//! `sunday-ui connect <slot>`: a session from its start. Rebase's and a game's are in program.rs. A
 //! terminal's is this until there is something to show. Home
 //! keeps the screen meanwhile, and says what went wrong if nothing comes of it.
 //!
@@ -13,7 +13,7 @@ use sunday_kit::terminal::{self, Which, Wish};
 
 use super::control::{self, Control};
 use super::link::mailbox;
-use super::{Login, Open, Report, State, console, rebase, socket};
+use super::{Login, Open, Report, State, console, program, socket};
 use crate::account::Access;
 use crate::threads::AbortOnPanic;
 
@@ -35,7 +35,7 @@ pub fn run(slot: &str, access: impl FnOnce() -> Access) {
     };
     let login = match open {
         Open::Terminal(login) => login,
-        Open::Rebase => return rebase::run(slot, listener, home),
+        open @ (Open::Rebase | Open::Game(_)) => return program::run(slot, listener, home, open),
     };
     log::info!("terminal on {} as {}", login.name, login.user);
     let access = access();

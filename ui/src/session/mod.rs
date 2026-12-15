@@ -1,5 +1,5 @@
-//! Sessions: terminals on the person's machines, and Rebase, each full screen on a virtual console of its
-//! own (docs/decisions.md D8, D28).
+//! Sessions: terminals on the person's machines, games streamed from them, and Rebase, each full
+//! screen on a virtual console of its own (docs/decisions.md D8, D28, D38).
 //!
 //! A session is a program apart from Home, so either can end without the other. systemd
 //! holds a socket for each console, `SUNDAY_RUN/sunday-sessions/<slot>`. Connecting to it
@@ -9,11 +9,13 @@
 
 pub mod connect;
 pub mod control;
-mod rebase;
+mod program;
 
 use std::io::Write;
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
+
+use sunday_kit::server::Sunshine;
 
 use serde::{Deserialize, Serialize};
 pub use sunday_kit::{console, link};
@@ -66,7 +68,15 @@ pub enum Order {
 #[serde(rename_all = "snake_case")]
 pub enum Open {
     Terminal(Login),
+    Game(Stream),
     Rebase,
+}
+
+/// The sessions there can be on a machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Terminal,
+    Game,
 }
 
 impl Open {
@@ -74,17 +84,45 @@ impl Open {
     pub fn machine(&self) -> Option<&str> {
         match self {
             Open::Terminal(login) => Some(&login.machine),
+            Open::Game(stream) => Some(&stream.machine),
             Open::Rebase => None,
         }
+    }
+
+    pub fn kind(&self) -> Option<Kind> {
+        match self {
+            Open::Terminal(_) => Some(Kind::Terminal),
+            Open::Game(_) => Some(Kind::Game),
+            Open::Rebase => None,
+        }
+    }
+
+    /// The machine and the kind, for one on a machine.
+    pub fn place(&self) -> Option<(String, Kind)> {
+        self.machine().map(str::to_owned).zip(self.kind())
     }
 
     /// What it is called.
     pub fn name(&self) -> &str {
         match self {
             Open::Terminal(login) => &login.name,
+            Open::Game(stream) => &stream.name,
             Open::Rebase => "Rebase",
         }
     }
+}
+
+/// An app streamed from a machine, with Moonlight (src/moonlight.rs).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stream {
+    /// The machine, as the server knows it, and as people do.
+    pub machine: String,
+    pub name: String,
+    pub sunshine: Sunshine,
+    /// As Sunshine names it.
+    pub app: String,
+    /// The person's Moonlight keys, paired with it.
+    pub keys: PathBuf,
 }
 
 /// A terminal to open.

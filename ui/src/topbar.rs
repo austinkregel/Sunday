@@ -1,6 +1,4 @@
 //! The top bar every screen starts with (the TopBar component).
-//!
-//! Left out until something backs it: the Settings button.
 
 use iced::font::Weight;
 use iced::widget::{button, container, row, space};
@@ -21,8 +19,8 @@ const ITEM_HEIGHT: f32 = 28.0;
 const ITEM_GAP: f32 = 6.0;
 pub const ICON: f32 = 18.0;
 
-/// The bar: what is showing on the left; the network, the battery, the clock and the power
-/// menu on the right.
+/// The bar: what is showing on the left; the network, the battery, the clock, Settings and the
+/// power menu on the right.
 pub fn view<'a>(here: Element<'a, Message>, clock: &'a str, battery: News, model: &'a Model) -> Element<'a, Message> {
     let mut bar = row![here, space().width(Length::Fill)]
         .spacing(sp::S4)
@@ -34,6 +32,9 @@ pub fn view<'a>(here: Element<'a, Message>, clock: &'a str, battery: News, model
         bar = bar.push(battery_item(reading, matches!(battery.notice, Some(Notice::Ending(..)))));
     }
     bar = bar.push(pressed(styled_weight(clock, ts::CAPTION, Weight::Semibold), model.zones.ask.is_some(), model, Control::Clock));
+    if model.signed_in() {
+        bar = bar.push(settings_item(model));
+    }
     if model.lock.is_known() {
         bar = bar.push(power_item(model));
     }
@@ -74,7 +75,7 @@ pub fn signal_icon(signal: Signal) -> Icon {
 }
 
 /// The network item's icon and label. The design has no word or icon for a cable yet.
-fn network_state(wifi: &Wifi) -> (Option<Icon>, &str) {
+pub fn network_state(wifi: &Wifi) -> (Option<Icon>, &str) {
     match wifi.network() {
         Some(network) => (Some(signal_icon(network.signal)), &network.name),
         None if wifi.cable() => (None, "Wired network"),
@@ -88,6 +89,12 @@ fn network_item(model: &Model) -> Element<'_, Message> {
     let (glyph, label) = network_state(&model.wifi);
     let here = model.wifi.screen().is_some();
     pressed(inside(glyph.map(|g| icon(g, ICON, PALETTE.ink)), styled(label, ts::CAPTION)), here, model, Control::Network)
+}
+
+/// Opens Settings. While they are showing, it has their fill and does nothing.
+fn settings_item(model: &Model) -> Element<'_, Message> {
+    let inside = inside(Some(icon(Icon::Settings, ICON, PALETTE.ink)), styled("Settings", ts::CAPTION));
+    pressed(inside, model.shown_settings().is_some(), model, Control::Settings)
 }
 
 /// Opens the power menu.

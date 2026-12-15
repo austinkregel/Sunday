@@ -44,10 +44,14 @@ pub struct View<'a> {
     pub now: Timestamp,
 }
 
+/// Where the top bar says you are, on Home and on Settings.
+pub fn here<'a>(model: &Model) -> Element<'a, Message> {
+    row![kbd("F1", true), styled("Home", ts::LABEL), running(model.desk.running())].spacing(sp::S2).align_y(Alignment::Center).into()
+}
+
 pub fn view<'a>(v: View<'a>) -> Element<'a, Message> {
-    let here = row![kbd("F1", true), styled("Home", ts::LABEL), running(v.model.desk.running())].spacing(sp::S2).align_y(Alignment::Center);
     let home = column![
-        topbar::view(here.into(), v.clock_label, v.battery, v.model),
+        topbar::view(here(v.model), v.clock_label, v.battery, v.model),
         main(&v),
         space().height(sp::S6),
         container(iced::widget::Row::from_vec(hints(v.model)).spacing(sp::S6)).center_x(Length::Fill),

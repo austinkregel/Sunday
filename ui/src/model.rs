@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 
-use crate::cues::{self, Cue};
+use crate::cues::{self, Cue, Family};
 use crate::desk::{self, Desk, RowButton, Sheet, Stop, Terminal, Towards};
 use crate::guard;
 use crate::join::{Row, Screen, Step as RowStep, Wifi};
@@ -16,6 +16,7 @@ use crate::server::{Machine, Server};
 use crate::sessions;
 use crate::signin::Step;
 use crate::session::State;
+use crate::settings::{self, Appearance, Families, Group, Item, Open, Page};
 use crate::wifi::{self, JoinError};
 use crate::worker::{Command, Event, Handle};
 use crate::volume::Volume;
@@ -35,6 +36,10 @@ pub enum Control {
     Network,
     /// The clock there, which asks for the time zone.
     Clock,
+    /// Opens Settings, from the top bar.
+    Settings,
+    /// A group of rows on a settings page; the arrow keys move inside it.
+    Rows(Group),
     /// The text field; no screen has two.
     Field,
     /// Shows or hides the password in the field.
@@ -162,6 +167,11 @@ pub struct Model {
     pub cues: Vec<Cue>,
     /// A server to check before it is kept, until it is taken from here.
     pub check: Option<Server>,
+    pub settings: Option<Open>,
+    pub appearance: Appearance,
+    pub families: Families,
+    /// What Play buttons asked to hear, whichever families are on, until it is taken from here.
+    pub samples: Vec<Cue>,
     battery: cues::Battery,
     sounded: Sounded,
 }
@@ -176,7 +186,7 @@ struct Sounded {
 }
 
 impl Model {
-    pub fn new(zones: Zones, volume: Volume) -> Model {
+    pub fn new(zones: Zones, volume: Volume, appearance: Appearance, families: Families) -> Model {
         Model {
             phase: Phase::Starting,
             focus: None,
@@ -196,6 +206,10 @@ impl Model {
             volume_until: None,
             cues: Vec::new(),
             check: None,
+            settings: None,
+            appearance,
+            families,
+            samples: Vec::new(),
             battery: cues::Battery::default(),
             sounded: Sounded::default(),
         }
@@ -251,8 +265,9 @@ impl Model {
         if self.zones.ask.is_some() {
             return top.chain([Power, Close, Field]).collect();
         }
-        // The clock on a locked device is its owner's.
-        let top = top.chain(self.lock.is_open().then_some(Clock)).chain([Power]);
+        // The clock on a locked device is its owner's, and so are the settings.
+        let settings = (self.signed_in() && self.settings.is_none()).then_some(Settings);
+        let top = top.chain(self.lock.is_open().then_some(Clock)).chain(settings).chain([Power]);
         if self.locked_screen() {
             return top.chain([Anew]).chain(self.lock.key.stopped.is_some().then_some(Retry)).collect();
         }
@@ -265,6 +280,9 @@ impl Model {
                 Sheet::Open { .. } if self.refusal().is_none() => vec![Choice, Field, Open],
                 Sheet::Open { .. } => vec![Cancel],
             };
+        }
+        if let Some(open) = self.shown_settings() {
+            return top.chain([Close]).chain(open.page.groups(self.wifi.known()).into_iter().map(Rows)).collect();
         }
         let no_network = self.wifi.no_network();
         let of_phase: &[Control] = match &self.phase {
@@ -293,6 +311,16 @@ impl Model {
         top.chain(known).chain(of_phase).chain(lists.iter().copied()).collect()
     }
 
+    /// Home is open to someone who has signed in.
+    pub fn signed_in(&self) -> bool {
+        self.lock.is_open() && matches!(self.phase, Phase::Home { .. })
+    }
+
+    /// Settings, unless something lies over them.
+    pub fn shown_settings(&self) -> Option<&Open> {
+        self.settings.as_ref().filter(|_| self.signed_in() && self.wifi.screen().is_none() && self.zones.ask.is_none())
+    }
+
     /// The device is locked, and a key that is known here opens it.
     pub fn locked_screen(&self) -> bool {
         self.lock.is_locked() && matches!(self.phase, Phase::Home { .. })
@@ -316,7 +344,7 @@ impl Model {
 
     /// What lies over Home, unless the Wi-Fi screens lie over both.
     pub fn sheet(&self) -> Option<&Sheet> {
-        self.desk.sheet.as_ref().filter(|_| self.lock.is_open() && self.wifi.screen().is_none() && self.zones.ask.is_none() && matches!(self.phase, Phase::Home { .. }))
+        self.desk.sheet.as_ref().filter(|_| self.signed_in() && self.settings.is_none() && self.wifi.screen().is_none() && self.zones.ask.is_none())
     }
 
     /// The machine the picker is for.
@@ -367,6 +395,7 @@ impl Model {
                 _ if self.lock.menu.is_some() => controls.first().copied(),
                 _ if self.wifi.screen().is_some() => [Field, Networks, Cancel].into_iter().find(|c| controls.contains(c)),
                 _ if self.zones.ask.is_some() => Some(Field),
+                _ if self.shown_settings().is_some() => controls.iter().copied().find(|c| matches!(c, Rows(_))).or(Some(Close)),
                 Phase::Email { .. } | Phase::Server { checking: false, .. } => Some(Field),
                 Phase::Key(_) => [ChooseNetwork, Retry].into_iter().find(|c| controls.contains(c)),
                 Phase::Home { .. } if self.locked_screen() => controls.contains(&Retry).then_some(Retry),
@@ -425,7 +454,11 @@ impl Model {
         if matches!(self.desk.sheet, Some(Sheet::Open { .. })) && self.wifi.screen().is_none() && self.picked().is_none() {
             self.desk.sheet = None;
         }
-        if self.desk.sheet.is_none() && self.lock.menu.is_none() && self.zones.ask.is_none() && self.beneath.is_some() {
+        // Settings belong to whoever signed in, and only while they are in.
+        if !matches!(self.phase, Phase::Home { .. }) {
+            self.settings = None;
+        }
+        if self.desk.sheet.is_none() && self.lock.menu.is_none() && self.zones.ask.is_none() && self.wifi.screen().is_none() && self.beneath.is_some() {
             self.focus = self.beneath.take();
         }
         // The rows stay where they are while the keyboard is among them.
@@ -762,6 +795,7 @@ impl Model {
                 // These are for the text.
                 _ => {}
             },
+            Some(Control::Rows(group)) => self.step_rows(group, towards),
             Some(Control::Sessions) => self.desk.step_tiles(towards),
             Some(Control::Machines) => {
                 if let Phase::Home { list: Some(list) } = &self.phase {
@@ -805,10 +839,101 @@ impl Model {
         if self.lock.menu.take().is_some() {
         } else if self.wifi.screen().is_some() {
             self.wifi.back();
-        } else if self.zones.ask.take().is_none() {
-            self.desk.sheet = None;
+        } else if self.zones.ask.take().is_some() || self.desk.sheet.take().is_some() {
+        } else if let Some(open) = &mut self.settings {
+            match open.page.up() {
+                Some((group, item)) => {
+                    open.go(Page::Main);
+                    open.at(group, item);
+                    self.focus = Some(Control::Rows(group));
+                }
+                None => {
+                    self.settings = None;
+                    self.focus = Some(Control::Settings);
+                }
+            }
         }
         self.settle();
+    }
+
+    /// The arrow keys in a group of settings.
+    fn step_rows(&mut self, group: Group, towards: Towards) {
+        let Some(open) = &mut self.settings else { return };
+        let to = match (open.item(group), towards) {
+            (Item::Volume, Towards::Left) => return self.volume.set(self.volume.percent().saturating_sub(10)),
+            (Item::Volume, Towards::Right) => return self.volume.set((self.volume.percent() + 10).min(100)),
+            (Item::Volume, Towards::First) => return self.volume.set(0),
+            (Item::Volume, Towards::Last) => return self.volume.set(100),
+            (Item::Family(_), Towards::Left | Towards::Right) => return open.play = towards == Towards::Right,
+            (_, Towards::Left | Towards::Right) => return,
+            (_, Towards::Up) => settings::Step::Up,
+            (_, Towards::Down) => settings::Step::Down,
+            (_, Towards::First) => settings::Step::First,
+            (_, Towards::Last) => settings::Step::Last,
+        };
+        open.step(group, to);
+    }
+
+    /// Enter or Space on a group of settings: what its row does.
+    fn press_rows(&mut self, group: Group) {
+        let Some(open) = &mut self.settings else { return };
+        match open.item(group) {
+            Item::Wifi => {
+                self.beneath = self.focus;
+                self.wifi.open();
+            }
+            Item::ShowDate => self.appearance.date = !self.appearance.date,
+            Item::Hours24 => self.appearance.hours24 = !self.appearance.hours24,
+            Item::Sound => {
+                open.go(Page::Sound);
+                self.focus = Some(Control::Rows(Group::Volume));
+            }
+            Item::About => {
+                open.go(Page::About);
+                self.focus = Some(Control::Close);
+            }
+            Item::TimeZone => {
+                self.zones.open();
+                self.lay_over(Control::Field);
+            }
+            // The arrow keys move it.
+            Item::Volume => {}
+            Item::Family(family) if open.play => self.samples.push(family.sample()),
+            Item::Family(family) => self.families.flip(family),
+        }
+    }
+
+    /// Puts the keyboard on a row of the settings that are shown, if they have it.
+    fn select(&mut self, item: Item) -> Option<Group> {
+        let group = self.shown_settings()?.group_of(item, self.wifi.known())?;
+        self.settings.as_mut()?.at(group, item);
+        self.focus = Some(Control::Rows(group));
+        Some(group)
+    }
+
+    /// A click on a row of settings, which takes the keyboard there too.
+    pub fn press_row(&mut self, item: Item) {
+        if let Some(group) = self.select(item) {
+            self.press(Control::Rows(group));
+        }
+    }
+
+    /// A click on a Play button. It plays also while the family is off, to hear it first.
+    pub fn play(&mut self, family: Family) {
+        if self.select(Item::Family(family)).is_some()
+            && let Some(open) = &mut self.settings
+        {
+            open.play = true;
+            self.samples.push(family.sample());
+        }
+    }
+
+    /// The volume slider, with the mouse.
+    pub fn slide(&mut self, percent: u8) {
+        if self.shown_settings().is_some_and(|open| open.page == Page::Sound) {
+            self.volume.set(percent);
+            self.focus = Some(Control::Rows(Group::Volume));
+        }
     }
 
     /// Enter on something in Home's lists, or a click.
@@ -973,6 +1098,11 @@ impl Model {
                 self.zones.open();
                 self.lay_over(Control::Field);
             }
+            Control::Settings => {
+                self.settings = Some(Open::default());
+                self.focus = None;
+            }
+            Control::Rows(group) => self.press_rows(group),
             Control::Power => self.open_menu(None),
             Control::LockNow => self.ask_guard(Ask::Lock),
             Control::Sleep => self.ask_guard(Ask::Sleep),
@@ -1045,7 +1175,7 @@ mod tests {
 
     fn model() -> (Model, std::sync::mpsc::Receiver<Command>) {
         let (handle, commands) = test_handle();
-        let mut m = Model::new(Zones::default(), Volume::default());
+        let mut m = Model::new(Zones::default(), Volume::default(), Appearance::default(), Families::default());
         m.hear(Event::Ready(handle), now());
         said(&mut m, Say::Locked(false));
         (m, commands)
@@ -1380,7 +1510,7 @@ mod tests {
 
     #[test]
     fn asks_for_the_server_until_one_answers() {
-        let mut m = Model::new(Zones::default(), Volume::default());
+        let mut m = Model::new(Zones::default(), Volume::default(), Appearance::default(), Families::default());
         said(&mut m, Say::Locked(false));
         m.ask_server(None);
         assert_eq!((m.controls(), m.focus, m.field()), (vec![Control::Clock, Control::Power, Control::Field, Control::Continue], Some(Control::Field), Some("server")));
@@ -1416,7 +1546,7 @@ mod tests {
     #[test]
     fn asks_for_the_account_once() {
         let (mut m, commands, sessions) = home(&["attic", "studio"]);
-        assert_eq!((m.controls(), m.focus), (vec![Control::Clock, Control::Power, Control::Sessions, Control::Machines], Some(Control::Machines)));
+        assert_eq!((m.controls(), m.focus), (vec![Control::Clock, Control::Settings, Control::Power, Control::Sessions, Control::Machines], Some(Control::Machines)));
         m.step(Towards::Down);
         m.activate();
         assert_eq!((m.controls(), m.focus), (vec![Control::Choice, Control::Field, Control::Open], Some(Control::Field)));
@@ -1562,7 +1692,7 @@ mod tests {
 
         // The picker goes with its machine.
         m.hear(Event::Machines(vec![]), now());
-        assert_eq!((m.sheet(), m.controls()), (None, vec![Control::Clock, Control::Power, Control::Sessions]));
+        assert_eq!((m.sheet(), m.controls()), (None, vec![Control::Clock, Control::Settings, Control::Power, Control::Sessions]));
     }
 
     /// Somebody is signed in, and the guard can be told things.
@@ -1591,7 +1721,7 @@ mod tests {
     #[test]
     fn nothing_can_be_pressed_before_the_guard_has_spoken() {
         let (handle, commands) = test_handle();
-        let mut m = Model::new(Zones::default(), Volume::default());
+        let mut m = Model::new(Zones::default(), Volume::default(), Appearance::default(), Families::default());
         m.hear(Event::Ready(handle), now());
         m.hear(Event::SignedIn, now());
         m.hear(Event::Machines(vec![desk::tests::machine("studio")]), now());
@@ -1606,7 +1736,7 @@ mod tests {
 
         // And the other way round.
         let (handle, commands) = test_handle();
-        let mut m = Model::new(Zones::default(), Volume::default());
+        let mut m = Model::new(Zones::default(), Volume::default(), Appearance::default(), Families::default());
         said(&mut m, Say::Locked(true));
         m.hear(Event::Ready(handle), now());
         assert!(matches!(commands.try_recv(), Ok(Command::Locked(true))));
@@ -1790,5 +1920,85 @@ mod tests {
         said(&mut m, Say::Locked(true));
         assert_eq!(m.zones.ask, None);
         assert!(!m.controls().contains(&Control::Clock));
+    }
+
+    #[test]
+    fn settings_are_groups_of_rows() {
+        use crate::settings::{Group::*, Item, Page};
+        let (mut m, _commands, _sessions) = home(&["studio"]);
+        m.press(Control::Settings);
+        assert_eq!((m.controls(), m.focus), (vec![Control::Clock, Control::Power, Control::Close, Control::Rows(Appearance), Control::Rows(Device)], Some(Control::Rows(Appearance))));
+        assert_eq!(m.sheet(), None);
+
+        // The arrow keys move between the rows of a group, and Space flips a switch.
+        m.step(Towards::Down);
+        m.activate();
+        assert_eq!(m.appearance, crate::settings::Appearance { date: true, hours24: false });
+        m.move_focus(false);
+        assert_eq!(m.focus, Some(Control::Rows(Device)));
+
+        // Sound is a page of its own, and Esc comes back to its row.
+        m.activate();
+        assert_eq!((m.settings.as_ref().map(|o| o.page), m.focus), (Some(Page::Sound), Some(Control::Rows(Volume))));
+        m.step(Towards::Left);
+        m.step(Towards::Left);
+        assert_eq!(m.volume.level(), Some(0.3));
+        m.step(Towards::Last);
+        assert_eq!(m.volume.level(), Some(1.0));
+        m.move_focus(false);
+        m.step(Towards::Down);
+        m.activate();
+        assert!(!m.families.plays(Family::Service));
+        assert!(m.samples.is_empty());
+        // Right is the Play button, which plays a family that is off too.
+        m.step(Towards::Right);
+        m.activate();
+        assert_eq!((m.samples.as_slice(), m.families.plays(Family::Service)), ([Cue::NetworkThere].as_slice(), false));
+        m.step(Towards::Left);
+        m.activate();
+        assert!(m.families.plays(Family::Service));
+        m.back();
+        let open = m.settings.as_ref().unwrap();
+        assert_eq!((open.page, open.item(Device), m.focus), (Page::Main, Item::Sound, Some(Control::Rows(Device))));
+
+        // Esc on the page closes Settings, and the keyboard is on the item that opened them.
+        m.back();
+        assert_eq!((m.settings.is_none(), m.focus), (true, Some(Control::Settings)));
+    }
+
+    #[test]
+    fn what_opens_over_settings_comes_back_to_them() {
+        use crate::settings::{Group::*, Item};
+        let (mut m, _commands, _sessions) = home(&["studio"]);
+        let _wifi = with_wifi(&mut m, now());
+        wifi_state(&mut m, &[bramble(wifi::Link::Online)], now());
+        m.press(Control::Settings);
+        assert_eq!(m.focus, Some(Control::Rows(Network)));
+        m.activate();
+        assert!(m.wifi.screen().is_some());
+        assert_eq!(m.shown_settings(), None);
+        m.back();
+        assert_eq!((m.wifi.screen(), m.focus), (None, Some(Control::Rows(Network))));
+
+        m.press_row(Item::TimeZone);
+        assert_eq!((m.field(), m.focus), (Some("time-zone"), Some(Control::Field)));
+        m.back();
+        assert_eq!(m.focus, Some(Control::Rows(Device)));
+        assert!(m.shown_settings().is_some());
+
+        // A locked device hides them, and they are there again for whoever unlocks it.
+        said(&mut m, Say::Locked(true));
+        assert_eq!((m.shown_settings(), m.controls().contains(&Control::Settings)), (None, false));
+        said(&mut m, Say::Locked(false));
+        assert!(m.shown_settings().is_some());
+    }
+
+    #[test]
+    fn settings_go_with_whoever_signed_in() {
+        let (mut m, _commands, _sessions) = home(&["studio"]);
+        m.press(Control::Settings);
+        m.phase = Phase::Email { typed: String::new(), problem: None };
+        m.settle();
+        assert!(m.settings.is_none());
     }
 }

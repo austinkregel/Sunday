@@ -30,12 +30,13 @@ pub enum Page {
 pub enum Group {
     Network,
     Appearance,
+    Account,
     Device,
     Volume,
     Families,
 }
 
-const GROUPS: usize = 5;
+const GROUPS: usize = 6;
 
 /// A row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +44,9 @@ pub enum Item {
     Wifi,
     ShowDate,
     Hours24,
+    /// Who is signed in, and signing out.
+    Account,
+    Server,
     Sound,
     TimeZone,
     About,
@@ -55,6 +59,7 @@ impl Group {
         match self {
             Group::Network => &[Item::Wifi],
             Group::Appearance => &[Item::ShowDate, Item::Hours24],
+            Group::Account => &[Item::Account, Item::Server],
             Group::Device => &[Item::Sound, Item::TimeZone, Item::About],
             Group::Volume => &[Item::Volume],
             Group::Families => &[Item::Family(Family::Attention), Item::Family(Family::Service), Item::Family(Family::Feedback)],
@@ -66,7 +71,7 @@ impl Page {
     /// The groups that can be moved to, in order. Without Wi-Fi there is no network to choose.
     pub fn groups(self, wifi: bool) -> Vec<Group> {
         match self {
-            Page::Main => wifi.then_some(Group::Network).into_iter().chain([Group::Appearance, Group::Device]).collect(),
+            Page::Main => wifi.then_some(Group::Network).into_iter().chain([Group::Appearance, Group::Account, Group::Device]).collect(),
             Page::Sound => vec![Group::Volume, Group::Families],
             Page::About => Vec::new(),
         }
@@ -90,6 +95,15 @@ pub struct Open {
     at: [usize; GROUPS],
     /// The keyboard is on the Play button of the row, not on its switch.
     pub play: bool,
+    /// A question about it lies over the page.
+    pub asking: Option<Question>,
+}
+
+/// What is asked before it is done (Dialog).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Question {
+    SignOut,
+    ChangeServer,
 }
 
 impl Open {
@@ -283,8 +297,8 @@ mod tests {
 
     #[test]
     fn without_wifi_there_is_no_network_group() {
-        assert_eq!(Page::Main.groups(true), [Group::Network, Group::Appearance, Group::Device]);
-        assert_eq!(Page::Main.groups(false), [Group::Appearance, Group::Device]);
+        assert_eq!(Page::Main.groups(true), [Group::Network, Group::Appearance, Group::Account, Group::Device]);
+        assert_eq!(Page::Main.groups(false), [Group::Appearance, Group::Account, Group::Device]);
     }
 
     #[test]

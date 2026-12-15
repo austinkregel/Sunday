@@ -170,6 +170,7 @@ impl State {
         let setup = match environment::server(&state_directory) {
             Ok(Some((server, source))) => {
                 log::info!("server {} ({source:?})", server.origin());
+                model.server = Some((server.clone(), source));
                 Some(environment::checked(server, state_directory.clone()))
             }
             Ok(None) => {
@@ -205,6 +206,7 @@ impl State {
                 });
                 if result.is_ok() {
                     log::info!("server {} (Device)", server.origin());
+                    self.model.server = Some((server.clone(), environment::Source::Device));
                     self.setup = Some(environment::checked(server, self.state_directory.clone()));
                 }
                 self.model.server_checked(result);
@@ -244,6 +246,10 @@ impl State {
                 self.model.clicked(yes);
                 return Task::none();
             }
+        }
+        if std::mem::take(&mut self.model.leave_server) {
+            // Its worker has ended. The address stays kept until another one answers.
+            self.setup = None;
         }
         let check = self.model.check.take().map(|server| Task::perform(check(server.clone()), move |result| Message::ServerChecked(server.clone(), result)));
         if let Some(zone) = self.model.zones.take_chosen() {

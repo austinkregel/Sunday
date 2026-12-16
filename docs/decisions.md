@@ -1638,7 +1638,8 @@ Rebase's editor stays private: its source isn't published, also not as part of a
   (`ICED_CODE_EDITOR_KEY`). `versions.txt` in the licences says which commits they were.
 - **Checks before anything is kept:**
   - `tools/check-release` reads the root filesystem out of `rootfs.erofs`: root locked, no
-    getty enabled, no `/etc/sunday/server.env`, no BusyBox, `/bin/sh` is bash. On the
+    getty enabled, no `/etc/sunday/server.env`, no BusyBox, `/bin/sh` is bash, and its version
+    is the tag. On the
     development image of 2026-12-14 it fails the first three, as it should.
   - `tools/check-not-shipped` hashes every Rust file git tracks in the editor and looks for the
     same contents in everything that is published, archives in archives included. It found
@@ -1670,6 +1671,14 @@ Rebase's editor stays private: its source isn't published, also not as part of a
   by a path outside.
 - **On a build host,** `legal-info` packs `native/target` too, which made Rebase's archive
   10 GB on 2026-12-15. The release job starts from fresh copies, which have no `target`.
+
+- **The image's version.** `post-build.sh` writes `IMAGE_VERSION` into os-release: what
+  `git describe --tags --dirty` says of this tree. That is the tag for a release, and
+  `v0.1.0-16-geb556ea` for a development image built 16 commits after it, with `-dirty` for
+  uncommitted changes. Without a tag the build fails. The release job fetches the whole history
+  for it. `sunday-ui.service` reads os-release, and Home shows the version in the bottom-left
+  corner while someone is signed in, as does About in Settings. Before this, About showed
+  `ui/Cargo.toml`'s version, which nothing tied to the tag. (Added 2026-12-16.)
 
 ## D36: Settings (2026-12-15)
 

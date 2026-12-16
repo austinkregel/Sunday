@@ -1,12 +1,13 @@
 #!/bin/bash
-# check-release OUTPUT: whether the image built in the Buildroot folder OUTPUT is fit to be a
-# release (decisions D33, D34, D35). It reads the root filesystem out of
+# check-release OUTPUT TAG: whether the image built in the Buildroot folder OUTPUT is fit to be
+# the release TAG (decisions D33, D34, D35). It reads the root filesystem out of
 # OUTPUT/images/rootfs.erofs with Buildroot's own erofs tools, so it sees what the device gets,
 # with the units that the image has enabled. It names every check that fails, and fails if any
 # does.
 set -euo pipefail
 
-out=${1:?usage: check-release OUTPUT}
+out=${1:?usage: check-release OUTPUT TAG}
+tag=${2:?usage: check-release OUTPUT TAG}
 image=$out/images/rootfs.erofs
 fsck=$out/host/bin/fsck.erofs
 [ -f "$image" ] || { echo "check-release: $image isn't there" >&2; exit 1; }
@@ -58,6 +59,14 @@ if [ "${sh#"$fs"}" = /usr/bin/bash ]; then
 	pass "/bin/sh is bash"
 else
 	fail "/bin/sh leads to ${sh#"$fs"}, not /usr/bin/bash"
+fi
+
+# The version it shows is the tag, so not a commit after it, nor one with uncommitted changes.
+version=$(sed -n 's/^IMAGE_VERSION=//p' "$fs/usr/lib/os-release")
+if [ "$version" = "$tag" ]; then
+	pass "its version is $tag"
+else
+	fail "its version in /usr/lib/os-release is '${version}', not $tag"
 fi
 
 exit $failed

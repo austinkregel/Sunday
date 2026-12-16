@@ -29,6 +29,8 @@ jobs:
         with:
           path: buildroot/sunday
           submodules: true
+          # The image's version is what git describes, which needs the tags (post-build.sh)
+          fetch-depth: 0
       - uses: actions/checkout@v4
         with:
           repository: austinkregel/rebase
@@ -74,7 +76,7 @@ jobs:
 
       - name: Check the image
         working-directory: buildroot/sunday
-        run: tools/check-release output-release
+        run: tools/check-release output-release "$GITHUB_REF_NAME"
 
       - name: Collect the licences and sources
         working-directory: buildroot/sunday

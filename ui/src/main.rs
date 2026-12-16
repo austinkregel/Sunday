@@ -372,6 +372,11 @@ impl State {
                 })
             }
         };
+        // Signed in, the image's version is in the corner (Home and Settings).
+        let screen = match &self.model.phase {
+            Phase::Home { .. } if self.model.wifi.screen().is_none() && !self.model.locked_screen() => version(screen, &self.about.version),
+            _ => screen,
+        };
         let screen = match &self.model.lock.menu {
             Some(menu) => power::over(screen, menu, &self.model),
             None => screen,
@@ -459,6 +464,15 @@ fn main() -> iced::Result {
         ["terminal"] => terminal::run(access()),
         _ => panic!("what to run is nothing, `connect <slot>` or `terminal`, not {arguments:?}"),
     }
+}
+
+/// The image's version, small and muted in the bottom-left corner of a screen.
+fn version<'a>(screen: Element<'a, Message>, version: &'a str) -> Element<'a, Message> {
+    use iced::widget::container;
+    use style::tokens::{space as sp, text_style as ts};
+    let words = style::styled(version, ts::CAPTION).color(style::PALETTE.ink_muted);
+    let corner = container(words).padding(sp::S4).align_left(iced::Length::Fill).align_bottom(iced::Length::Fill);
+    stack![screen, corner].into()
 }
 
 fn home() -> iced::Result {

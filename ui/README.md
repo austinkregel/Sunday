@@ -140,6 +140,7 @@ shadow once more each time a part of the panel changes.
 |---|---|---|
 | `SUNDAY_SERVER_URL` | no | The compute-agent-server to sign in to: `https://` and a host, nothing after it. `http://` works for `localhost` only. Without it, Home asks for one and keeps it in `STATE_DIRECTORY/server` (decisions D33). |
 | `STATE_DIRECTORY` | yes | Where the email and the session are kept. systemd sets it on the device. |
+| `IMAGE_VERSION` | yes | The image's version, shown in Home's corner and in About. On the device, `sunday-ui.service` reads it from os-release, where the build wrote it (decisions D35). |
 | `SUNDAY_UI_SCALE` | yes | Logical-to-physical scale. `1.5` on the Framework 13's 2256×1504 panel gives the design's 1504×1003 artboards. |
 | `SUNDAY_RUN` | yes | The directory with the sessions' sockets, `sunday-sessions/<console>`, and a directory `sunday-session-<console>` for each that runs. `/run` on the device. |
 | `RUST_LOG` | no | Log filter for env_logger, for example `info`. |
@@ -166,7 +167,7 @@ on 127.0.0.1:5900. It prints the `WAYLAND_DISPLAY` to use:
 tools/dev-display              # leave running; Ctrl+C stops it
 cd ui && mkdir -p target/state target/run
 WAYLAND_DISPLAY=wayland-1 SUNDAY_UI_SCALE=1.5 RUST_LOG=info STATE_DIRECTORY=$PWD/target/state \
-    SUNDAY_RUN=$PWD/target/run SUNDAY_SERVER_URL=https://machines.example.com cargo run --features software
+    IMAGE_VERSION=$(git describe --tags --dirty) SUNDAY_RUN=$PWD/target/run SUNDAY_SERVER_URL=https://machines.example.com cargo run --features software
 ```
 
 The program ends with status 65 if the saved sign-in (`account.json`) is damaged. On the

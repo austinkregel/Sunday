@@ -14,6 +14,21 @@ if grep -q '^IMAGE_ID=' "$OS_RELEASE"; then
 fi
 echo "IMAGE_ID=sunday" >> "$OS_RELEASE"
 
+# IMAGE_VERSION is the commit of Sunday the image is built from, as git describes it: the tag
+# for a release, "v0.1.0-16-geb556ea" for a commit after it, with "-dirty" when files had
+# uncommitted changes. Home shows it, and About (sunday-ui.service reads this file). No tag
+# fails the build rather than naming the image by a bare commit.
+if grep -q '^IMAGE_VERSION=' "$OS_RELEASE"; then
+	echo "post-build: $OS_RELEASE already has IMAGE_VERSION; expected Buildroot's generated file without it" >&2
+	exit 1
+fi
+SUNDAY_DIR=$(cd "$(dirname "$0")/../.." && pwd)
+if ! IMAGE_VERSION=$(git -C "$SUNDAY_DIR" describe --tags --dirty); then
+	echo "post-build: git can't describe $SUNDAY_DIR, so the image would have no version" >&2
+	exit 1
+fi
+echo "IMAGE_VERSION=$IMAGE_VERSION" >> "$OS_RELEASE"
+
 # i915 firmware: LINUX_FIRMWARE_I915 installs every GPU generation's blobs.
 # Keep only what the driver requests on Alder Lake-P, primary and fallback
 # (drivers/gpu/drm/i915/display/intel_dmc.c ADLP_DMC_*; gt/uc/intel_uc_fw.c

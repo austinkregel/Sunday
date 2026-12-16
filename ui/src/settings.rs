@@ -8,6 +8,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
 
+use sunday_kit::environment::required;
 use sunday_kit::files;
 
 use crate::cues::Family;
@@ -300,10 +301,14 @@ fn write(state: &Path, file: &str, settings: &[(&str, bool)]) -> std::io::Result
     files::replace(state, file, text.as_bytes())
 }
 
+/// The image's version, from os-release (sunday-ui.service reads it).
+const VERSION_VAR: &str = "IMAGE_VERSION";
+
 /// What About this device shows.
 #[derive(Debug, Clone)]
 pub struct About {
-    pub version: &'static str,
+    /// The image's version (IMAGE_VERSION, which the build writes into os-release).
+    pub version: String,
     /// The device's name on the network, or why it can't be read.
     pub name: Result<String, String>,
     /// Who made it and what it is, or why that can't be read.
@@ -314,7 +319,7 @@ impl About {
     pub fn read() -> About {
         let line = |path: &str| fs::read_to_string(path).map(|text| text.trim().to_owned()).map_err(|e| format!("{path}: {e}"));
         let hardware = line("/sys/class/dmi/id/sys_vendor").and_then(|maker| line("/sys/class/dmi/id/product_name").map(|product| format!("{maker} {product}")));
-        About { version: env!("CARGO_PKG_VERSION"), name: line("/proc/sys/kernel/hostname"), hardware }
+        About { version: required(VERSION_VAR), name: line("/proc/sys/kernel/hostname"), hardware }
     }
 }
 

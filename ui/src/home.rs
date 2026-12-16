@@ -415,8 +415,14 @@ fn status_words(machine: &Machine, clock: &Clock, now: Timestamp) -> String {
             Some(at) => format!("last seen {}", clock.last_seen(at, now)),
             None => "never seen".to_owned(),
         });
-    } else if let Err(why) = machine.terminal() {
-        words.push(format!("no terminals: {why}"));
+    } else {
+        if let Err(why) = machine.terminal() {
+            words.push(format!("no terminals: {why}"));
+        }
+        // Its agent tells of Sunshine, but it can't be streamed from: why there's no Game.
+        if let Some(Err(why)) = machine.sunshine() {
+            words.push(format!("no game streaming: {why}"));
+        }
     }
     words.join(" · ")
 }
@@ -624,6 +630,14 @@ mod tests {
                 "Online · Windows · no terminals: not on Windows",
             ),
             (r#"{"clientId":"a","connected":true,"lastPong":0}"#, "Online · no terminals: its agent doesn't offer them yet"),
+            (
+                r#"{"clientId":"a","connected":true,"platform":"darwin","lastPong":0,"capabilities":{"login":{"state":"enabled"},"sunshine":{"state":"unavailable","detail":"nothing answers on port 47989"}}}"#,
+                "Online · macOS · no game streaming: nothing answers on port 47989",
+            ),
+            (
+                r#"{"clientId":"a","connected":true,"platform":"darwin","lastPong":0,"capabilities":{"login":{"state":"enabled"},"sunshine":{"state":"enabled","meta":{"address":"192.168.1.20","port":47989}}}}"#,
+                "Online · macOS",
+            ),
             (r#"{"clientId":"a","connected":false,"platform":"ubuntu","lastPong":1797084120000}"#, "Offline · ubuntu · last seen 14:02"),
             (r#"{"clientId":"a","connected":false,"lastPong":0}"#, "Offline · never seen"),
         ] {

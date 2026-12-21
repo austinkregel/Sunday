@@ -64,7 +64,8 @@ export SYSTEMD_PAGER=cat SYSTEMD_COLORS=0
 {
 	echo "sunday-report $(date -Is), onto $part"
 	echo "Sections: summary, identity, hardware, storage, power, display and console,"
-	echo "graphics, audio, network, services, powerwash and boot, logs (this boot, previous boot)."
+	echo "graphics, audio, network, services, powerwash and boot, install and updates,"
+	echo "logs (this boot, previous boot)."
 
 	section "summary"
 	run uname -a
@@ -190,6 +191,14 @@ export SYSTEMD_PAGER=cat SYSTEMD_COLORS=0
 	run journalctl --list-boots --no-pager
 	run journalctl -b -u systemd-repart -u systemd-factory-reset-complete --no-pager
 	run journalctl -b -1 -u systemd-repart -u systemd-factory-reset-complete --no-pager
+
+	section "install and updates"
+	run bootctl list --no-pager
+	run systemctl status --no-pager --full sunday-install.service systemd-sysupdate-update.timer \
+		systemd-sysupdate-update.service systemd-bless-boot.service boot-complete.target
+	run journalctl -b -u sunday-install -u systemd-sysupdate-update -u systemd-bless-boot --no-pager
+	run journalctl -b -1 -u sunday-install -u systemd-sysupdate-update -u systemd-bless-boot --no-pager
+	run /usr/lib/systemd/systemd-sysupdate list --offline
 
 	section "logs: this boot"
 	run journalctl -b -o short-monotonic --no-pager

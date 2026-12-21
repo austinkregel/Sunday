@@ -1,0 +1,16 @@
+# The boot menu's powerwash entry for the version (see 10-root.transfer)
+[Transfer]
+ProtectVersion=%A
+
+[Source]
+Type=url-file
+Path=https://github.com/austinkregel/Sunday/releases/latest/download
+MatchPattern=powerwash_@v.conf
+
+[Target]
+Type=regular-file
+Path=/loader/entries
+PathRelativeTo=boot
+MatchPattern=powerwash_@v.conf
+Mode=0644
+InstancesMax=2

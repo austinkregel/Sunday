@@ -54,6 +54,11 @@ BR2_PACKAGE_SYSTEMD_REPART=y
 BR2_PACKAGE_SYSTEMD_NETWORKD=y
 BR2_PACKAGE_SYSTEMD_RESOLVED=y
 BR2_PACKAGE_SYSTEMD_TIMESYNCD=y
+# Updates from GitHub's releases (D41): sysupdate, and importd for systemd-pull, which downloads
+# them (with libcurl) and unpacks xz. systemd-pull runs gpg to check SHA256SUMS.gpg.
+BR2_PACKAGE_SYSTEMD_SYSUPDATE=y
+BR2_PACKAGE_SYSTEMD_IMPORTD=y
+BR2_PACKAGE_GNUPG2=y
 # logind gives sunday-ui its seat through a PAM session (D23)
 BR2_PACKAGE_SYSTEMD_LOGIND=y
 # With libacl, systemd installs udev's uaccess rule: the person at the screen may

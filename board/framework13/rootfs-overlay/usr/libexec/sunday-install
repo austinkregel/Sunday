@@ -77,22 +77,31 @@ one() {
 
 from_esp=$(one "$root_disk" PARTTYPE "$ESP_TYPE")
 
-echo "sunday-install: erasing $target and copying Sunday from $root_disk"
+# Root A gets a UUID of its own. Copying a partition, repart keeps that partition's UUID unless one
+# is given (src/repart/repart.c, context_open_copy_block_paths), and --seed=random doesn't change
+# that: the stick's root and the disk's would have one UUID, and root=PARTUUID= would name either.
+root_uuid=$(cat /proc/sys/kernel/random/uuid)
+rm -rf "$RUN/repart.d"
+cp -r /usr/lib/sunday/install.repart.d "$RUN/repart.d"
+printf 'UUID=%s\n' "$root_uuid" >> "$RUN/repart.d/20-root-a.conf"
+
+echo "sunday-install: erasing $target and copying Sunday $version from $root_disk"
 systemd-repart --dry-run=no --empty=force --seed=random --no-pager \
-	--definitions=/usr/lib/sunday/install.repart.d "$target" || die "systemd-repart couldn't lay out $target"
+	--definitions="$RUN/repart.d" "$target" || die "systemd-repart couldn't lay out $target"
 udevadm settle
 
 to_esp=$(one "$target" PARTLABEL esp)
-to_root=$(one "$target" PARTLABEL sunday_root_a)
+to_root=$(one "$target" PARTUUID "$root_uuid")
 to_reports=$(one "$target" PARTLABEL sunday-reports)
-root_uuid=$(lsblk -n -d -o PARTUUID "$to_root")
-[ -n "$root_uuid" ] || die "$to_root has no partition UUID"
+[ "$(lsblk -n -d -o PARTLABEL "$to_root")" = "sunday_$version" ] || die "$to_root isn't named sunday_$version"
 
 # As genimage.cfg makes the stick's: FAT32, so that another computer shows it as SUNDAY
 mkfs.vfat -F 32 -n SUNDAY "$to_reports" > /dev/null || die "the SUNDAY partition ($to_reports) couldn't be formatted"
 
 mkdir -p "$RUN/from" "$RUN/to"
-mount -t vfat -o ro "$from_esp" "$RUN/from" || die "the stick's ESP ($from_esp) can't be mounted"
+# Not read-only: systemd mounts the ESP it booted from at /boot, read-write, and the kernel won't
+# mount one file system both ways ("Can't mount, would change RO state"). Nothing here writes to it.
+mount -t vfat "$from_esp" "$RUN/from" || die "the stick's ESP ($from_esp) can't be mounted"
 mount -t vfat "$to_esp" "$RUN/to" || die "the new ESP ($to_esp) can't be mounted"
 
 cp -r "$RUN/from/." "$RUN/to/" || die "the ESP couldn't be copied"

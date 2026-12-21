@@ -145,7 +145,7 @@ The GPT layout comes from `board/framework13/genimage.cfg`:
 | Partition | Size | Contents |
 |---|---|---|
 | `esp` | 256M | systemd-boot, loader entries, the kernel (`sunday_VERSION.bzImage` since 2026-12-21, D40) |
-| `sunday_root_a` | 512M | erofs root (lz4hc), read-only |
+| `sunday_root_a` | 512M | erofs root (lz4hc), read-only; named `sunday_VERSION` since 2026-12-21 (D41) |
 | `_empty` | 512M | reserved root slot for later A/B updates (`systemd-sysupdate`) |
 | `sunday-reports` | 256M | FAT32 labelled `SUNDAY`, Microsoft basic data; where `sunday-report` writes (D19, since 2026-12-15) |
 | `sunday-data` | rest of the disk | ext4, created by `systemd-repart` on first boot, `FactoryReset=yes` |
@@ -1873,6 +1873,23 @@ it can only be seen on the device.
 - The Settings row, the dialog, and installing, failed and done, against a stand-in guard
   (`ui/examples/fake-guard.rs`, `installed` and `uninstalled`).
 
+**First try on the device (2026-12-21, `sunday-report-20261221-201522.txt`): it failed twice,
+and showed a worse fault.**
+- The reason it gave: "the stick's ESP (/dev/sda1) can't be mounted". PROVEN from the journal:
+  `sda1: Can't mount, would change RO state`. systemd's gpt-auto generator had mounted that ESP at
+  `/boot`, read-write (an automount), and the kernel won't mount one file system read-only and
+  read-write at once. `sunday-install` now mounts it read-write; it still only reads from it.
+- Worse: the NVMe's root A had the stick's root's PARTUUID (`92f58b4f-…`), so `root=PARTUUID=`
+  named either again. PROVEN in systemd 262: repart gives a partition it copies the UUID of the
+  partition it copies from, unless one is configured (`src/repart/repart.c`,
+  `context_open_copy_block_paths`: "When copying from an existing partition copy that partitions
+  UUID if none is configured explicitly"), and `--seed=random` doesn't change that. The check on an
+  image file above couldn't show it: a file has no partition UUID. `sunday-install` now copies
+  `install.repart.d` to `/run/sunday-install/repart.d` and adds `UUID=` with a new UUID to root A.
+  Checked with the image's repart on a file: root A gets exactly that UUID.
+- Root A is now named `sunday_%A`, the version (D41). The stick's is named the same way
+  (`genimage.cfg`).
+
 **Still to check on the device:** that it installs and the NVMe starts Sunday; that
 `/dev/disk/by-root-disk/sunday-data` names the NVMe's partition with the stick still in; and the
 boot order afterwards.
@@ -1933,6 +1950,73 @@ never writes `loader.conf`, so a computer installed before this change keeps `de
 and has to be installed again. A release is found at `releases/latest/download/`, which is the
 newest published release, never a draft; `systemd-pull` follows the redirect
 (`src/shared/curl-util.c`, `CURLOPT_FOLLOWLOCATION`).
+
+## D41: Installed computers update themselves (2026-12-21)
+
+**User decision (2026-12-21):** the image should carry what it needs to update itself from now on,
+so that a computer installed now doesn't have to be installed again for updates.
+
+**What is in the image:**
+- systemd's sysupdate, and its importd for `systemd-pull`, which downloads with libcurl and unpacks
+  xz (`BR2_PACKAGE_SYSTEMD_SYSUPDATE`, `BR2_PACKAGE_SYSTEMD_IMPORTD`; PROVEN: systemd 262 builds
+  `systemd-pull` only with importd, `src/import/meson.build`). gnupg2, whose `gpg` `systemd-pull`
+  runs to check `SHA256SUMS.gpg`. importd installs systemd's own keyring at
+  `/usr/lib/systemd/import-pubring.pgp`; Sunday's overlay replaces it, and `check-release` fails if
+  it didn't.
+- `/usr/lib/sysupdate.d/`: four transfers from
+  `https://github.com/austinkregel/Sunday/releases/latest/download`, the newest published release
+  (D40). `10-root` writes `sunday_VERSION_UUID.root.xz` into the root slot labelled `_empty`, names
+  it `sunday_VERSION` and gives it that UUID; `20-kernel` and `30-powerwash` write the kernel and
+  the powerwash entry into the ESP; `40-entry` writes the boot entry last, with 3 tries. Each keeps
+  2 versions, and never removes the one running (`ProtectVersion=%A`).
+- `systemd-sysupdate-update.timer` is enabled (`timers.target.wants`; systemd's presets don't).
+  Upstream's timer: 15 minutes after start, then every 2 hours and on Saturdays, up to 4 hours
+  late. It doesn't restart the computer: the new version starts at the next restart.
+- **When a new version counts as good:** `boot-complete.target` requires `sunday-ui.service`
+  (`boot-complete.target.d/50-sunday.conf`). Then `systemd-bless-boot` drops the entry's tries.
+  A kernel or root that never gets that far uses up its 3 tries, and systemd-boot starts the
+  version before (D40 on its ordering). A screen that starts and then fails still counts as good.
+  Upstream's `systemd-boot-check-no-failures` was not used: any failed unit would count, such as an
+  install that was refused.
+
+**Root slots are named for their version** (`sunday_VERSION`), on the stick (`genimage.cfg`) and
+from the installer (`Label=sunday_%A`), as sysupdate names the slots it writes. A slot whose name
+doesn't fit `sunday_@v` isn't one of its versions. INFERRED from `sysupdate.d(5)` (only matching
+partitions are versions; `_empty` marks a free one), not tried: with one root called
+`sunday_root_a`, the first update would fill the empty slot and the second would find none it may
+empty. A GPT name has 36
+characters, so a version has at most 29 (`sunday-boot-entries` refuses longer ones).
+
+**Every image updates, the stick too.** A development image's version is a commit after the newest
+tag (`git describe`), so a published release replaces it only once a newer tag is published. Before
+any release has update files, the update service fails each time it runs: `SHA256SUMS` isn't there.
+
+**The read-only flag.** `ReadOnly=yes` on the root transfer does nothing in systemd 262: PROVEN
+from `src/sysupdate/sysupdate-transfer.c` and `sysupdate-partition.c`, it is applied while the slot
+has sysupdate's "pending" partition type, which has no read-only flag, and the install step sets
+only the label and type. `PartitionFlags=0x1000000000000000` (bit 60, read-only) is applied
+whatever the type. Seen in the rehearsal below: without it the slot had no flags, with it
+`GUID:60`, as the installer's root A has.
+
+**Checked on the build host (2026-12-21):**
+- The image's repart with the installer's definitions names root A `sunday_VERSION` and gives it
+  the added UUID.
+- A rehearsal with the image's own `systemd-sysupdate` and `systemd-pull` (262), in a user and
+  mount namespace, with the image's keyring where they look for it. A local web server stood in
+  for GitHub and served `tools/update-files`' files and a `SHA256SUMS.gpg` made with the release
+  key. The target was the disk image repart made, with the ESP's folders standing in.
+  - First update: the signature was checked ("Good signature from Sunday releases"); the root went
+    into the `_empty` slot, named `sunday_VERSION`, with the UUID from the file's name and
+    `GUID:60`; it equals `rootfs.erofs`; the kernel, the powerwash entry and
+    `sunday_VERSION+3-0.conf` were written, the entry naming that UUID.
+  - A second, newer version: the older slot was emptied and written, and two versions remained,
+    in the slots and in the ESP.
+  - Not covered there: `ProtectVersion=%A` (the build host's os-release has no IMAGE_VERSION),
+    the ESP found through `/boot`, GitHub's redirect, and boot counting. They need the device and
+    a published release.
+
+**Still to do:** a Settings row that says which version runs, whether one is waiting for a restart,
+and lets the person check now. It can come in an update.
 
 ## Open questions
 

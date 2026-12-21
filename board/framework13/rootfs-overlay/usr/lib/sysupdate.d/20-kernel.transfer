@@ -1,0 +1,16 @@
+# The kernel, into the ESP (see 10-root.transfer)
+[Transfer]
+ProtectVersion=%A
+
+[Source]
+Type=url-file
+Path=https://github.com/austinkregel/Sunday/releases/latest/download
+MatchPattern=sunday_@v.bzImage
+
+[Target]
+Type=regular-file
+Path=/
+PathRelativeTo=boot
+MatchPattern=sunday_@v.bzImage
+Mode=0644
+InstancesMax=2

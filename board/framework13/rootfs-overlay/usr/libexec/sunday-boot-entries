@@ -26,6 +26,8 @@ version=$3
 # No "_", which separates the version from the rest of a name, and no "+", which starts boot
 # counting's tries in a file name.
 [[ $version =~ ^[A-Za-z0-9.~^-]+$ ]] || die "'$version' can't be a version in a file name"
+# A root slot is named sunday_VERSION, and a GPT partition's name has at most 36 characters.
+[ "${#version}" -le 29 ] || die "'$version' is longer than the 29 characters a root slot's name has room for"
 [ -d "$dir" ] || die "$dir isn't a folder"
 
 options="root=PARTUUID=$uuid rootfstype=erofs ro rootwait console=tty1 fbcon=font:TER16x32"

@@ -1,0 +1,23 @@
+# The boot entry, last (see 10-root.transfer). It is written with 3 tries: systemd-boot takes one
+# at each start, and once Sunday's screen has started the entry is marked good
+# (boot-complete.target.d/50-sunday.conf). With none left, the version before starts instead.
+# The installer's entries have no tries: they are good from the start.
+[Transfer]
+ProtectVersion=%A
+
+[Source]
+Type=url-file
+Path=https://github.com/austinkregel/Sunday/releases/latest/download
+MatchPattern=sunday_@v.conf
+
+[Target]
+Type=regular-file
+Path=/loader/entries
+PathRelativeTo=boot
+MatchPattern=sunday_@v+@l-@d.conf \
+             sunday_@v+@l.conf \
+             sunday_@v.conf
+Mode=0644
+TriesLeft=3
+TriesDone=0
+InstancesMax=2

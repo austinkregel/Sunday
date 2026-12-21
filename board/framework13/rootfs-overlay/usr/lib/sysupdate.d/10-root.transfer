@@ -1,0 +1,26 @@
+# Sunday's updates (docs/decisions.md D40, D41): the newest published release on GitHub, whose
+# SHA256SUMS is signed with the release key (/usr/lib/systemd/import-pubring.pgp). The four
+# transfers are one update; systemd-sysupdate does them in the order of their names, so the boot
+# entry, which makes it start, comes last.
+#
+# The root file system, into the empty root slot, which is then named sunday_VERSION. Its UUID
+# is in the file's name, and the boot entry names it.
+[Transfer]
+ProtectVersion=%A
+
+[Source]
+Type=url-file
+Path=https://github.com/austinkregel/Sunday/releases/latest/download
+MatchPattern=sunday_@v_@u.root.xz
+
+[Target]
+Type=partition
+Path=auto
+MatchPattern=sunday_@v
+MatchPartitionType=root
+# Only the read-only flag (bit 60), as the installer sets it. Not ReadOnly=yes: systemd 262 applies
+# that while the slot still has sysupdate's "pending" partition type, which has no read-only flag,
+# so it is dropped (src/sysupdate/sysupdate-transfer.c, sysupdate-partition.c). A full flags value
+# is applied whatever the type.
+PartitionFlags=0x1000000000000000
+InstancesMax=2

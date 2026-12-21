@@ -151,6 +151,10 @@ cannot run without someone at the keyboard (decisions D15).
 from the USB stick onto the computer's NVMe disk. It erases the whole disk first: type `install`
 to confirm. Then take out the stick and restart (decisions D39).
 
+**Updates** come from the newest published release on GitHub. Sunday looks every few hours,
+checks the release's signature, and writes the new version beside the one running. It starts at
+the next restart. If it doesn't start three times, the version before starts again (decisions D41).
+
 **Wi-Fi:** with no network to use, Sunday asks for one before sign-in. Later, choose the
 network item in the top bar (decisions D26). On the console, the same is
 `iwctl station wlan0 connect <SSID>`. networkd then picks up an address over DHCP.

@@ -87,6 +87,9 @@ BR2_PACKAGE_UTIL_LINUX_KILL=y
 
 # Packages
 BR2_PACKAGE_E2FSPROGS=y
+# mkfs.vfat, with which systemd-repart formats the installed disk's ESP and SUNDAY partition (D39)
+BR2_PACKAGE_DOSFSTOOLS=y
+BR2_PACKAGE_DOSFSTOOLS_MKFS_FAT=y
 BR2_PACKAGE_IWD=y
 # iwd only builds its iwctl client when readline is enabled (package/iwd/iwd.mk)
 BR2_PACKAGE_READLINE=y

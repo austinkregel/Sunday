@@ -6,7 +6,7 @@ CONFIG_EFI_STUB=y
 CONFIG_EFIVAR_FS=y
 
 # There is no initramfs: the kernel mounts the root filesystem itself
-# (root=PARTLABEL=...), so everything on that path is built in
+# (root=PARTUUID=...), so everything on that path is built in
 CONFIG_EROFS_FS=y
 CONFIG_EROFS_FS_ZIP=y
 CONFIG_EXT4_FS=y

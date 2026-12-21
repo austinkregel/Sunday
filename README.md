@@ -140,6 +140,10 @@ v1.9.0 or later:
 press Enter within 60 seconds to erase. Anything else cancels the request. A powerwash
 cannot run without someone at the keyboard (decisions D15).
 
+**Installing on the computer:** Settings › This device › Install on this computer copies Sunday
+from the USB stick onto the computer's NVMe disk. It erases the whole disk first: type `install`
+to confirm. Then take out the stick and restart (decisions D39).
+
 **Wi-Fi:** with no network to use, Sunday asks for one before sign-in. Later, choose the
 network item in the top bar (decisions D26). On the console, the same is
 `iwctl station wlan0 connect <SSID>`. networkd then picks up an address over DHCP.

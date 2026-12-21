@@ -1,0 +1,14 @@
+# Puts Sunday onto this computer's internal disk, erasing all of it (docs/decisions.md D39).
+# Started from Settings, through sunday-guard, which waits for it and reads why it failed.
+[Unit]
+Description=Install Sunday onto this computer's internal disk
+Documentation=file:/usr/libexec/sunday-install
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/sunday-install
+# sunday-install writes why it failed into it, for the guard to read once it has ended.
+RuntimeDirectory=sunday-install
+RuntimeDirectoryPreserve=yes
+# Copying 1 GiB to an NVMe disk takes seconds; one that hangs ends here, and Settings says so.
+TimeoutStartSec=15min

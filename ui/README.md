@@ -15,7 +15,7 @@ machines there. Its screens, with their place in the design:
 | The lock screen | `src/panel.rs` | none yet; made like SignIn |
 | The time zone | `src/timezone.rs`, and `src/zones.rs` for which there are | none yet; made like the list of networks |
 | The power menu | `src/power.rs` | none yet; made from ListRow and Dialog |
-| Settings, Settings › Sound and About this device | `src/settings_page.rs`, and `src/settings.rs` for what is kept | Settings, AppearanceSetting, SoundSetting, Switch; Time zone and About are made like the rest |
+| Settings, Settings › Sound and About this device | `src/settings_page.rs`, `src/settings.rs` for what is kept, and `src/install.rs` for the disk to install on | Settings, AppearanceSetting, SoundSetting, Switch; Time zone and About are made like the rest |
 | The top bar on all of them | `src/topbar.rs` | TopBar |
 
 The Wi-Fi list opens by itself before sign-in when there is no network. Later, the
@@ -67,8 +67,8 @@ for brightness and volume. The volume itself is Home's. Home tells it what the p
 one way and `Say`s the other (`guard/src/lib.rs`), each a line of JSON. `guard/src/watch.rs`
 decides, and its tests say how. Besides whether somebody is signed in, it keeps how soon the
 device locks (`lock-after` in its state directory), which Settings chooses. For a powerwash
-request and the diagnostics report it has systemd start a unit and waits for how it ends
-(`guard/src/units.rs`), because both need more than the guard may do.
+request, the diagnostics report and installing on the NVMe it has systemd start a unit and waits
+for how it ends (`guard/src/units.rs`), because they need more than the guard may do.
 
 Never run it on a build host: it would hold that computer's consoles, and could switch it off.
 
@@ -178,7 +178,8 @@ sockets and a logind that may switch consoles. Rebase is started as `rebase`, fr
 
 Home shows nothing before it has heard from the guard. A stand-in remembers whether the device is
 locked, and does nothing else (`examples/fake-guard.rs`; with `locked`, it starts locked). A
-report it answers when told `saved` or `unsaved`, and a powerwash it only prints:
+report it answers when told `saved` or `unsaved`, an install when told `installed` or
+`uninstalled`, and a powerwash it only prints:
 
 ```bash
 SUNDAY_RUN=$PWD/target/run cargo run --features software --example fake-guard

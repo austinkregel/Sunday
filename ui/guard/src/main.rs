@@ -277,7 +277,7 @@ impl Guard {
     /// Waits for it beside the rest: a report takes a while.
     fn run(&self, job: Job) {
         let heard = self.heard.clone();
-        if let Err(e) = thread::Builder::new().name(job.unit().into()).spawn(move || ran(&heard, job, units::run(job.unit()))) {
+        if let Err(e) = thread::Builder::new().name(job.unit().into()).spawn(move || ran(&heard, job, units::run(job.unit()).map_err(|ended| said_why(job, ended)))) {
             ran(&self.heard, job, Err(format!("cannot start a thread for {}: {e}", job.unit())));
         }
     }
@@ -305,6 +305,17 @@ fn ran(heard: &Sender<Heard>, job: Job, done: Result<(), String>) {
         Err(why) => log::error!("{why}"),
     }
     heard.send(Heard::Ran(job, done)).expect("the guard listens as long as it runs");
+}
+
+/// What a failed job wrote about why, in place of systemd's "failed". Without it, systemd's
+/// word with why that is missing.
+fn said_why(job: Job, ended: String) -> String {
+    let Some(path) = job.why() else { return ended };
+    match fs::read_to_string(path) {
+        Ok(why) if !why.trim().is_empty() => why.trim().to_owned(),
+        Ok(_) => format!("{ended}, and {path} is empty"),
+        Err(e) => format!("{ended}, and {path} can't be read: {e}"),
+    }
 }
 
 fn gone(path: &Path) -> io::Result<()> {

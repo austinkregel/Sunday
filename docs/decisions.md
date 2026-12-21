@@ -1970,8 +1970,15 @@ so that a computer installed now doesn't have to be installed again for updates.
   the powerwash entry into the ESP; `40-entry` writes the boot entry last, with 3 tries. Each keeps
   2 versions, and never removes the one running (`ProtectVersion=%A`).
 - `systemd-sysupdate-update.timer` is enabled (`timers.target.wants`; systemd's presets don't).
-  Upstream's timer: 15 minutes after start, then every 2 hours and on Saturdays, up to 4 hours
-  late. It doesn't restart the computer: the new version starts at the next restart.
+  It doesn't restart the computer: the new version starts at the next restart.
+- **Once a day (user decision, 2026-12-21:** upstream's every 2 hours is too often for an OS).
+  `systemd-sysupdate-update.timer.d/50-sunday.conf` clears upstream's triggers (15 minutes after
+  start, every 2 hours, Saturdays; an empty assignment resets them all, `systemd.timer(5)`) and
+  sets `OnCalendar=daily` with up to a day's delay, fixed for each computer (`FixedRandomDelay=`),
+  so each one checks at its own time of day. Upstream's `Persistent=yes` stays: a check missed while
+  the computer was off runs once it starts. `systemd-analyze verify` (the build host's, 255)
+  accepts the timer with the drop-in; when it fires on the device is still to see
+  (`systemctl list-timers`).
 - **When a new version counts as good:** `boot-complete.target` requires `sunday-ui.service`
   (`boot-complete.target.d/50-sunday.conf`). Then `systemd-bless-boot` drops the entry's tries.
   A kernel or root that never gets that far uses up its 3 tries, and systemd-boot starts the

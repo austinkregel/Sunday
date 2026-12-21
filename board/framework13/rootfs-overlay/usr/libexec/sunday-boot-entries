@@ -1,29 +1,37 @@
 #!/bin/bash
-# sunday-boot-entries ESP ROOT_PARTUUID: writes Sunday's boot entries into the ESP at ESP (a
-# mounted ESP, or the folder the build makes it from), replacing any that are there.
+# sunday-boot-entries DIR ROOT_PARTUUID VERSION: writes the boot entries of Sunday VERSION into
+# the folder DIR: sunday_VERSION.conf, and powerwash_VERSION.conf for a powerwash. Both start
+# the kernel /sunday_VERSION.bzImage from the ESP, with the root at ROOT_PARTUUID.
+#
+# The build (post-image.sh), the installer (sunday-install) and a release's update files
+# (tools/update-files) all use this, so there is one copy of the kernel's command line
+# (docs/decisions.md D12, D39, D40).
 #
 # The root is named by its partition's own UUID, not by its label. A USB stick and an
 # installed disk in one computer carry the same labels, and the kernel, which has no initramfs
-# to tell them apart (docs/decisions.md D12), would take whichever it finds first. The build
-# (post-image.sh) and the installer (sunday-install) both use this, so there is one copy of
-# the kernel's command line.
+# to tell them apart (D12), would take whichever it finds first.
+#
+# The version is in each name, so that two versions' entries can sit side by side (A/B
+# updates). With the same sort-key, systemd-boot puts the newest version first, and
+# loader.conf's "default sunday_*" never picks a powerwash.
 set -euo pipefail
 
 die() { echo "sunday-boot-entries: $*" >&2; exit 1; }
 
-[ "$#" -eq 2 ] || die "usage: sunday-boot-entries ESP ROOT_PARTUUID"
-esp=$1
+[ "$#" -eq 3 ] || die "usage: sunday-boot-entries DIR ROOT_PARTUUID VERSION"
+dir=$1
 uuid=${2,,}
+version=$3
 [[ $uuid =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || die "'$2' isn't a partition UUID"
-[ -d "$esp" ] || die "$esp isn't a folder"
-
-entries=$esp/loader/entries
-mkdir -p "$entries"
-# Only Sunday's entries live there: Buildroot's own ("Buildroot", root=/dev/sda2) can't boot
-# Sunday, and a stick's would name the stick's root.
-rm -f "$entries"/*.conf
+# No "_", which separates the version from the rest of a name, and no "+", which starts boot
+# counting's tries in a file name.
+[[ $version =~ ^[A-Za-z0-9.~^-]+$ ]] || die "'$version' can't be a version in a file name"
+[ -d "$dir" ] || die "$dir isn't a folder"
 
 options="root=PARTUUID=$uuid rootfstype=erofs ro rootwait console=tty1 fbcon=font:TER16x32"
-printf 'title   Sunday\nlinux   /bzImage\noptions %s\n' "$options" > "$entries/sunday.conf"
-printf 'title   Sunday: Powerwash (erases all local data)\nlinux   /bzImage\noptions %s systemd.factory_reset=1\n' \
-	"$options" > "$entries/sunday-powerwash.conf"
+entry() { # NAME TITLE SORT-KEY OPTIONS
+	printf 'title    %s\nversion  %s\nsort-key %s\nlinux    /sunday_%s.bzImage\noptions  %s\n' \
+		"$2" "$version" "$3" "$version" "$4" > "$dir/$1_$version.conf"
+}
+entry sunday "Sunday" sunday "$options"
+entry powerwash "Sunday: Powerwash (erases all local data)" sunday-powerwash "$options systemd.factory_reset=1"

@@ -25,7 +25,7 @@ and why, and it overrides anything else in the repo.
 | `ui/` | `sunday-ui`, Sunday's own screens in Rust and iced, and `sunday-guard`, which locks the device and switches it off (see [ui/README.md](ui/README.md)) |
 | `tools/import-design-system` | Copies the design system's tokens and icons into `ui/kit/design/` |
 | `tools/dev-display` | A headless Wayland display, viewed over VNC, for running `sunday-ui` on a build host |
-| `tools/check-release`, `tools/check-not-shipped`, `tools/crate-licences` | What the release workflow checks and collects (decisions D35) |
+| `tools/check-release`, `tools/check-not-shipped`, `tools/crate-licences`, `tools/update-files` | What the release workflow checks, collects and publishes (decisions D35, D40) |
 | `local/server.env` | The address of your compute-agent-server, if the image names one (gitignored; you create it) |
 | `local/rebase` | A link to the source of Rebase's port (gitignored; you create it) |
 | `docs/decisions.md` | Decisions and research findings |
@@ -85,6 +85,13 @@ make -C output-release
 GitHub builds the releases (`.github/workflows/release.yml`, decisions D35). Pushing a tag `v…`
 builds the image with Rebase's `main` and our editor's `trial`, checks it, and makes a draft
 release with the image, the licences and the sources. Publishing the draft is up to a person.
+
+A release also has the update for computers Sunday is installed on, written by
+`tools/update-files`, and `SHA256SUMS.gpg`, the checksums signed with the release key (decisions
+D40). The key's private half is only in the repository's secret `RELEASE_SIGNING_KEY`, and in the
+backup its keeper holds; the image carries the public half,
+`board/framework13/rootfs-overlay/usr/lib/systemd/import-pubring.pgp`. Publishing a release makes
+it the update: installed computers take the newest published one.
 
 ## Flashing and booting (Framework 13)
 

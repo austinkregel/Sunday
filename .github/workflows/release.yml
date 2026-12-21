@@ -112,6 +112,8 @@ jobs:
             echo "iced-code-editor $(git -C "$GITHUB_WORKSPACE/iced-code-editor" rev-parse HEAD)"
           } > versions.txt
           cp output-release/images/sunday.img.gz "release/$name.img.gz"
+          # What installed computers update from (D40)
+          tools/update-files output-release release
           mv sunday.tar.gz "release/$name-source.tar.gz"
           tar -cf "release/$name-sources.tar" -C output-release/legal-info sources
           tar -cf "release/$name-host-sources.tar" -C output-release/legal-info host-sources
@@ -123,7 +125,8 @@ jobs:
             echo "$f $size"
             [ "$size" -lt 2147483648 ] || { echo "$f is too big for a release" >&2; exit 1; }
           done
-          (cd release && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+          # The publish job signs it. Binary mode, as systemd-sysupdate's manual asks.
+          (cd release && sha256sum --binary * > SHA256SUMS && cat SHA256SUMS)
           cat versions.txt
 
       - name: Time and room
@@ -162,6 +165,31 @@ jobs:
         with:
           name: release
           path: release
+      # The keyring the image carries, to check the signature as a device will
+      - uses: actions/checkout@v4
+        with:
+          path: sunday
+          sparse-checkout: board/framework13/rootfs-overlay/usr/lib/systemd/import-pubring.pgp
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      # Here, not in the build job: that one ran the build scripts of every package in the image,
+      # and the key is never on a machine that has (D40).
+      - name: Sign the checksums
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          [ -n "$RELEASE_SIGNING_KEY" ] || { echo "The secret RELEASE_SIGNING_KEY isn't set" >&2; exit 1; }
+          # What is signed is what the build job made
+          (cd release && sha256sum --check --strict SHA256SUMS)
+          GNUPGHOME=$(mktemp -d)
+          export GNUPGHOME
+          trap 'gpgconf --kill all; rm -rf "$GNUPGHOME"' EXIT
+          printf '%s\n' "$RELEASE_SIGNING_KEY" | gpg --batch --quiet --import
+          gpg --batch --yes --detach-sign --output release/SHA256SUMS.gpg release/SHA256SUMS
+          gpg --batch --no-default-keyring \
+            --keyring "$PWD/sunday/board/framework13/rootfs-overlay/usr/lib/systemd/import-pubring.pgp" \
+            --verify release/SHA256SUMS.gpg release/SHA256SUMS
       - name: Make a draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -176,7 +204,8 @@ jobs:
           - \`-licences.tar.gz\`: the licences of everything in the image, with Buildroot's manifests and the versions it was built from.
           - \`-sources.tar\` and \`-host-sources.tar\`: the sources of the programs in the image and of the tools that built it, as Buildroot saved them.
           - \`-source.tar.gz\`: Sunday as tagged, with Buildroot.
-          - \`SHA256SUMS\`: the checksums of all of these.
+          - \`sunday_${NAME}_….root.xz\`, \`sunday_$NAME.bzImage\`, \`sunday_$NAME.conf\` and \`powerwash_$NAME.conf\`: the update, for computers Sunday is installed on. They take it from the newest published release, never from a draft.
+          - \`SHA256SUMS\`: the checksums of all of these, and \`SHA256SUMS.gpg\` its signature, by the key "Sunday releases" (268310C5BEFFC6DF18C41AAEC8D9D81706AAF46B).
           EOF
           gh release create "$NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
             --title "Sunday $NAME" --notes-file notes.md release/*

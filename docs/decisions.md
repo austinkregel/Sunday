@@ -169,6 +169,12 @@ partition would bring in systemd-gpt-auto's machine-ID-bound auto-mount rules.
 - **Trade-off:** on the USB stick, a resize is just a re-flash. Once Sunday is installed
   on the NVMe, resizing a slot means repartitioning, which erases the data partition.
 
+**On the NVMe (since 2026-12-21, D39), the root slots are 1 GiB each** (user decision). The
+installer lays the disk out from `rootfs-overlay/usr/lib/sunday/install.repart.d/`, in the same
+order and with the same names, and the data partition again comes from the first boot. The
+stick's slots stay 512 MiB: the stick is re-flashed, not updated, and its `rootfs.erofs` was
+146 MiB on 2026-12-21.
+
 ## D12: Boot chain: systemd-boot → EFI-stub kernel, no initramfs (2026-12-08; initramfs plan reversed, see below)
 
 - **PROVEN:** Buildroot's systemd package installs `systemd-bootx64.efi` plus a generic
@@ -187,6 +193,12 @@ partition would bring in systemd-gpt-auto's machine-ID-bound auto-mount rules.
     the root filesystem.
 - **Root is found by partition label:** `root=PARTLABEL=sunday_root_a`. This entry has
   to change when A/B updates arrive.
+  - **Since 2026-12-21 (D39), by partition UUID:** `root=PARTUUID=<uuid>`. Once Sunday is on the
+    NVMe, the stick and the NVMe both have a `sunday_root_a`, and a label would name either.
+    `post-image.sh` picks a new UUID for each build's root A and writes the entries with
+    `rootfs-overlay/usr/libexec/sunday-boot-entries`; the installer writes the NVMe's with the same
+    program. **PROVEN:** Linux 7.3.7 resolves `root=PARTUUID=` without an initramfs
+    (`block/early-lookup.c`, `devt_from_partuuid`).
 
 **Reversed 2026-12-08: there is no initramfs.** The dracut plan above failed on the
 first build: `dracut[E]: Module 'dracut-systemd' cannot be found`.
@@ -1812,13 +1824,68 @@ arguments above for the chosen app. The unit tests run the pairing and listing a
 that fail in each of the ways above. Not yet on the device, nor with the real moonlight and
 Sunshine.
 
+## D39: Installing Sunday on the NVMe (2026-12-21)
+
+**User decisions (2026-12-21):** the installer erases the whole disk, with nothing kept beside
+Sunday. Root slots are 1 GiB (D11). Updates will come from GitHub's releases, in a later change.
+
+**Where:** Settings › This device › Install on this computer (`ui/src/install.rs`,
+`ui/src/settings_page.rs`). The row says why there's nothing to do when the computer has no NVMe
+disk, has more than one, or already runs Sunday from it. Otherwise it names the disk by its model
+and size. A dialog says what is erased and asks for the word `install`, as the powerwash asks for
+`powerwash` (D15). Only the person signed in, with the device unlocked, can start it. The guard
+has systemd start `sunday-install.service`, one at a time (`ui/guard/src/watch.rs`), and shows
+what `/run/sunday-install/why` says if it fails. Once it is done, the row says to take out the
+stick and restart.
+
+**What `rootfs-overlay/usr/libexec/sunday-install` does,** as root:
+1. Finds the target: the only `nvme*n*` disk, which must not hold `/` and must have nothing
+   mounted. Any other case stops with the reason.
+2. `systemd-repart --empty=force --seed=random` with `install.repart.d/`: the ESP (256 MiB,
+   vfat), root A (1 GiB, a block copy of the root Sunday runs from, `CopyBlocks=auto`, read-only),
+   root B (1 GiB, labelled `_empty`, as systemd-sysupdate expects), and `sunday-reports`
+   (256 MiB, Microsoft basic data). It formats `sunday-reports` itself as FAT32 named `SUNDAY`:
+   repart takes a vfat label from `Label=` cut to 11 characters, which gave `SUNDAY-REPO`
+   (`VolumeLabel=` is for LUKS only).
+3. Copies the stick's ESP, without its `loader/random-seed`, and writes the boot entries with the
+   new root A's PARTUUID (D12).
+4. `bootctl install --variables=yes --random-seed=yes`, which puts the NVMe's boot loader first in
+   the firmware's boot order (`bootctl(1)`; `insert_into_order` in `src/bootctl/bootctl-install.c`).
+
+The data partition isn't made by the installer: the NVMe's first boot makes it from
+`/usr/lib/repart.d/`, as the stick's first boot does (D13).
+
+**`/var` comes from the disk Sunday runs from.** With Sunday on both, two partitions are named
+`sunday-data`, and `/dev/disk/by-partlabel/sunday-data` names whichever udev saw last. `var.mount`
+now mounts `/dev/disk/by-root-disk/sunday-data`, a link that
+`rootfs-overlay/usr/lib/udev/rules.d/61-sunday-data.rules` makes only on the disk holding `/`.
+PROVEN by reading systemd 262: after the initrd (or with none), udev's blkid marks the disk that
+holds `/` with `ID_PART_GPT_AUTO_ROOT_DISK=1` (`src/udev/udev-builtin-blkid.c`, `find_gpt_root`;
+NEWS for 258), and `60-persistent-storage.rules` copies a disk's `ID_*` onto its partitions.
+`udevadm verify` accepts the rule. The build host's udev (systemd 255) doesn't set the property, so
+it can only be seen on the device.
+
+**Checked on the build host (2026-12-21):**
+- The image's `systemd-repart`, run on an 8 GiB file with `install.repart.d/` and `rootfs.erofs`
+  as the root to copy: four partitions in order, with new UUIDs; root A equal to `rootfs.erofs`
+  block for block; the ESP vfat; `mkfs.vfat -F 32 -n SUNDAY` gives the label `SUNDAY`.
+- `sunday.img`: the boot entries name root A's PARTUUID; root A equals `rootfs.erofs`.
+- The Settings row, the dialog, and installing, failed and done, against a stand-in guard
+  (`ui/examples/fake-guard.rs`, `installed` and `uninstalled`).
+
+**Still to check on the device:** that it installs and the NVMe starts Sunday; that
+`/dev/disk/by-root-disk/sunday-data` names the NVMe's partition with the stick still in; and the
+boot order afterwards.
+
+**Not decided:** on an installed computer, `sunday-report` writes onto the NVMe's own `SUNDAY`
+partition (D19), which can't be carried to another computer.
+
 ## Open questions
 
 - **Rust GUI toolkit:** decided, iced (D7). Still to show: displaying `on_rgba` frames
   at 60 fps at the panel's native resolution.
 - **Hardware inventory:** see D2 and D14.
-- **Installing to the internal NVMe:** will Sunday replace the Framework's internal
-  disk, which would make an installer step necessary? Phase 0 is USB-only.
+- **Installing to the internal NVMe:** decided, it erases the whole disk (D39).
 - **Persistent machine ID** (D16), **TPM-bound `/var` encryption** (D15), and **a
   confirmation step for powerwash** (D15).
 - **Wi-Fi (D14):** does Sunday need Enterprise (802.1X) networks, or only Personal

@@ -75,7 +75,8 @@ fn push_sized<'a, M: Clone + 'a>(
 ) -> Element<'a, M> {
     let p = PALETTE;
     let (ink, fill, hover, line) = match kind {
-        Kind::Secondary if message.is_none() => (p.ink_disabled, None, p.surface, Some(p.line)),
+        // Outlined, it is plain when it can't be pressed: a danger button that waits for a word.
+        Kind::Secondary | Kind::Danger if message.is_none() => (p.ink_disabled, None, p.surface, Some(p.line)),
         Kind::Primary => (p.on_accent, Some(p.accent), p.accent_hover, None),
         Kind::Secondary => (p.ink, None, p.surface_hover, Some(p.line_strong)),
         Kind::Quiet => (p.accent, None, p.surface_hover, None),

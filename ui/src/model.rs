@@ -12,6 +12,7 @@ use crate::desk::{self, Desk, Game, OnMachine, RowButton, Sheet, Stop, Towards};
 use crate::games;
 use crate::moonlight;
 use crate::guard;
+use crate::install::{self, Install, Installing};
 use crate::join::{Row, Screen, Step as RowStep, Wifi};
 use crate::lock::{Lock, Menu, Way};
 use crate::server::{Machine, Server};
@@ -192,6 +193,8 @@ pub struct Model {
     pub appearance: Appearance,
     pub families: Families,
     pub report: Report,
+    /// Installing Sunday onto the internal disk.
+    pub install: Install,
     /// What Play buttons asked to hear, whichever families are on, until it is taken from here.
     pub samples: Vec<Cue>,
     battery: cues::Battery,
@@ -245,6 +248,7 @@ impl Model {
             appearance,
             families,
             report: Report::None,
+            install: Install::default(),
             samples: Vec::new(),
             battery: cues::Battery::default(),
             sounded: Sounded::default(),
@@ -333,8 +337,10 @@ impl Model {
             };
         }
         if let Some(open) = self.shown_settings() {
-            if open.asking.is_some() {
-                return vec![Cancel, Confirm];
+            match open.asking {
+                Some(Question::Install) => return vec![Field, Cancel, Confirm],
+                Some(_) => return vec![Cancel, Confirm],
+                None => {}
             }
             return top.chain([Close]).chain(open.page.groups(self.wifi.known()).into_iter().map(Rows)).collect();
         }
@@ -440,6 +446,7 @@ impl Model {
             (None, _) if self.zones.ask.is_some() => Some("time-zone"),
             (None, Phase::Server { .. }) => Some("server"),
             (None, Phase::Email { .. }) => Some("email"),
+            (None, _) if self.shown_settings().is_some_and(|open| open.asking == Some(Question::Install)) => Some("install-word"),
             (None, _) => self.controls().contains(&Control::Field).then_some("account"),
         }
     }
@@ -733,6 +740,9 @@ impl Model {
                 if self.report == Report::Saving {
                     self.report = Report::Failed(format!("Sunday's guard ended before it was done: {why}"));
                 }
+                if self.install.now == Installing::Running {
+                    self.install.now = Installing::Failed(format!("Sunday's guard ended before it was done: {why}. The disk may be half written; install again."));
+                }
                 self.lock.gone(why);
             }
             guard::Event::Said(Say::Locked(locked)) => {
@@ -762,6 +772,8 @@ impl Model {
             guard::Event::Said(Say::LocksAfter(seconds)) => self.lock.after = Some(seconds),
             guard::Event::Said(Say::ReportSaved) => self.report = Report::Saved(now.calendar),
             guard::Event::Said(Say::ReportFailed(why)) => self.report = Report::Failed(why),
+            guard::Event::Said(Say::Installed) => self.install.now = Installing::Done,
+            guard::Event::Said(Say::InstallFailed(why)) => self.install.now = Installing::Failed(why),
             guard::Event::Said(Say::Volume(turn)) => {
                 self.volume.turn(turn);
                 self.volume_until = Some(now.steady + VOLUME_FOR);
@@ -840,6 +852,8 @@ impl Model {
             self.wifi.typed(text);
         } else if self.zones.ask.is_some() {
             self.zones.typed(text);
+        } else if let Some(open) = self.settings.as_mut().filter(|open| open.asking == Some(Question::Install)) {
+            open.typed = text;
         } else if let Phase::Email { typed, problem } | Phase::Server { typed, problem, checking: false } = &mut self.phase {
             *typed = text;
             *problem = None;
@@ -1035,6 +1049,15 @@ impl Model {
                 }
             }
             Item::Powerwash => open.asking = Some(Question::Powerwash),
+            // Sunday is on the disk: it starts from there.
+            Item::Install if self.install.now == Installing::Done => self.leave(Way::Restart),
+            // One at a time, and only where there is a disk to install on.
+            Item::Install if self.install.now == Installing::Running || self.install.target.is_err() => {}
+            Item::Install => {
+                open.asking = Some(Question::Install);
+                open.typed.clear();
+                self.focus = Some(Control::Field);
+            }
             // The arrow keys move it.
             Item::Volume => {}
             Item::Family(family) if open.play => self.samples.push(family.sample()),
@@ -1388,6 +1411,22 @@ impl Model {
                     }
                     self.focus = Some(Control::Rows(Group::Device));
                     self.ask_guard(Ask::Powerwash);
+                }
+                // Nothing is erased until the word is typed.
+                Some(Question::Install) if !self.settings.as_ref().is_some_and(|open| install::confirmed(&open.typed)) => {}
+                Some(Question::Install) => {
+                    if let Some(open) = &mut self.settings {
+                        open.asking = None;
+                        open.typed.clear();
+                    }
+                    self.focus = Some(Control::Rows(Group::Device));
+                    self.install.now = match self.lock.gone_why() {
+                        Some(why) => Installing::Failed(format!("Sunday's guard isn't there: {why}")),
+                        None => {
+                            self.lock.ask(Ask::Install);
+                            Installing::Running
+                        }
+                    };
                 }
                 None => unreachable!("only offered with a question"),
             },
@@ -2351,8 +2390,8 @@ mod tests {
         m.back();
         let open = m.settings.as_ref().unwrap();
         assert_eq!((open.page, open.item(Device), m.focus), (Page::Main, Item::Sound, Some(Control::Rows(Device))));
-        // Appearance's two rows, Account's two, then Device's first: the fifth of ten.
-        assert_eq!(m.settings_position(), 4.0 / 9.0);
+        // Appearance's two rows, Account's two, then Device's first: the fifth of eleven.
+        assert_eq!(m.settings_position(), 4.0 / 10.0);
 
         // Esc on the page closes Settings, and the keyboard is on the item that opened them.
         m.back();
@@ -2460,6 +2499,47 @@ mod tests {
         // It can't be done: the power menu says why, as for a restart.
         said(&mut m, Say::Failed { what: "request a powerwash".into(), why: "no EFI".into() });
         assert_eq!(m.lock.menu, Some(Menu::Choose { problem: Some("Sunday can't request a powerwash: no EFI.".into()) }));
+    }
+
+    #[test]
+    fn sunday_is_installed_once_the_word_is_typed() {
+        let (mut m, _commands, _sessions, asked) = guarded(&["studio"]);
+        said(&mut m, Say::Locked(false));
+        m.press(Control::Settings);
+        while asked.try_recv().is_ok() {}
+        // Without a disk, the row only says why.
+        m.press_row(Item::Install);
+        assert_eq!(m.settings.as_ref().unwrap().asking, None);
+        m.install.target = Ok(install::Disk { name: "nvme0n1".into(), model: Some("Disk".into()), bytes: 1_000_204_886_016 });
+        m.press_row(Item::Install);
+        assert_eq!((m.controls(), m.focus, m.field()), (vec![Control::Field, Control::Cancel, Control::Confirm], Some(Control::Field), Some("install-word")));
+        m.typed("instal".into());
+        m.press(Control::Confirm);
+        assert_eq!(asked.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty), "nothing without the word");
+        assert_eq!(m.settings.as_ref().unwrap().asking, Some(Question::Install));
+        m.press(Control::Cancel);
+        m.press_row(Item::Install);
+        assert_eq!(m.settings.as_ref().unwrap().typed, "", "the word is typed each time");
+        m.typed("install".into());
+        m.press(Control::Confirm);
+        assert_eq!(asked.try_recv(), Ok(Ask::Install));
+        assert_eq!((m.settings.as_ref().unwrap().asking, m.focus, &m.install.now), (None, Some(Control::Rows(Group::Device)), &Installing::Running));
+        m.press_row(Item::Install);
+        assert_eq!(m.settings.as_ref().unwrap().asking, None, "one at a time");
+        said(&mut m, Say::InstallFailed("this computer has no NVMe disk".into()));
+        assert_eq!(m.install.now, Installing::Failed("this computer has no NVMe disk".into()));
+        m.press_row(Item::Install);
+        m.typed("install".into());
+        m.press(Control::Confirm);
+        said(&mut m, Say::Installed);
+        assert_eq!(m.install.now, Installing::Done);
+        // Done, the row restarts.
+        while asked.try_recv().is_ok() {}
+        m.press_row(Item::Install);
+        assert_eq!(asked.try_recv(), Ok(Ask::Restart));
+        m.install.now = Installing::Running;
+        m.hear_guard(guard::Event::Gone("it ended".into()), Now::read());
+        assert!(matches!(&m.install.now, Installing::Failed(why) if why.starts_with("Sunday's guard ended before it was done: it ended")));
     }
 
     #[test]

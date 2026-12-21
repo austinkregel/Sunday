@@ -15,6 +15,7 @@ use crate::home;
 use crate::icons::{Icon, icon};
 use crate::model::{Control, Model};
 use crate::panel::TITLE;
+use crate::install::{self, Installing};
 use crate::settings::{self, About, Group, Item, Open, Page, Question, Report};
 use sunday_kit::environment::Source;
 use crate::style::tokens::{radius, size, space as sp, text_style as ts};
@@ -69,6 +70,9 @@ fn ask<'a>(v: &View<'a>, question: Question) -> Element<'a, Message> {
     if question == Question::Powerwash {
         return powerwash(v, unsaved);
     }
+    if question == Question::Install {
+        return install_dialog(v);
+    }
     let sessions = match model.desk.running() {
         0 => None,
         1 => Some("Your open session will close.".to_owned()),
@@ -85,7 +89,7 @@ fn ask<'a>(v: &View<'a>, question: Question) -> Element<'a, Message> {
             "You are signed out first. Sunday then asks for the new server's address, with this one filled in. Until another one answers, this one stays set.",
             "Change server",
         ),
-        Question::Powerwash => unreachable!("asked above"),
+        Question::Powerwash | Question::Install => unreachable!("asked above"),
     };
     let body = sessions.into_iter().chain(unsaved).chain([last.to_owned()]).collect();
     widgets::dialog(title.to_owned(), body, vec![press("Cancel", Kind::Secondary, Control::Cancel), press(main, Kind::Primary, Control::Confirm)])
@@ -114,6 +118,41 @@ fn powerwash<'a>(v: &View<'a>, unsaved: Option<String>) -> Element<'a, Message> 
     widgets::dialog_of("Restart to powerwash?".to_owned(), body, vec![cancel, restart])
 }
 
+/// Before the internal disk is erased: what is lost, and the word to type.
+fn install_dialog<'a>(v: &View<'a>) -> Element<'a, Message> {
+    let model = v.model;
+    let disk = match &model.install.target {
+        Ok(disk) => disk.described(),
+        Err(_) => unreachable!("only asked with a disk to install on"),
+    };
+    let body = vec![
+        styled(format!("Everything on {disk} is erased: the system on it now, and all its files. Sunday on the USB stick stays as it is."), ts::BODY).into(),
+        widgets::sentence(vec![
+            ("Once it is done, take out the USB stick and restart. You sign in again there. To go on, type ".to_owned(), false),
+            (install::WORD.to_owned(), true),
+            (".".to_owned(), false),
+        ]),
+        widgets::field(
+            widgets::Field {
+                id: "install-word",
+                label: "Type the word to confirm".into(),
+                value: &v.open.typed,
+                help: None,
+                error: None,
+                focused: model.focus == Some(Control::Field),
+                locked: false,
+                secret: None,
+            },
+            Message::Typed,
+            Message::Press(Control::Confirm),
+        ),
+    ];
+    let cancel = widgets::push("Cancel", Kind::Secondary, model.focus == Some(Control::Cancel), Message::Press(Control::Cancel));
+    let ready = install::confirmed(&v.open.typed).then_some(Message::Press(Control::Confirm));
+    let erase = widgets::push_icon(Icon::Alert, "Erase and install", Kind::Danger, model.focus == Some(Control::Confirm), ready);
+    widgets::dialog_of("Install Sunday on this computer?".to_owned(), body, vec![cancel, erase])
+}
+
 /// A line of a dialog in caption text, as the design has the sessions that close.
 fn muted_line<'a>(words: String) -> Element<'a, Message> {
     styled(words, ts::CAPTION).color(PALETTE.ink_muted).into()
@@ -139,6 +178,12 @@ fn hints<'a>(v: &View<'a>) -> Vec<Element<'a, Message>> {
         Item::LockAfter(_) => vec![up_down(), widgets::hint("Enter", "Choose"), back],
         Item::Report => vec![up_down(), widgets::hint("Enter", "Save a report"), tab, back],
         Item::Powerwash => vec![up_down(), widgets::hint("Enter", "Request powerwash"), tab, back],
+        Item::Install => match (&v.model.install.target, &v.model.install.now) {
+            (Err(_), _) | (_, Installing::Running) => vec![up_down(), tab, back],
+            (_, Installing::None) => vec![up_down(), widgets::hint("Enter", "Install"), tab, back],
+            (_, Installing::Failed(_)) => vec![up_down(), widgets::hint("Enter", "Try again"), tab, back],
+            (_, Installing::Done) => vec![up_down(), widgets::hint("Enter", "Restart"), tab, back],
+        },
         _ if group.items().len() > 1 => vec![up_down(), widgets::hint("Enter", "Open"), tab, back],
         _ => vec![widgets::hint("Enter", "Open"), tab, back],
     }
@@ -221,6 +266,7 @@ fn main<'a>(v: &View<'a>) -> Vec<Element<'a, Message>> {
             })),
             setting(v, Group::Device, Item::TimeZone, None, words("Time zone".to_owned(), None), opens(v.clock.place())),
             report(v),
+            install_row(v),
             setting(
                 v,
                 Group::Device,
@@ -253,6 +299,29 @@ fn report<'a>(v: &View<'a>) -> Element<'a, Message> {
     };
     let words = column![styled("Diagnostics report", ts::BODY_STRONG), about].width(Length::Fill);
     setting(v, Group::Device, Item::Report, None, words.into(), trail)
+}
+
+/// Installing onto this computer's disk: where to, or why not, and how far it has got.
+fn install_row<'a>(v: &View<'a>) -> Element<'a, Message> {
+    let install = &v.model.install;
+    let (about, trail): (Element<'a, Message>, Element<'a, Message>) = match (&install.target, &install.now) {
+        (Err(why), _) => (muted_line(why.clone()), space().into()),
+        (Ok(disk), Installing::None) => (
+            muted_line(format!("Erase {} and put Sunday on it, to start without the USB stick.", disk.described())),
+            widgets::push("Install…", Kind::Danger, false, Message::Row(Item::Install)),
+        ),
+        (Ok(disk), Installing::Running) => (muted_line(format!("Copying Sunday onto {}…", disk.described())), widgets::working("Installing…")),
+        (Ok(disk), Installing::Done) => (
+            muted_line(format!("Sunday is on {}. Take out the USB stick, then restart.", disk.described())),
+            widgets::push_icon(Icon::Restart, "Restart", Kind::Primary, false, Some(Message::Row(Item::Install))),
+        ),
+        (Ok(_), Installing::Failed(why)) => (
+            widgets::alert(why, ts::CAPTION),
+            widgets::push("Try again…", Kind::Danger, false, Message::Row(Item::Install)),
+        ),
+    };
+    let words = column![styled("Install on this computer", ts::BODY_STRONG), about].width(Length::Fill);
+    setting(v, Group::Device, Item::Install, None, words.into(), trail)
 }
 
 fn account<'a>(v: &View<'a>) -> Element<'a, Message> {

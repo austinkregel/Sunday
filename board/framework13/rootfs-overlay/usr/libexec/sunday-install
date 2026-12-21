@@ -1,0 +1,102 @@
+#!/bin/bash
+# sunday-install: puts Sunday onto this computer's internal disk, erasing all of it
+# (docs/decisions.md D39). Settings asks for it, once the word install is typed, and the guard
+# has systemd run it (sunday-install.service). It runs from the USB stick only.
+#
+# systemd-repart makes the new partition table (/usr/lib/sunday/install.repart.d) with UUIDs of
+# its own, and copies the root slot that runs now. The ESP is copied from the stick's, with boot
+# entries that name the new root by its UUID, and bootctl puts the disk first in the firmware's
+# list. The data partition is made at the first start from the disk.
+set -euo pipefail
+
+readonly RUN=/run/sunday-install
+readonly WHY=$RUN/why
+readonly ESP_TYPE=c12a7328-f81f-11d2-ba4b-00a0c93ec93b
+
+die() {
+	echo "sunday-install: $*" >&2
+	mkdir -p "$RUN"
+	printf '%s\n' "$*" > "$WHY"
+	exit 1
+}
+# Whatever ends it: nothing stays mounted, and a failure always leaves a reason for Settings.
+cleanup() {
+	local rc=$?
+	for m in "$RUN/to" "$RUN/from"; do
+		if findmnt -rn "$m" > /dev/null; then umount "$m" || rc=1; fi
+	done
+	if [ "$rc" -ne 0 ] && [ ! -e "$WHY" ]; then
+		printf 'it stopped with exit status %s; the journal of sunday-install.service has the rest\n' "$rc" > "$WHY"
+	fi
+	exit "$rc"
+}
+trap cleanup EXIT
+
+mkdir -p "$RUN"
+rm -f "$WHY"
+[ "$(id -u)" -eq 0 ] || die "it must run as root"
+
+# The disk the running Sunday is on
+root_majmin=$(findmnt -n -r -o MAJ:MIN /)
+[ -n "$root_majmin" ] || die "the device of / can't be found"
+root_disk=/dev/$(basename "$(dirname "$(readlink -f "/sys/dev/block/$root_majmin")")")
+[ -b "$root_disk" ] || die "/ ($root_majmin) isn't on a partition of a disk"
+
+# The internal disk is the computer's NVMe disk; the Framework 13 has one slot for it. Home
+# shows the same one (ui/src/install.rs).
+shopt -s nullglob
+disks=()
+for d in /sys/block/nvme*; do
+	if [[ ${d##*/} =~ ^nvme[0-9]+n[0-9]+$ ]]; then disks+=("/dev/${d##*/}"); fi
+done
+shopt -u nullglob
+case ${#disks[@]} in
+0) die "this computer has no NVMe disk" ;;
+1) ;;
+*) die "this computer has ${#disks[@]} NVMe disks, and Sunday doesn't choose between them" ;;
+esac
+target=${disks[0]}
+[ "$target" != "$root_disk" ] || die "Sunday already runs from $target"
+if findmnt -n -r -o SOURCE | grep -q "^$target"; then
+	die "something on $target is mounted"
+fi
+
+# Exactly one partition of DISK whose COLUMN is VALUE
+one() {
+	local found
+	found=$(lsblk -n -r -o PATH,"$2" "$1" | awk -v want="$3" 'NR > 1 && tolower($2) == want { print $1 }')
+	[ -n "$found" ] || die "$1 has no partition with $2 $3"
+	[ "$(printf '%s\n' "$found" | wc -l)" -eq 1 ] || die "$1 has several partitions with $2 $3: $found"
+	printf '%s\n' "$found"
+}
+
+from_esp=$(one "$root_disk" PARTTYPE "$ESP_TYPE")
+
+echo "sunday-install: erasing $target and copying Sunday from $root_disk"
+systemd-repart --dry-run=no --empty=force --seed=random --no-pager \
+	--definitions=/usr/lib/sunday/install.repart.d "$target" || die "systemd-repart couldn't lay out $target"
+udevadm settle
+
+to_esp=$(one "$target" PARTLABEL esp)
+to_root=$(one "$target" PARTLABEL sunday_root_a)
+to_reports=$(one "$target" PARTLABEL sunday-reports)
+root_uuid=$(lsblk -n -d -o PARTUUID "$to_root")
+[ -n "$root_uuid" ] || die "$to_root has no partition UUID"
+
+# As genimage.cfg makes the stick's: FAT32, so that another computer shows it as SUNDAY
+mkfs.vfat -F 32 -n SUNDAY "$to_reports" > /dev/null || die "the SUNDAY partition ($to_reports) couldn't be formatted"
+
+mkdir -p "$RUN/from" "$RUN/to"
+mount -t vfat -o ro "$from_esp" "$RUN/from" || die "the stick's ESP ($from_esp) can't be mounted"
+mount -t vfat "$to_esp" "$RUN/to" || die "the new ESP ($to_esp) can't be mounted"
+
+cp -r "$RUN/from/." "$RUN/to/" || die "the ESP couldn't be copied"
+# A seed is the stick's own; bootctl makes one for the disk.
+rm -f "$RUN/to/loader/random-seed"
+/usr/libexec/sunday-boot-entries "$RUN/to" "$root_uuid" || die "the boot entries couldn't be written"
+bootctl install --esp-path="$RUN/to" --variables=yes --random-seed=yes --no-pager ||
+	die "bootctl couldn't make $target the computer's first boot choice"
+sync
+umount "$RUN/to" "$RUN/from"
+
+echo "sunday-install: Sunday is on $target; its root is PARTUUID=$root_uuid"

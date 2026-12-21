@@ -58,6 +58,8 @@ pub enum Item {
     TimeZone,
     /// Saving a diagnostics report.
     Report,
+    /// Installing Sunday onto this computer's disk (D39).
+    Install,
     /// Asking for a powerwash.
     Powerwash,
     About,
@@ -73,7 +75,7 @@ impl Group {
             Group::Network => &[Item::Wifi],
             Group::Appearance => &[Item::ShowDate, Item::Hours24],
             Group::Account => &[Item::Account, Item::Server],
-            Group::Device => &[Item::Sound, Item::Lock, Item::TimeZone, Item::Report, Item::Powerwash, Item::About],
+            Group::Device => &[Item::Sound, Item::Lock, Item::TimeZone, Item::Report, Item::Install, Item::Powerwash, Item::About],
             Group::Volume => &[Item::Volume],
             Group::Families => &[Item::Family(Family::Attention), Item::Family(Family::Service), Item::Family(Family::Feedback)],
             Group::LockTimes => &LOCK_TIMES,
@@ -133,6 +135,8 @@ pub struct Open {
     pub play: bool,
     /// A question about it lies over the page.
     pub asking: Option<Question>,
+    /// What is typed in the question's field: the word that confirms an install.
+    pub typed: String,
 }
 
 /// What is asked before it is done (Dialog).
@@ -142,6 +146,8 @@ pub enum Question {
     ChangeServer,
     /// Restart, and ask at the keyboard then.
     Powerwash,
+    /// Erase the internal disk and put Sunday on it, once the word is typed.
+    Install,
 }
 
 /// The diagnostics report that was asked for last (docs/decisions.md D19). The guard has it

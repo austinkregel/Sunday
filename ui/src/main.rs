@@ -36,6 +36,7 @@ mod fake_iwd;
 mod games;
 mod guard;
 mod home;
+mod install;
 mod join;
 mod key;
 mod known;
@@ -172,6 +173,7 @@ impl State {
         let caps_lock = caps_lock::is_on(Path::new(LIGHTS));
         let volume = Volume::remembered(&state_directory);
         let mut model = Model::new(Zones::new(zones::load()), volume, appearance, Families::remembered(&state_directory));
+        model.install.target = install::target();
         let setup = match environment::server(&state_directory) {
             Ok(Some((server, source))) => {
                 log::info!("server {} ({source:?})", server.origin());
@@ -198,6 +200,8 @@ impl State {
         let volume = self.model.volume;
         let (appearance, families) = (self.model.appearance, self.model.families);
         // The keys that can move to a row out of view. A click is on one in view.
+        // Laying a question over Settings loses where the page was scrolled to.
+        let asked = self.model.shown_settings().is_some_and(|open| open.asking.is_some());
         let by_key = matches!(message, Message::Step(_) | Message::Back | Message::Activate | Message::Letters(_) | Message::Move { .. });
         match message {
             Message::Tick => {
@@ -286,7 +290,9 @@ impl State {
             Some(Control::Networks) if by_key => scroll(networks::LIST, self.model.wifi.position()),
             Some(Control::Sessions) if by_key => scroll(home::CONTENT, 0.0),
             Some(Control::Machines) if by_key => scroll(home::CONTENT, self.model.desk.position(self.model.machines())),
-            Some(Control::Rows(_) | Control::Close) if by_key && self.model.shown_settings().is_some() => scroll(settings_page::CONTENT, self.model.settings_position()),
+            Some(Control::Rows(_) | Control::Close) if (by_key || asked) && self.model.shown_settings().is_some() => {
+                scroll(settings_page::CONTENT, self.model.settings_position())
+            }
             _ => Task::none(),
         };
         let now = (self.model.focus, self.model.field());

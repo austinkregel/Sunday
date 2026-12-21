@@ -5,6 +5,9 @@
 # systemd-repart creates this partition on first boot and erases it on a
 # factory reset, so /var must not be mounted until repart has finished:
 # otherwise a powerwash could mount the old data before it is erased.
+#
+# The partition is the one on the disk Sunday runs from: a USB stick and the
+# NVMe can both carry Sunday (rules.d/61-sunday-data.rules).
 [Unit]
 Description=Sunday data partition
 DefaultDependencies=no
@@ -14,7 +17,7 @@ Conflicts=umount.target
 Before=local-fs.target umount.target
 
 [Mount]
-What=/dev/disk/by-partlabel/sunday-data
+What=/dev/disk/by-root-disk/sunday-data
 Where=/var
 Type=ext4
 Options=nosuid,nodev

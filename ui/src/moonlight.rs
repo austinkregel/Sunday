@@ -189,18 +189,26 @@ pub fn set_paired(keys: &Path, machine: &str, is: bool) -> Result<(), String> {
 
 #[cfg(test)]
 pub mod tests {
-    use std::os::unix::fs::PermissionsExt;
-
     use sunday_kit::testing::temporary_directory;
 
     use super::*;
 
     /// A stand-in for moonlight: a shell script that does what `script` says.
+    ///
+    /// A shell writes the script, not this process. Tests run in threads, and a
+    /// child another thread forks keeps a copy of every open file until it
+    /// execs; were the script open for writing here then, running it would fail
+    /// with "Text file busy".
     pub fn stand_in(name: &str, script: &str) -> Moonlight {
         let dir = temporary_directory(name);
         let program = dir.join("moonlight");
-        fs::write(&program, format!("#!/bin/sh\n{script}\n")).unwrap();
-        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        let wrote = Command::new("/bin/sh")
+            .args(["-c", r#"printf '#!/bin/sh\n%s\n' "$2" > "$1" && chmod 755 "$1""#, "sh"])
+            .arg(&program)
+            .arg(script)
+            .status()
+            .unwrap();
+        assert!(wrote.success(), "the shell couldn't write {}", program.display());
         let sunshine = Sunshine { address: "192.168.1.20".into(), port: 47989 };
         Moonlight { program, keys: dir.join("keys"), sunshine }
     }

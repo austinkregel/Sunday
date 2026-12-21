@@ -27,6 +27,8 @@ pub enum Job {
     Powerwash,
     /// `sunday-report`, which writes onto the SUNDAY partition.
     Report,
+    /// `sunday-install`, which puts Sunday onto the internal disk.
+    Install,
 }
 
 impl Job {
@@ -34,6 +36,15 @@ impl Job {
         match self {
             Job::Powerwash => "systemd-factory-reset-request.service",
             Job::Report => "sunday-report.service",
+            Job::Install => "sunday-install.service",
+        }
+    }
+
+    /// Where it writes why it failed, when it did, which says more than systemd's "failed".
+    pub fn why(self) -> Option<&'static str> {
+        match self {
+            Job::Install => Some("/run/sunday-install/why"),
+            Job::Powerwash | Job::Report => None,
         }
     }
 }
@@ -107,6 +118,8 @@ pub struct Watch {
     locks_after: Duration,
     /// A report is being written. Asking again waits for it.
     reporting: bool,
+    /// Sunday is being installed. Asking again waits for it.
+    installing: bool,
 }
 
 impl Watch {
@@ -114,7 +127,7 @@ impl Watch {
     pub fn new(owned: bool, locked: bool, locks_after: u32, now: Instant) -> Watch {
         assert!(LOCK_CHOICES.contains(&locks_after), "{locks_after} seconds isn't one of the times to lock after");
         let locks_after = Duration::from_secs(locks_after.into());
-        Watch { owned, locked, covered: false, sleeps_by: None, used: now, woke: None, dark: false, ends: None, ended: None, locks_after, reporting: false }
+        Watch { owned, locked, covered: false, sleeps_by: None, used: now, woke: None, dark: false, ends: None, ended: None, locks_after, reporting: false, installing: false }
     }
 
     pub fn hear(&mut self, heard: Heard, now: Instant) -> Vec<Act> {
@@ -184,6 +197,13 @@ impl Watch {
                     Err(why) => Say::ReportFailed(why),
                 })]
             }
+            Heard::Ran(Job::Install, done) => {
+                self.installing = false;
+                vec![Act::Say(match done {
+                    Ok(()) => Say::Installed,
+                    Err(why) => Say::InstallFailed(why),
+                })]
+            }
         }
     }
 
@@ -214,10 +234,11 @@ impl Watch {
             }
             Ask::LockAfter(seconds) => vec![Act::Say(Say::Failed { what: "lock after that time".to_owned(), why: format!("{seconds} seconds isn't one of the choices") })],
             // Only whoever has the device open, on Home's own screen, can ask for these.
-            Ask::Powerwash | Ask::SaveReport if !self.owned || self.locked => {
+            Ask::Powerwash | Ask::SaveReport | Ask::Install if !self.owned || self.locked => {
                 let why = if self.locked { "the device is locked" } else { "nobody is signed in" }.to_owned();
                 vec![Act::Say(match ask {
                     Ask::Powerwash => Say::Failed { what: REQUEST_POWERWASH.to_owned(), why },
+                    Ask::Install => Say::InstallFailed(why),
                     _ => Say::ReportFailed(why),
                 })]
             }
@@ -226,6 +247,11 @@ impl Watch {
             Ask::SaveReport => {
                 self.reporting = true;
                 vec![Act::Run(Job::Report)]
+            }
+            Ask::Install if self.installing => Vec::new(),
+            Ask::Install => {
+                self.installing = true;
+                vec![Act::Run(Job::Install)]
             }
         }
     }
@@ -389,6 +415,18 @@ mod tests {
     }
 
     #[test]
+    fn sunday_is_installed_once_at_a_time() {
+        let now = Instant::now();
+        let mut watch = Watch::new(true, false, 900, now);
+        assert_eq!(watch.hear(Heard::Home(Ask::Install), now), [Act::Run(Job::Install)]);
+        assert_eq!(watch.hear(Heard::Home(Ask::Install), now), [], "the first one answers");
+        assert_eq!(watch.hear(Heard::Ran(Job::Install, Ok(())), now), [Act::Say(Say::Installed)]);
+        assert_eq!(watch.hear(Heard::Home(Ask::Install), now), [Act::Run(Job::Install)]);
+        let failed = watch.hear(Heard::Ran(Job::Install, Err("no NVMe disk".into())), now);
+        assert_eq!(failed, [Act::Say(Say::InstallFailed("no NVMe disk".into()))]);
+    }
+
+    #[test]
     fn a_report_is_written_once_at_a_time() {
         let now = Instant::now();
         let mut watch = Watch::new(true, false, 900, now);
@@ -406,6 +444,7 @@ mod tests {
             let powerwash = Act::Say(Say::Failed { what: "request a powerwash".into(), why: why.into() });
             assert_eq!(watch.hear(Heard::Home(Ask::Powerwash), now), [powerwash]);
             assert_eq!(watch.hear(Heard::Home(Ask::SaveReport), now), [Act::Say(Say::ReportFailed(why.into()))]);
+            assert_eq!(watch.hear(Heard::Home(Ask::Install), now), [Act::Say(Say::InstallFailed(why.into()))]);
         };
         refused(&mut Watch::new(true, true, 900, now), "the device is locked");
         refused(&mut Watch::new(false, false, 900, now), "nobody is signed in");

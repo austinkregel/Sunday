@@ -1,0 +1,12 @@
+# The data partition of the disk Sunday runs from, as /dev/disk/by-root-disk/sunday-data
+# (var.mount mounts it). With Sunday on the NVMe and on a USB stick, two partitions
+# are labelled sunday-data, and /dev/disk/by-partlabel/ would name whichever came last.
+#
+# udev's blkid marks the disk holding / with ID_PART_GPT_AUTO_ROOT_DISK=1, and
+# 60-persistent-storage.rules copies that onto the disk's partitions
+# (docs/decisions.md D39).
+ACTION=="remove", GOTO="sunday_data_end"
+SUBSYSTEM!="block", GOTO="sunday_data_end"
+ENV{DEVTYPE}=="partition", ENV{ID_PART_GPT_AUTO_ROOT_DISK}=="1", ENV{ID_PART_ENTRY_NAME}=="sunday-data", \
+  SYMLINK+="disk/by-root-disk/sunday-data"
+LABEL="sunday_data_end"

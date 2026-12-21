@@ -89,6 +89,8 @@ pub enum Ask {
     Powerwash,
     /// Write a diagnostics report onto the SUNDAY partition (docs/decisions.md D19).
     SaveReport,
+    /// Put Sunday onto this computer's internal disk, erasing all of it (docs/decisions.md D39).
+    Install,
 }
 
 /// What the volume keys do.
@@ -121,6 +123,10 @@ pub enum Say {
     ReportSaved,
     /// It isn't, and why.
     ReportFailed(String),
+    /// Sunday is on the internal disk now.
+    Installed,
+    /// It isn't, and why. The disk may have been erased.
+    InstallFailed(String),
 }
 
 /// Writes one message.
@@ -159,10 +165,13 @@ mod tests {
         say(&mut lines, &Ask::SaveReport).unwrap();
         say(&mut lines, &Say::Failed { what: "sleep".into(), why: "two\nlines".into() }).unwrap();
         say(&mut lines, &Say::ReportFailed("full".into())).unwrap();
+        say(&mut lines, &Ask::Install).unwrap();
+        say(&mut lines, &Say::Installed).unwrap();
+        say(&mut lines, &Say::InstallFailed("no disk".into())).unwrap();
         let lines = String::from_utf8(lines).unwrap();
         assert_eq!(
             lines,
-            "{\"owned\":true}\n\"power_off\"\n{\"lock_after\":15}\n\"save_report\"\n{\"failed\":{\"what\":\"sleep\",\"why\":\"two\\nlines\"}}\n{\"report_failed\":\"full\"}\n"
+            "{\"owned\":true}\n\"power_off\"\n{\"lock_after\":15}\n\"save_report\"\n{\"failed\":{\"what\":\"sleep\",\"why\":\"two\\nlines\"}}\n{\"report_failed\":\"full\"}\n\"install\"\n\"installed\"\n{\"install_failed\":\"no disk\"}\n"
         );
         assert_eq!(serde_json::from_str::<Ask>(lines.lines().next().unwrap()).unwrap(), Ask::Owned(true));
     }

@@ -1,0 +1,43 @@
+#!/bin/bash
+# update-files OUTPUT DIR: writes the update files of the image built in the Buildroot folder
+# OUTPUT into the folder DIR (docs/decisions.md D40). A release publishes them beside the image,
+# and an installed computer takes them from the newest published release:
+#
+#   sunday_VERSION_UUID.root.xz   the root file system, for the empty root slot; UUID is the
+#                                 partition UUID the slot gets, which the entries name
+#   sunday_VERSION.bzImage        the kernel, for the ESP
+#   sunday_VERSION.conf           the boot entry, and powerwash_VERSION.conf for a powerwash
+#                                 (rootfs-overlay/usr/libexec/sunday-boot-entries)
+#
+# VERSION is the image's own (IMAGE_VERSION in its os-release). Each run picks a new UUID.
+set -euo pipefail
+
+die() { echo "update-files: $*" >&2; exit 1; }
+
+[ "$#" -eq 2 ] || die "usage: update-files OUTPUT DIR"
+out=$1
+dir=$2
+sunday=$(cd "$(dirname "$0")/.." && pwd)
+root=$out/images/rootfs.erofs
+kernel=$out/images/bzImage
+for f in "$root" "$kernel" "$out/target/usr/lib/os-release"; do
+	[ -f "$f" ] || die "$f isn't there"
+done
+[ -d "$dir" ] || die "$dir isn't a folder"
+
+version=$(sed -n 's/^IMAGE_VERSION=//p' "$out/target/usr/lib/os-release")
+[ -n "$version" ] || die "$out/target/usr/lib/os-release has no IMAGE_VERSION"
+
+# A root slot on an installed disk is 1 GiB (install.repart.d/30-root-b.conf, D11).
+slot=$((1024 * 1024 * 1024))
+size=$(stat -c %s "$root")
+[ "$size" -le "$slot" ] || die "$root is $size bytes, more than a root slot's $slot"
+
+uuid=$(cat /proc/sys/kernel/random/uuid)
+"$sunday/board/framework13/rootfs-overlay/usr/libexec/sunday-boot-entries" "$dir" "$uuid" "$version"
+cp "$kernel" "$dir/sunday_$version.bzImage"
+# erofs is compressed already; xz still takes it from 146 MB to 78 MB (D40).
+xz -9 -T0 -c "$root" > "$dir/sunday_${version}_$uuid.root.xz"
+
+echo "update-files: Sunday $version, its root at PARTUUID=$uuid"
+ls -l "$dir"

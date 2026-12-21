@@ -144,7 +144,7 @@ The GPT layout comes from `board/framework13/genimage.cfg`:
 
 | Partition | Size | Contents |
 |---|---|---|
-| `esp` | 256M | systemd-boot, loader entries, `bzImage` |
+| `esp` | 256M | systemd-boot, loader entries, the kernel (`sunday_VERSION.bzImage` since 2026-12-21, D40) |
 | `sunday_root_a` | 512M | erofs root (lz4hc), read-only |
 | `_empty` | 512M | reserved root slot for later A/B updates (`systemd-sysupdate`) |
 | `sunday-reports` | 256M | FAT32 labelled `SUNDAY`, Microsoft basic data; where `sunday-report` writes (D19, since 2026-12-15) |
@@ -1879,6 +1879,60 @@ boot order afterwards.
 
 **Not decided:** on an installed computer, `sunday-report` writes onto the NVMe's own `SUNDAY`
 partition (D19), which can't be carried to another computer.
+
+## D40: A release publishes a signed update (2026-12-21)
+
+**User decisions (2026-12-21):** updates come from GitHub's releases (D39). I made the signing
+key, with the user's go-ahead: Ed25519, "Sunday releases", fingerprint
+`268310C5BEFFC6DF18C41AAEC8D9D81706AAF46B`, no passphrase, so that the workflow can use it
+unattended. Its private half is the repository secret `RELEASE_SIGNING_KEY`, with one backup that
+the user keeps; the image carries the public half
+(`rootfs-overlay/usr/lib/systemd/import-pubring.pgp`). Losing the key means a new one and every
+installed computer flashed again, since they trust only this one.
+
+**What a release has besides the image** (`tools/update-files`, run by `release.yml`), in the shape
+systemd-sysupdate reads (`sysupdate.d(5)`):
+- `sunday_VERSION_UUID.root.xz`: `rootfs.erofs`, for the empty root slot. UUID is the partition
+  UUID the slot gets (sysupdate's `@u`), picked for each release, so the boot entry can name it.
+  xz because, PROVEN on the 2026-12-21 image, it makes 146 MB into 78 MB; gzip -9 gives 116 MB and
+  zstd -19 92 MB.
+- `sunday_VERSION.bzImage`: the kernel, for the ESP.
+- `sunday_VERSION.conf` and `powerwash_VERSION.conf`: the boot entries.
+- `SHA256SUMS` (binary mode, as the manual asks) and `SHA256SUMS.gpg`, its detached signature.
+
+VERSION is the tag, which `check-release` has already found in the image's `IMAGE_VERSION`.
+
+**Signing happens in the publish job,** on a runner that has only downloaded the build job's
+files. The build job runs the build scripts of every package with sudo, so the key never goes
+there. The job checks `SHA256SUMS` against the files first, then checks the signature against the
+keyring in this tree, as a device will. `check-release` makes sure that the image carries that same
+keyring and that `/etc/systemd` has none of its own, which updates would also trust. Rehearsed here
+(2026-12-21) with the step's own script under `bash -eo pipefail`: it signs, and it fails without
+the secret, when a file has changed since `SHA256SUMS`, and with another key.
+
+**Boot entries carry the version (since 2026-12-21).** `sunday-boot-entries DIR ROOT_PARTUUID
+VERSION` writes `sunday_VERSION.conf` and `powerwash_VERSION.conf`, which start
+`/sunday_VERSION.bzImage`, for the stick (post-image.sh), the installer and the release. Two
+versions' entries can then sit side by side. PROVEN by reading systemd-boot 262 (`src/boot/boot.c`,
+`boot_entry_compare` and `config_find_entry`): entries with the same `sort-key` are ordered newest
+version first, those without tries left go last, and `default sunday_*` in `loader.conf` takes the
+first that matches and has tries left. `sunday-powerwash` sorts after `sunday`, and a powerwash's
+entry never matches the default. A version has no `_`, which ends it in a name, and no `+`, which
+starts boot counting's tries.
+
+**Checked on the build host (2026-12-21)** with its own systemd-sysupdate (255), from a folder of
+the files to folders standing in for the slot and the ESP: all four are one version; the root
+unpacks to `rootfs.erofs` exactly, the kernel lands as it is, and the entry is installed as
+`sunday_VERSION+3-0.conf`. The device's own sysupdate (262) is the next step, with the rest of the
+updater.
+
+**For the updater, found while reading:** the image's systemd has no curl (`HAVE_LIBCURL 0`) and
+unpacks only gzip (`HAVE_XZ 0`), so the updater needs libcurl and xz in systemd, and `gpg`, which
+`systemd-pull` runs to check the signature (`src/import/pull-common.c`, `verify_gpg`). sysupdate
+never writes `loader.conf`, so a computer installed before this change keeps `default sunday.conf`
+and has to be installed again. A release is found at `releases/latest/download/`, which is the
+newest published release, never a draft; `systemd-pull` follows the redirect
+(`src/shared/curl-util.c`, `CURLOPT_FOLLOWLOCATION`).
 
 ## Open questions
 

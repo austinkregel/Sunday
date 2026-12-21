@@ -36,6 +36,11 @@ mkdir -p "$RUN"
 rm -f "$WHY"
 [ "$(id -u)" -eq 0 ] || die "it must run as root"
 
+# The version running now, which the copied root is; the kernel and the boot entries carry it
+# in their names (sunday-boot-entries).
+version=$(sed -n 's/^IMAGE_VERSION=//p' /usr/lib/os-release)
+[ -n "$version" ] || die "/usr/lib/os-release has no IMAGE_VERSION"
+
 # The disk the running Sunday is on
 root_majmin=$(findmnt -n -r -o MAJ:MIN /)
 [ -n "$root_majmin" ] || die "the device of / can't be found"
@@ -91,9 +96,11 @@ mount -t vfat -o ro "$from_esp" "$RUN/from" || die "the stick's ESP ($from_esp) 
 mount -t vfat "$to_esp" "$RUN/to" || die "the new ESP ($to_esp) can't be mounted"
 
 cp -r "$RUN/from/." "$RUN/to/" || die "the ESP couldn't be copied"
-# A seed is the stick's own; bootctl makes one for the disk.
-rm -f "$RUN/to/loader/random-seed"
-/usr/libexec/sunday-boot-entries "$RUN/to" "$root_uuid" || die "the boot entries couldn't be written"
+[ -f "$RUN/to/sunday_$version.bzImage" ] || die "the stick's ESP has no kernel for $version, the Sunday running now"
+# A seed is the stick's own; bootctl makes one for the disk. The stick's entries name the
+# stick's root.
+rm -f "$RUN/to/loader/random-seed" "$RUN/to/loader/entries/"*.conf
+/usr/libexec/sunday-boot-entries "$RUN/to/loader/entries" "$root_uuid" "$version" || die "the boot entries couldn't be written"
 bootctl install --esp-path="$RUN/to" --variables=yes --random-seed=yes --no-pager ||
 	die "bootctl couldn't make $target the computer's first boot choice"
 sync

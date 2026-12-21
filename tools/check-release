@@ -69,4 +69,19 @@ else
 	fail "its version in /usr/lib/os-release is '${version}', not $tag"
 fi
 
+# Updates are checked against Sunday's release key, and only it (D40): the keyring in the image is
+# the one in this tree, not one a package installed.
+keyring=/usr/lib/systemd/import-pubring.pgp
+ours=$(cd "$(dirname "$0")/.." && pwd)/board/framework13/rootfs-overlay$keyring
+if cmp -s "$ours" "$fs$keyring"; then
+	pass "$keyring is Sunday's release key"
+else
+	fail "$keyring in the image isn't $ours"
+fi
+if [ -e "$fs/etc/systemd/import-pubring.pgp" ] || [ -e "$fs/etc/systemd/import-pubring.gpg" ]; then
+	fail "/etc/systemd has a keyring of its own, which updates would also trust"
+else
+	pass "/etc/systemd has no keyring of its own"
+fi
+
 exit $failed

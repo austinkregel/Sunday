@@ -9,17 +9,19 @@ use jiff::Timestamp;
 
 use crate::cues::{self, Cue, Family};
 use crate::desk::{self, Desk, Game, OnMachine, RowButton, Sheet, Stop, Towards};
+use crate::bluetooth::{self, Act};
 use crate::games;
 use crate::moonlight;
 use crate::guard;
 use crate::install::{self, Install, Installing};
 use crate::join::{Row, Screen, Step as RowStep, Wifi};
 use crate::lock::{Lock, Menu, Way};
+use crate::pads::Pads;
 use crate::server::{Machine, Server};
 use crate::sessions;
 use crate::signin::Step;
 use crate::session::{Kind, State, Stream};
-use crate::settings::{self, Appearance, Families, Group, Item, Open, Page, Question, Report};
+use crate::settings::{self, Appearance, Families, Group, Item, Open, Page, Question, Report, There};
 use sunday_kit::environment::Source;
 use crate::wifi::{self, JoinError};
 use crate::worker::{Command, Event, Handle};
@@ -173,7 +175,7 @@ pub struct Model {
     jobs: u64,
     /// The work that the picker waited for last. It is cancelled once the picker doesn't.
     waiting: Option<u64>,
-    /// The guard has heard that a pairing code is on the screen, and keeps the device open.
+    /// The guard has heard that something is being paired, and keeps the device open.
     pairing: bool,
     /// Commands the worker hasn't heard yet. Until it has, what it reports is about
     /// something the person has already moved on from.
@@ -194,6 +196,7 @@ pub struct Model {
     pub leave_server: bool,
     pub appearance: Appearance,
     pub families: Families,
+    pub pads: Pads,
     pub report: Report,
     /// Installing Sunday onto the internal disk.
     pub install: Install,
@@ -250,6 +253,7 @@ impl Model {
             leave_server: false,
             appearance,
             families,
+            pads: Pads::default(),
             report: Report::None,
             install: Install::default(),
             samples: Vec::new(),
@@ -345,7 +349,7 @@ impl Model {
                 Some(_) => return vec![Cancel, Confirm],
                 None => {}
             }
-            return top.chain([Close]).chain(open.page.groups(self.wifi.known()).into_iter().map(Rows)).collect();
+            return top.chain([Close]).chain(open.page.groups(self.there()).into_iter().map(Rows)).collect();
         }
         let no_network = self.wifi.no_network();
         let of_phase: &[Control] = match &self.phase {
@@ -377,6 +381,17 @@ impl Model {
     /// Home is open to someone who has signed in.
     pub fn signed_in(&self) -> bool {
         self.lock.is_open() && matches!(self.phase, Phase::Home { .. })
+    }
+
+    /// What the settings pages have to show now.
+    pub fn there(&self) -> There {
+        There {
+            wifi: self.wifi.known(),
+            bluetooth: self.pads.adapter().is_ok(),
+            bluetooth_on: self.pads.is_on(),
+            paired: self.pads.paired().len(),
+            found: self.pads.found().len(),
+        }
     }
 
     /// Settings, unless something lies over them.
@@ -544,13 +559,21 @@ impl Model {
             self.games.as_ref().expect("work was given to it").send(games::Command::Cancel(job));
         }
         self.waiting = waited;
-        let pairing = matches!(&self.desk.sheet, Some(Sheet::Open { game: Game::Pairing { .. }, .. }));
-        if std::mem::replace(&mut self.pairing, pairing) != pairing {
-            self.lock.ask(Ask::Pairing(pairing));
-        }
         // Settings belong to whoever signed in, and only while they are in.
         if !matches!(self.phase, Phase::Home { .. }) {
             self.settings = None;
+        }
+        // Looking for gamepads is for as long as somebody sees what is found. One that is being
+        // paired already goes on behind the lock screen.
+        let adding = self.shown_settings().is_some_and(|open| open.page == Page::AddPad);
+        self.pads.look(adding);
+        if !self.settings.as_ref().is_some_and(|open| open.page == Page::AddPad) {
+            self.pads.stop_pairing();
+        }
+        let code = matches!(&self.desk.sheet, Some(Sheet::Open { game: Game::Pairing { .. }, .. }));
+        let pairing = code || (adding && self.pads.is_on());
+        if std::mem::replace(&mut self.pairing, pairing) != pairing {
+            self.lock.ask(Ask::Pairing(pairing));
         }
         if self.desk.sheet.is_none() && self.lock.menu.is_none() && self.zones.ask.is_none() && self.wifi.screen().is_none() && self.beneath.is_some() {
             self.focus = self.beneath.take();
@@ -600,6 +623,50 @@ impl Model {
             self.focus = Some(Control::Field);
         }
         self.network_changed(back, now);
+    }
+
+    pub fn hear_bluetooth(&mut self, event: bluetooth::Event, now: Now) {
+        // The keyboard stays on the same gamepad when the list changes.
+        let there = self.there();
+        let on = |list: &[bluetooth::Pad], at: Option<usize>| at.and_then(|at| list.get(at)).map(|pad| pad.id.clone());
+        let (mut pad, mut found) = (None, None);
+        if let Some(open) = &self.settings {
+            pad = match open.item(Group::Pads, there) {
+                Item::Pad(at) => on(self.pads.paired(), Some(at)),
+                _ => None,
+            };
+            found = on(self.pads.found(), (there.found > 0).then(|| open.index(Group::Found, there)));
+        }
+        let was_adding = pad.is_none();
+        let paired = self.pads.hear(event);
+        let there = self.there();
+        let place = |list: &[bluetooth::Pad], id: &Option<String>| list.iter().position(|pad| Some(&pad.id) == id.as_ref());
+        let (pad, found) = (place(self.pads.paired(), &pad), place(self.pads.found(), &found));
+        let new = place(self.pads.paired(), &paired);
+        if let Some(open) = &mut self.settings {
+            match pad {
+                Some(at) => open.keep(Group::Pads, at),
+                None if was_adding => open.keep(Group::Pads, there.paired),
+                None => open.beside = false,
+            }
+            if let Some(at) = found {
+                open.keep(Group::Found, at);
+            }
+            if paired.is_some() && open.page == Page::AddPad {
+                open.go(Page::Bluetooth);
+                if let Some(at) = new {
+                    open.at(Group::Pads, Item::Pad(at), there);
+                }
+                if self.focus.is_some() && self.shown_settings().is_some() {
+                    self.focus = Some(Control::Rows(Group::Pads));
+                }
+            }
+        }
+        // The first one that is found is what somebody waits for.
+        if there.found > 0 && self.focus == Some(Control::Close) && self.shown_settings().is_some_and(|open| open.page == Page::AddPad) && !self.settled.contains(&Control::Rows(Group::Found)) {
+            self.focus = Some(Control::Rows(Group::Found));
+        }
+        self.tick(now);
     }
 
     /// Whether a network cable is connected.
@@ -972,6 +1039,7 @@ impl Model {
 
     /// Esc.
     pub fn back(&mut self) {
+        let there = self.there();
         if self.lock.menu.take().is_some() {
         } else if self.wifi.screen().is_some() {
             self.wifi.back();
@@ -982,9 +1050,9 @@ impl Model {
                 return self.settle();
             }
             match open.page.up() {
-                Some((group, item)) => {
-                    open.go(Page::Main);
-                    open.at(group, item);
+                Some((page, group, item)) => {
+                    open.go(page);
+                    open.at(group, item, there);
                     self.focus = Some(Control::Rows(group));
                 }
                 None => {
@@ -998,26 +1066,28 @@ impl Model {
 
     /// The arrow keys in a group of settings.
     fn step_rows(&mut self, group: Group, towards: Towards) {
+        let there = self.there();
         let Some(open) = &mut self.settings else { return };
-        let to = match (open.item(group), towards) {
+        let to = match (open.item(group, there), towards) {
             (Item::Volume, Towards::Left) => return self.volume.set(self.volume.percent().saturating_sub(10)),
             (Item::Volume, Towards::Right) => return self.volume.set((self.volume.percent() + 10).min(100)),
             (Item::Volume, Towards::First) => return self.volume.set(0),
             (Item::Volume, Towards::Last) => return self.volume.set(100),
-            (Item::Family(_), Towards::Left | Towards::Right) => return open.play = towards == Towards::Right,
+            (Item::Family(_) | Item::Pad(_), Towards::Left | Towards::Right) => return open.beside = towards == Towards::Right,
             (_, Towards::Left | Towards::Right) => return,
             (_, Towards::Up) => settings::Step::Up,
             (_, Towards::Down) => settings::Step::Down,
             (_, Towards::First) => settings::Step::First,
             (_, Towards::Last) => settings::Step::Last,
         };
-        open.step(group, to);
+        open.step(group, to, there);
     }
 
     /// Enter or Space on a group of settings: what its row does.
     fn press_rows(&mut self, group: Group) {
+        let there = self.there();
         let Some(open) = &mut self.settings else { return };
-        match open.item(group) {
+        match open.item(group, there) {
             Item::Wifi => {
                 self.beneath = self.focus;
                 self.wifi.open();
@@ -1036,11 +1106,36 @@ impl Model {
                 open.go(Page::About);
                 self.focus = Some(Control::Close);
             }
+            Item::Bluetooth => {
+                self.pads.forget_problem();
+                open.go(Page::Bluetooth);
+                self.focus = Some(Control::Rows(Group::Bluetooth));
+            }
+            Item::BluetoothOn => self.pads.flip(),
+            Item::Pad(at) => {
+                let Some(pad) = self.pads.paired().get(at).cloned() else { return };
+                let act = match pad.connected {
+                    _ if open.beside => Act::Forget,
+                    true => Act::Disconnect,
+                    false => Act::Connect,
+                };
+                self.pads.act(act, pad);
+            }
+            Item::AddPad => {
+                self.pads.forget_problem();
+                open.go(Page::AddPad);
+                self.focus = Some(if there.found > 0 { Control::Rows(Group::Found) } else { Control::Close });
+            }
+            Item::Found(at) => {
+                if let Some(pad) = self.pads.found().get(at).cloned() {
+                    self.pads.act(Act::Pair, pad);
+                }
+            }
             // Until the guard has said, there is nothing to change.
             Item::Lock => {
                 if let Some(seconds) = self.lock.after {
                     open.go(Page::Lock);
-                    open.at(Group::LockTimes, Item::LockAfter(seconds));
+                    open.at(Group::LockTimes, Item::LockAfter(seconds), there);
                     self.focus = Some(Control::Rows(Group::LockTimes));
                 }
             }
@@ -1073,7 +1168,7 @@ impl Model {
             }
             // The arrow keys move it.
             Item::Volume => {}
-            Item::Family(family) if open.play => self.samples.push(family.sample()),
+            Item::Family(family) if open.beside => self.samples.push(family.sample()),
             Item::Family(family) => self.families.flip(family),
         }
     }
@@ -1113,15 +1208,17 @@ impl Model {
     /// the page can scroll there.
     pub fn settings_position(&self) -> f32 {
         let (Some(open), Some(Control::Rows(group))) = (self.shown_settings(), self.focus) else { return 0.0 };
-        let rows: Vec<(Group, Item)> = open.page.groups(self.wifi.known()).into_iter().flat_map(|g| g.items().iter().map(move |i| (g, *i))).collect();
-        let at = rows.iter().position(|row| *row == (group, open.item(group))).expect("the keyboard is on a row of the page");
+        let there = self.there();
+        let rows: Vec<(Group, Item)> = open.page.groups(there).into_iter().flat_map(|g| g.items(there).into_iter().map(move |i| (g, i))).collect();
+        let at = rows.iter().position(|row| *row == (group, open.item(group, there))).expect("the keyboard is on a row of the page");
         at as f32 / rows.len().saturating_sub(1).max(1) as f32
     }
 
     /// Puts the keyboard on a row of the settings that are shown, if they have it.
     fn select(&mut self, item: Item) -> Option<Group> {
-        let group = self.shown_settings()?.group_of(item, self.wifi.known())?;
-        self.settings.as_mut()?.at(group, item);
+        let there = self.there();
+        let group = self.shown_settings()?.group_of(item, there)?;
+        self.settings.as_mut()?.at(group, item, there);
         self.focus = Some(Control::Rows(group));
         Some(group)
     }
@@ -1138,8 +1235,18 @@ impl Model {
         if self.select(Item::Family(family)).is_some()
             && let Some(open) = &mut self.settings
         {
-            open.play = true;
+            open.beside = true;
             self.samples.push(family.sample());
+        }
+    }
+
+    /// A click on a gamepad's Forget button.
+    pub fn forget_pad(&mut self, at: usize) {
+        if let Some(group) = self.select(Item::Pad(at))
+            && let Some(open) = &mut self.settings
+        {
+            open.beside = true;
+            self.press(Control::Rows(group));
         }
     }
 
@@ -2454,9 +2561,9 @@ mod tests {
         assert!(m.families.plays(Family::Service));
         m.back();
         let open = m.settings.as_ref().unwrap();
-        assert_eq!((open.page, open.item(Device), m.focus), (Page::Main, Item::Sound, Some(Control::Rows(Device))));
-        // Appearance's two rows, Account's two, then Device's first: the fifth of eleven.
-        assert_eq!(m.settings_position(), 4.0 / 10.0);
+        assert_eq!((open.page, open.item(Device, m.there()), m.focus), (Page::Main, Item::Sound, Some(Control::Rows(Device))));
+        // Appearance's two rows, Account's two, then Device's first: the fifth of twelve.
+        assert_eq!(m.settings_position(), 4.0 / 11.0);
 
         // Esc on the page closes Settings, and the keyboard is on the item that opened them.
         m.back();
@@ -2534,7 +2641,7 @@ mod tests {
         said(&mut m, Say::LocksAfter(15));
         m.press_row(Item::Lock);
         let open = m.settings.as_ref().unwrap();
-        assert_eq!((open.page, open.item(Group::LockTimes), m.focus), (Page::Lock, Item::LockAfter(15), Some(Control::Rows(Group::LockTimes))));
+        assert_eq!((open.page, open.item(Group::LockTimes, m.there()), m.focus), (Page::Lock, Item::LockAfter(15), Some(Control::Rows(Group::LockTimes))));
         while asked.try_recv().is_ok() {}
         m.step(Towards::Down);
         m.activate();
@@ -2544,7 +2651,7 @@ mod tests {
         assert_eq!(m.lock.after, Some(30));
         m.back();
         let open = m.settings.as_ref().unwrap();
-        assert_eq!((open.page, open.item(Group::Device)), (Page::Main, Item::Lock));
+        assert_eq!((open.page, open.item(Group::Device, m.there())), (Page::Main, Item::Lock));
     }
 
     #[test]
@@ -2637,5 +2744,109 @@ mod tests {
         m.phase = Phase::Email { typed: String::new(), problem: None };
         m.settle();
         assert!(m.settings.is_none());
+    }
+
+    fn with_bluetooth(m: &mut Model) -> iced::futures::channel::mpsc::UnboundedReceiver<bluetooth::Command> {
+        let (handle, commands) = bluetooth::test_handle();
+        m.hear_bluetooth(bluetooth::Event::Ready(handle), now());
+        commands
+    }
+
+    #[test]
+    fn a_gamepad_is_added_while_the_device_stays_open() {
+        use crate::pads::tests::{pad, state};
+        use bluetooth::Command as Bt;
+        let (mut m, _commands, _sessions, asked) = guarded(&["studio"]);
+        let mut bt = with_bluetooth(&mut m);
+        assert_eq!((bt.try_recv().unwrap(), bt.try_recv().unwrap()), (Bt::Power(false), Bt::Look(false)), "off until somebody turns it on");
+        m.press(Control::Settings);
+        m.press_row(Item::Bluetooth);
+        assert_eq!(m.focus, Some(Control::Close), "there is no adapter yet");
+        m.hear_bluetooth(state(false, &[], &[]), now());
+        assert!(!m.controls().contains(&Control::Rows(Group::Pads)));
+        m.press_row(Item::BluetoothOn);
+        assert_eq!((bt.try_recv().unwrap(), m.pads.on), (Bt::Power(true), true));
+        m.hear_bluetooth(state(true, &[], &[]), now());
+        while asked.try_recv().is_ok() {}
+        m.press_row(Item::AddPad);
+        assert_eq!(bt.try_recv().unwrap(), Bt::Look(true));
+        assert_eq!((asked.try_recv(), m.focus), (Ok(Ask::Pairing(true)), Some(Control::Close)));
+
+        // The first that is found has the keyboard, and keeps it when another comes before it.
+        let (one, two) = (pad("one"), pad("two"));
+        m.hear_bluetooth(state(true, &[], std::slice::from_ref(&two)), now());
+        assert_eq!(m.focus, Some(Control::Rows(Group::Found)));
+        m.hear_bluetooth(state(true, &[], &[one.clone(), two.clone()]), now());
+        m.activate();
+        assert_eq!(bt.try_recv().unwrap(), Bt::Do(Act::Pair, two.id.clone()));
+        m.press_row(Item::Found(0));
+        assert!(bt.try_recv().is_err(), "one at a time");
+
+        // Locked by hand, it goes on, but nothing more is looked for.
+        said(&mut m, Say::Locked(true));
+        assert_eq!((bt.try_recv().unwrap(), bt.try_recv().is_err()), (Bt::Look(false), true));
+        assert_eq!(asked.try_recv(), Ok(Ask::Pairing(false)));
+        said(&mut m, Say::Locked(false));
+        assert_eq!((bt.try_recv().unwrap(), asked.try_recv()), (Bt::Look(true), Ok(Ask::Pairing(true))));
+
+        // Paired, it is in the list, and the device locks as always.
+        m.hear_bluetooth(state(true, std::slice::from_ref(&two), std::slice::from_ref(&one)), now());
+        m.hear_bluetooth(bluetooth::Event::Done { act: Act::Pair, id: two.id.clone(), result: Ok(()) }, now());
+        let open = m.settings.as_ref().unwrap();
+        assert_eq!((open.page, open.item(Group::Pads, m.there())), (Page::Bluetooth, Item::Pad(0)));
+        assert_eq!((bt.try_recv().unwrap(), asked.try_recv()), (Bt::Look(false), Ok(Ask::Pairing(false))));
+    }
+
+    #[test]
+    fn leaving_stops_a_pairing() {
+        use crate::pads::tests::{pad, state};
+        use bluetooth::Command as Bt;
+        let (mut m, _commands, _sessions) = home(&["studio"]);
+        m.pads = Pads::new(true);
+        let mut bt = with_bluetooth(&mut m);
+        let one = pad("one");
+        m.hear_bluetooth(state(true, &[], &[]), now());
+        m.press(Control::Settings);
+        m.press_row(Item::Bluetooth);
+        m.press_row(Item::AddPad);
+        m.hear_bluetooth(state(true, &[], std::slice::from_ref(&one)), now());
+        m.activate();
+        while bt.try_recv().is_ok() {}
+        m.back();
+        assert_eq!((bt.try_recv().unwrap(), bt.try_recv().unwrap()), (Bt::Look(false), Bt::Cancel(one.id.clone())));
+        let open = m.settings.as_ref().unwrap();
+        assert_eq!((open.page, open.item(Group::Pads, m.there()), m.focus), (Page::Bluetooth, Item::AddPad, Some(Control::Rows(Group::Pads))));
+        m.hear_bluetooth(bluetooth::Event::Done { act: Act::Pair, id: one.id, result: Err(bluetooth::Trouble::NoAnswer) }, now());
+        assert_eq!(m.pads.problem(), None, "nobody waits for it");
+    }
+
+    #[test]
+    fn a_paired_gamepad_connects_and_is_forgotten() {
+        use crate::pads::tests::{pad, state};
+        use bluetooth::{Command as Bt, Event::Done, Trouble};
+        let (mut m, _commands, _sessions) = home(&["studio"]);
+        m.pads = Pads::new(true);
+        let mut bt = with_bluetooth(&mut m);
+        while bt.try_recv().is_ok() {}
+        let one = pad("one");
+        m.hear_bluetooth(state(true, std::slice::from_ref(&one), &[]), now());
+        m.press(Control::Settings);
+        m.press_row(Item::Bluetooth);
+        m.press_row(Item::Pad(0));
+        assert_eq!(bt.try_recv().unwrap(), Bt::Do(Act::Connect, one.id.clone()));
+        m.hear_bluetooth(Done { act: Act::Connect, id: one.id.clone(), result: Err(Trouble::NoAnswer) }, now());
+        assert!(m.pads.problem().is_some_and(|why| why.starts_with("one didn't answer.")));
+        let on = bluetooth::Pad { connected: true, ..one.clone() };
+        m.hear_bluetooth(state(true, &[on], &[]), now());
+        m.activate();
+        assert_eq!((bt.try_recv().unwrap(), m.pads.problem()), (Bt::Do(Act::Disconnect, one.id.clone()), None));
+        m.hear_bluetooth(Done { act: Act::Disconnect, id: one.id.clone(), result: Ok(()) }, now());
+        m.step(Towards::Right);
+        m.activate();
+        assert_eq!(bt.try_recv().unwrap(), Bt::Do(Act::Forget, one.id.clone()));
+        m.hear_bluetooth(state(true, &[], &[]), now());
+        m.hear_bluetooth(Done { act: Act::Forget, id: one.id, result: Ok(()) }, now());
+        let open = m.settings.as_ref().unwrap();
+        assert_eq!((open.item(Group::Pads, m.there()), open.beside, m.focus), (Item::AddPad, false, Some(Control::Rows(Group::Pads))));
     }
 }

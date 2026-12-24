@@ -2085,8 +2085,7 @@ person, and a powerwash forgets it.
 
 **PROVEN (build host, 2026-12-24):** the image has the above, with every line of the kernel
 fragment in effect, and its root filesystem is 164 MB, 6 MB more than before. Nothing of it has
-run on the device yet. Until Settings has its Bluetooth page, only root's console of a development
-image can turn the adapter on (`bluetoothctl power on`).
+run on the device yet. Settings turns the adapter on (D45).
 
 ## D44: A gamepad is use, and plays only what can be seen (2026-12-24)
 
@@ -2109,6 +2108,32 @@ every session, not only for games.
 **Checked on a build host:** the guard's tests, and that the patched Cage compiles. **To verify on
 the device:** that a game behind the lock screen hears nothing, that it hears the gamepad again
 afterwards, and that the keyboard works in every kind of session after switching consoles.
+
+## D45: Settings › Bluetooth (2026-12-24)
+
+**What it does:**
+- **A switch,** off on a new device. Home keeps it (`bluetooth` in its state directory) and sets the
+  adapter accordingly each time BlueZ or the adapter comes back, because BlueZ forgets it. If the
+  adapter can't be turned on, the page says why, and Home doesn't try again until asked to.
+- **The paired gamepads,** with Connect or Disconnect, and Forget. A gamepad that is asleep doesn't
+  hear Connect; its PS or Xbox button wakes it, and it connects by itself, because pairing makes it
+  trusted. The list has everything that is paired, so that nothing is there that can't be forgotten.
+- **Add a gamepad** looks for them only while that page is on the screen, and lists only what
+  says it is a gamepad (BlueZ's icon `input-gaming`). Leaving the page stops a pairing. One that
+  fails is removed from BlueZ, so that it starts afresh.
+- **The device doesn't lock itself on that page,** for 5 minutes at most, as with Moonlight's PIN
+  (D42, user 2026-12-24). Locked by hand, it stops looking, but a pairing that has begun goes on.
+
+**Who may pair.** Home is BlueZ's agent, and agrees only to the gamepad that somebody at the screen
+has just chosen, and only when BlueZ itself asks. It has no answer for a PIN or a code, so what
+needs one can't be paired.
+
+Home speaks to BlueZ over D-Bus on a thread of its own (`ui/src/bluetooth.rs`), as with iwd.
+`ui/src/pads.rs` is the model's part.
+
+**Checked on a build host:** the tests, against a stand-in for BlueZ (`ui/src/fake_bluez.rs`), and
+how the pages look. **To verify on the device,** with a DualShock 4 and an Xbox controller: pairing,
+connecting by itself after a restart and after sleep, playing over Moonlight, rumble and lag.
 
 ## Open questions
 

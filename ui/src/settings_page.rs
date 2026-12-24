@@ -1,6 +1,6 @@
 //! The Settings pages (canvas components Settings, AppearanceSetting and SoundSetting): one
 //! column of groups of rows under the top bar, and the PowerwashDialog. The design has no Time
-//! zone, Lock or Diagnostics report row and no About page; they are made like the rest.
+//! zone, Bluetooth, Lock or Diagnostics report row and no About page; they are made like the rest.
 //!
 //! Left out until something backs it: Theme (Sunday is drawn dark only).
 
@@ -9,6 +9,7 @@ use iced::{Alignment, Element, Length};
 
 use crate::Message;
 use crate::battery::News;
+use crate::bluetooth::{Act, Pad};
 use crate::clock::Clock;
 use crate::cues::Family;
 use crate::home;
@@ -41,6 +42,8 @@ pub fn view<'a>(v: View<'a>) -> Element<'a, Message> {
         Page::Sound => ("Sound", sound(&v)),
         Page::About => ("About this device", about(&v)),
         Page::Lock => ("Lock", lock(&v)),
+        Page::Bluetooth => ("Bluetooth", bluetooth(&v)),
+        Page::AddPad => ("Add a gamepad", add_pad(&v)),
     };
     let leave = if v.open.page == Page::Main { "Close" } else { "Back" };
     let leave = widgets::push(leave, Kind::Quiet, v.model.focus == Some(Control::Close), Message::Press(Control::Close));
@@ -166,14 +169,22 @@ fn hints<'a>(v: &View<'a>) -> Vec<Element<'a, Message>> {
     let up_down = || row![widgets::hint("↑", ""), widgets::hint("↓", "Move")].into();
     let group = match v.model.focus {
         Some(Control::Rows(group)) => group,
-        _ if v.open.page == Page::About => return vec![back],
+        _ if matches!(v.open.page, Page::About | Page::AddPad) => return vec![back],
         _ => return vec![widgets::hint("Tab", "Move"), back],
     };
     let tab = widgets::hint("Tab", "Next group");
-    match v.open.item(group) {
+    let there = v.model.there();
+    match v.open.item(group, there) {
         Item::Volume => vec![row![widgets::hint("←", ""), widgets::hint("→", "Volume")].into(), tab, back],
-        Item::Family(_) if v.open.play => vec![widgets::hint("Enter", "Play"), widgets::hint("←", "Switch"), tab, back],
+        Item::Family(_) if v.open.beside => vec![widgets::hint("Enter", "Play"), widgets::hint("←", "Switch"), tab, back],
         Item::Family(_) => vec![up_down(), widgets::hint("Space", "Switch"), widgets::hint("→", "Play"), tab, back],
+        Item::Pad(_) if v.open.beside => vec![widgets::hint("Enter", "Forget"), widgets::hint("←", "Connect"), tab, back],
+        Item::Pad(at) => {
+            let does = if v.model.pads.paired()[at].connected { "Disconnect" } else { "Connect" };
+            vec![up_down(), widgets::hint("Enter", does), widgets::hint("→", "Forget"), tab, back]
+        }
+        Item::Found(_) => vec![up_down(), widgets::hint("Enter", "Pair"), back],
+        Item::BluetoothOn => vec![widgets::hint("Space", "Switch"), tab, back],
         Item::ShowDate | Item::Hours24 => vec![up_down(), widgets::hint("Space", "Switch"), tab, back],
         Item::LockAfter(_) => vec![up_down(), widgets::hint("Enter", "Choose"), back],
         Item::Report => vec![up_down(), widgets::hint("Enter", "Save a report"), tab, back],
@@ -184,7 +195,7 @@ fn hints<'a>(v: &View<'a>) -> Vec<Element<'a, Message>> {
             (_, Installing::Failed(_)) => vec![up_down(), widgets::hint("Enter", "Try again"), tab, back],
             (_, Installing::Done) => vec![up_down(), widgets::hint("Enter", "Restart"), tab, back],
         },
-        _ if group.items().len() > 1 => vec![up_down(), widgets::hint("Enter", "Open"), tab, back],
+        _ if group.items(there).len() > 1 => vec![up_down(), widgets::hint("Enter", "Open"), tab, back],
         _ => vec![widgets::hint("Enter", "Open"), tab, back],
     }
 }
@@ -216,21 +227,22 @@ fn opens<'a>(now: String) -> Element<'a, Message> {
 
 /// A row of a group, pressed by Enter while the keyboard is on it, or by a click.
 fn setting<'a>(v: &View<'a>, group: Group, item: Item, lead: Option<Svg<'a>>, words: Element<'a, Message>, trail: Element<'a, Message>) -> Element<'a, Message> {
-    let rows = group.items();
+    let there = v.model.there();
+    let rows = group.items(there);
     let at = rows.iter().position(|i| *i == item).expect("the row is in its group");
-    let here = v.model.focus == Some(Control::Rows(group)) && v.open.item(group) == item;
-    let tall = !matches!(item, Item::Wifi | Item::Sound | Item::Lock | Item::TimeZone | Item::About | Item::LockAfter(_));
+    let here = v.model.focus == Some(Control::Rows(group)) && v.open.item(group, there) == item;
+    let tall = !matches!(item, Item::Wifi | Item::Sound | Item::Bluetooth | Item::AddPad | Item::Lock | Item::TimeZone | Item::About | Item::LockAfter(_));
     let content = row![].push(lead).push(words).push(trail).spacing(sp::S4).align_y(Alignment::Center);
     let height = if tall { size::ROW_HEIGHT_TALL } else { size::ROW_HEIGHT };
-    // The keyboard is on the Play button in the row, not on the row.
-    let ringed = here && !(v.open.play && matches!(item, Item::Family(_)));
+    // The keyboard is on the second button in the row, not on the row.
+    let ringed = here && !(v.open.beside && matches!(item, Item::Family(_) | Item::Pad(_)));
     widgets::setting_row(content, height, widgets::row_corners(at, rows.len()), ringed, Some(Message::Row(item)))
 }
 
 fn main<'a>(v: &View<'a>) -> Vec<Element<'a, Message>> {
     let model = v.model;
     let mut groups = Vec::new();
-    if v.open.page.groups(model.wifi.known()).contains(&Group::Network) {
+    if v.open.page.groups(model.there()).contains(&Group::Network) {
         let (glyph, name) = topbar::network_state(&model.wifi);
         // A cable has no icon, as in the top bar.
         let lead = glyph.map(|glyph| icon(glyph, size::ICON_SIZE, PALETTE.ink));
@@ -260,6 +272,7 @@ fn main<'a>(v: &View<'a>) -> Vec<Element<'a, Message>> {
         "This device",
         vec![
             setting(v, Group::Device, Item::Sound, None, words("Sound".to_owned(), None), opens(volume)),
+            setting(v, Group::Device, Item::Bluetooth, None, words("Bluetooth".to_owned(), None), opens(bluetooth_now(v))),
             setting(v, Group::Device, Item::Lock, None, words("Lock".to_owned(), None), opens(match model.lock.after {
                 Some(seconds) => format!("After {}", settings::duration(seconds)),
                 None => "The guard hasn't said yet".to_owned(),
@@ -354,7 +367,7 @@ fn sound<'a>(v: &View<'a>) -> Vec<Element<'a, Message>> {
     let volume = setting(v, Group::Volume, Item::Volume, None, words("Volume".to_owned(), Some("How loud Sunday's sounds play on this device.")), slider);
     let family = |family: Family, title: &str, about: &'a str| {
         let item = Item::Family(family);
-        let play = v.model.focus == Some(Control::Rows(Group::Families)) && v.open.item(Group::Families) == item && v.open.play;
+        let play = v.model.focus == Some(Control::Rows(Group::Families)) && v.open.item(Group::Families, v.model.there()) == item && v.open.beside;
         let trail = row![widgets::push("Play", Kind::Secondary, play, Message::Sample(family)), widgets::switch(model.families.plays(family))].spacing(sp::S4).align_y(Alignment::Center);
         setting(v, Group::Families, item, None, words(title.to_owned(), Some(about)), trail.into())
     };
@@ -373,13 +386,97 @@ fn sound<'a>(v: &View<'a>) -> Vec<Element<'a, Message>> {
     ]
 }
 
+/// Bluetooth on the row that opens its page.
+fn bluetooth_now(v: &View<'_>) -> String {
+    let pads = &v.model.pads;
+    if pads.adapter().is_err() {
+        return "Not available".to_owned();
+    }
+    match pads.paired().iter().filter(|pad| pad.connected).count() {
+        _ if !pads.on => "Off".to_owned(),
+        0 => "On".to_owned(),
+        1 => "1 gamepad connected".to_owned(),
+        n => format!("{n} gamepads connected"),
+    }
+}
+
+/// What went wrong with Bluetooth, over the rows it is about.
+fn problem<'a>(v: &View<'a>) -> Option<Element<'a, Message>> {
+    v.model.pads.problem().map(|why| container(widgets::alert(why, ts::BODY)).padding([0.0, sp::S4]).into())
+}
+
+/// Bluetooth's switch, the paired gamepads, and adding one.
+fn bluetooth<'a>(v: &View<'a>) -> Vec<Element<'a, Message>> {
+    let pads = &v.model.pads;
+    if let Err(why) = pads.adapter() {
+        return vec![container(widgets::alert(why, ts::BODY)).padding([0.0, sp::S4]).into()];
+    }
+    let about = "For gamepads, to play what a machine streams. Keyboards and headphones aren't supported.";
+    let switch = setting(v, Group::Bluetooth, Item::BluetoothOn, None, words("Bluetooth".to_owned(), Some(about)), widgets::switch(pads.on));
+    let mut groups: Vec<_> = problem(v).into_iter().chain([group("This device", vec![switch], None)]).collect();
+    if pads.is_on() {
+        let add = setting(v, Group::Pads, Item::AddPad, None, words("Add a gamepad…".to_owned(), None), icon(Icon::Chevron, SMALL_ICON, PALETTE.ink_muted).into());
+        let rows = pads.paired().iter().enumerate().map(|(at, pad)| paired(v, at, pad)).chain([add]).collect();
+        let caption = "They stay with this device, whoever signs in. A paired gamepad connects by itself when you press its PS or Xbox button.";
+        groups.push(group("Gamepads", rows, Some(caption.to_owned())));
+    }
+    groups
+}
+
+fn paired<'a>(v: &View<'a>, at: usize, pad: &'a Pad) -> Element<'a, Message> {
+    let item = Item::Pad(at);
+    let trail = match v.model.pads.doing(&pad.id) {
+        Some(Act::Forget) => widgets::working("Forgetting…"),
+        Some(Act::Disconnect) => widgets::working("Disconnecting…"),
+        Some(Act::Pair | Act::Connect) => widgets::working("Connecting…"),
+        None => {
+            let beside = v.model.focus == Some(Control::Rows(Group::Pads)) && v.open.item(Group::Pads, v.model.there()) == item && v.open.beside;
+            let connect = widgets::push(if pad.connected { "Disconnect" } else { "Connect" }, Kind::Secondary, false, Message::Row(item));
+            row![connect, widgets::push("Forget", Kind::Secondary, beside, Message::ForgetPad(at))].spacing(sp::S3).into()
+        }
+    };
+    let about = if pad.connected { "Connected" } else { "Not connected" };
+    setting(v, Group::Pads, item, Some(icon(Icon::Game, size::ICON_SIZE, PALETTE.ink)), words(pad.name.clone(), Some(about)), trail)
+}
+
+/// Gamepads nearby in pairing mode, and how to get one there.
+fn add_pad<'a>(v: &View<'a>) -> Vec<Element<'a, Message>> {
+    let pads = &v.model.pads;
+    if !pads.is_on() {
+        let why = pads.adapter().err().unwrap_or("Bluetooth is off.");
+        return vec![container(widgets::alert(why, ts::BODY)).padding([0.0, sp::S4]).into()];
+    }
+    let how = group(
+        "Put the gamepad in pairing mode",
+        vec![
+            fact("PlayStation", caption("Hold Share (or Create) and the PS button until the light flashes quickly."), true),
+            fact("Xbox", caption("Hold the small pair button on its top edge until the Xbox button flashes quickly."), true),
+        ],
+        Some("This device doesn't lock itself while it looks, for 5 minutes at most.".to_owned()),
+    );
+    let looking = || container(widgets::working("Looking for gamepads…")).padding([0.0, sp::S4]);
+    let nearby = if pads.found().is_empty() {
+        group("Nearby", vec![looking().center_y(size::ROW_HEIGHT_TALL).into()], None)
+    } else {
+        let rows = pads.found().iter().enumerate().map(|(at, pad)| {
+            let trail = match pads.doing(&pad.id) {
+                Some(_) => widgets::working("Pairing…"),
+                None => widgets::push("Pair", Kind::Secondary, false, Message::Row(Item::Found(at))),
+            };
+            setting(v, Group::Found, Item::Found(at), Some(icon(Icon::Game, size::ICON_SIZE, PALETTE.ink)), words(pad.name.clone(), Some(&pad.address)), trail)
+        });
+        column![group("Nearby", rows.collect(), None), looking()].spacing(sp::S2).into()
+    };
+    [how].into_iter().chain(problem(v)).chain([nearby]).collect()
+}
+
 /// How soon the device locks: one row for each of the guard's choices, the one chosen ticked.
 fn lock<'a>(v: &View<'a>) -> Vec<Element<'a, Message>> {
-    let rows = Group::LockTimes.items().iter().map(|item| {
-        let Item::LockAfter(seconds) = *item else { unreachable!("the group has only times") };
+    let rows = Group::LockTimes.items(v.model.there()).into_iter().map(|item| {
+        let Item::LockAfter(seconds) = item else { unreachable!("the group has only times") };
         let tick = (v.model.lock.after == Some(seconds)).then(|| icon(Icon::Check, SMALL_ICON, PALETTE.accent));
         let trail = row![].push(tick);
-        setting(v, Group::LockTimes, *item, None, words(settings::duration(seconds), None), trail.into())
+        setting(v, Group::LockTimes, item, None, words(settings::duration(seconds), None), trail.into())
     });
     vec![group(
         "Lock after nobody has used it for",

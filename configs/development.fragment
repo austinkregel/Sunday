@@ -1,0 +1,6 @@
+# A development image: it can be inspected on the console. tools/configure adds this unless the
+# image is a release, which has neither login (configs/release.fragment, D34).
+# tty1 is sunday-ui's (Cage); sessions have tty2 to tty11; the console login is on tty12 (D8, D16)
+BR2_TARGET_GENERIC_GETTY_PORT="tty12"
+# Root has no password (D16)
+BR2_TARGET_GENERIC_ROOT_PASSWD=""

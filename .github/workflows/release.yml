@@ -64,9 +64,7 @@ jobs:
           test ! -e local/server.env
           mkdir -p local
           ln -s "$GITHUB_WORKSPACE/rebase/native" local/rebase
-          make -C buildroot O="$PWD/output-release" BR2_EXTERNAL="$PWD" sunday_framework13_defconfig
-          buildroot/support/kconfig/merge_config.sh -m -O output-release output-release/.config configs/release.fragment
-          make -C output-release olddefconfig
+          tools/configure framework13 output-release release
 
       - name: Build
         working-directory: buildroot/sunday
@@ -169,7 +167,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: sunday
-          sparse-checkout: board/framework13/rootfs-overlay/usr/lib/systemd/import-pubring.pgp
+          sparse-checkout: board/common/rootfs-overlay/usr/lib/systemd/import-pubring.pgp
           sparse-checkout-cone-mode: false
           persist-credentials: false
 
@@ -188,7 +186,7 @@ jobs:
           printf '%s\n' "$RELEASE_SIGNING_KEY" | gpg --batch --quiet --import
           gpg --batch --yes --detach-sign --output release/SHA256SUMS.gpg release/SHA256SUMS
           gpg --batch --no-default-keyring \
-            --keyring "$PWD/sunday/board/framework13/rootfs-overlay/usr/lib/systemd/import-pubring.pgp" \
+            --keyring "$PWD/sunday/board/common/rootfs-overlay/usr/lib/systemd/import-pubring.pgp" \
             --verify release/SHA256SUMS.gpg release/SHA256SUMS
       - name: Make a draft release
         env:

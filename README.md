@@ -18,8 +18,10 @@ and why, and it overrides anything else in the repo.
 |---|---|
 | `buildroot/` | Buildroot, a git submodule pinned to `2026.11` |
 | `external.desc`, `Config.in`, `external.mk` | The files Buildroot requires for an external tree; `external.mk` also builds kbd's optional programs for `setlogcons` |
-| `configs/sunday_framework13_defconfig` | The build configuration for the Framework 13 (12th-gen Intel) |
-| `board/framework13/` | Kernel fragment, disk layout, boot entries, root filesystem overlay, post-build and post-image scripts |
+| `configs/` | The build configuration in parts: `common.fragment`, one for each board, and `development.fragment` or `release.fragment` |
+| `board/common/` | What every image has: kernel fragment, disk layout, boot entries, root filesystem overlay, post-build and post-image scripts |
+| `board/framework13/` | What only the Framework 13 (12th-gen Intel) needs: its part of the kernel's configuration, and which firmware is kept |
+| `tools/configure` | Sets up a build folder for a board (decisions D46) |
 | `package/` | Buildroot packages of our own: `sunday-ui` with its guard, Rebase (an editor for your machines), the mouse pointers they use, and moonlight-embedded for game streaming |
 | `patches/` | Our patches to Buildroot's packages, by package name |
 | `ui/` | `sunday-ui`, Sunday's own screens in Rust and iced, and `sunday-guard`, which locks the device and switches it off (see [ui/README.md](ui/README.md)) |
@@ -55,7 +57,7 @@ Then:
 
 ```bash
 git submodule update --init --depth 1
-make -C buildroot O=$PWD/output BR2_EXTERNAL=$PWD sunday_framework13_defconfig
+tools/configure framework13 output
 make -C output
 ```
 
@@ -74,9 +76,7 @@ A release has no login on F12 and a locked root (decisions D34), and names no se
 device asks for one (D33). Build it in a folder of its own:
 
 ```bash
-make -C buildroot O=$PWD/output-release BR2_EXTERNAL=$PWD sunday_framework13_defconfig
-buildroot/support/kconfig/merge_config.sh -m -O output-release output-release/.config configs/release.fragment
-make -C output-release olddefconfig
+tools/configure framework13 output-release release
 make -C output-release
 ```
 
@@ -90,7 +90,7 @@ A release also has the update for computers Sunday is installed on, written by
 `tools/update-files`, and `SHA256SUMS.gpg`, the checksums signed with the release key (decisions
 D40). The key's private half is only in the repository's secret `RELEASE_SIGNING_KEY`, and in the
 backup its keeper holds; the image carries the public half,
-`board/framework13/rootfs-overlay/usr/lib/systemd/import-pubring.pgp`. Publishing a release makes
+`board/common/rootfs-overlay/usr/lib/systemd/import-pubring.pgp`. Publishing a release makes
 it the update: installed computers take the newest published one.
 
 ## Flashing and booting (Framework 13)
@@ -180,7 +180,7 @@ stick's has, so computers should mount it by themselves (not yet tried).
 ## Licence
 
 Sunday's own files are under the MIT licence ([LICENSE](LICENSE)), and so are the sounds in
-`board/framework13/rootfs-overlay/usr/share/sounds/chime/`. Others' files keep theirs:
+`board/common/rootfs-overlay/usr/share/sounds/chime/`. Others' files keep theirs:
 
 | Files | Licence |
 |---|---|

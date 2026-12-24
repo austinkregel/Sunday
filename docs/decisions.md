@@ -140,7 +140,7 @@ as fyde-fork.
 
 ## D11: Disk layout: ESP, root A, root B (empty), data created at first boot (2026-12-08)
 
-The GPT layout comes from `board/framework13/genimage.cfg`:
+The GPT layout comes from `board/common/genimage.cfg`:
 
 | Partition | Size | Contents |
 |---|---|---|
@@ -180,7 +180,7 @@ stick's slots stay 512 MiB: the stick is re-flashed, not updated, and its `rootf
 - **PROVEN:** Buildroot's systemd package installs `systemd-bootx64.efi` plus a generic
   `loader.conf` and a "Buildroot" entry with `root=/dev/sda2`
   (`buildroot/package/systemd/systemd.mk:645-652`). `post-image.sh` removes that entry
-  and installs Sunday's own (`board/framework13/efi-part/loader/`).
+  and installs Sunday's own (`board/common/efi-part/loader/`).
 - **PROVEN:** no Buildroot defconfig uses systemd-boot (searched `buildroot/configs/`),
   so there was no in-tree example to copy.
 - **The initramfs** is built by dracut-ng 113 with Sunday's own
@@ -458,7 +458,7 @@ on its own is not.** What the fourth boot and the sources show for this image:
     unparseable value and leaves the editor on, so the value was checked against
     `parse_boolean` (`src/boot/efi-string.c:425-444`). `#` comments are skipped
     (`efi-string.c:488`).
-  - **`IMAGE_ID=sunday` (H5).** `board/framework13/post-build.sh` appends it to the
+  - **`IMAGE_ID=sunday` (H5).** `board/common/post-build.sh` appends it to the
     os-release Buildroot generates, and fails if `IMAGE_ID` is already present.
   - **H3.** `iwd.service.d/50-sunday-no-efivars.conf`:
     `InaccessiblePaths=/sys/firmware/efi/efivars`. iwd already cannot open block
@@ -890,7 +890,7 @@ device. A FAT partition, which every OS reads, is the channel.
 
 **Since 2026-12-15 (user decision): the `SUNDAY` partition, not the ESP.** The user reads the
 reports on another computer and wanted the partition to mount there like a USB stick's.
-- `board/framework13/genimage.cfg` makes `reports.vfat`: 256 MiB, FAT32 (`mkdosfs -F 32`),
+- `board/common/genimage.cfg` makes `reports.vfat`: 256 MiB, FAT32 (`mkdosfs -F 32`),
   volume label `SUNDAY`, empty. Partition 4 is named `sunday-reports` and has the Microsoft
   basic data type (`EBD0A0A2-…`), which is what a USB stick's partition has. **PROVEN** (genimage
   20 here, 2026-12-15): `sfdisk -d` shows the type and name, `fatlabel` says `SUNDAY`, `file`
@@ -1610,7 +1610,7 @@ when the device is provisioned". Asking on first start is that provisioning.
 
 **Decision (user):** the root console on F12 goes in releases only. Development images keep it.
 
-- **How:** `configs/release.fragment` is merged over `sunday_framework13_defconfig` (README.md,
+- **How:** `tools/configure` adds `configs/release.fragment` to the board's configuration (D46; README.md,
   "A release image"). It turns off two options and nothing else; the merged configuration
   differs from the development one only in those (checked 2026-12-15):
   - `BR2_TARGET_GENERIC_GETTY` off: no login on tty12.
@@ -2134,6 +2134,27 @@ Home speaks to BlueZ over D-Bus on a thread of its own (`ui/src/bluetooth.rs`), 
 **Checked on a build host:** the tests, against a stand-in for BlueZ (`ui/src/fake_bluez.rs`), and
 how the pages look. **To verify on the device,** with a DualShock 4 and an Xbox controller: pairing,
 connecting by itself after a restart and after sleep, playing over Moonlight, rumble and lag.
+
+## D46: One base, and a part for each board (2026-12-24)
+
+**Decided (user, 2026-12-24):** Sunday will also be built for x86-64 PCs in general, beside the
+Framework 13. So what every image has is now apart from what one computer needs:
+- `configs/common.fragment` and `board/common/`: the packages, the overlay, the disk layout, the
+  boot entries, and the kernel options that any computer needs.
+- `configs/<board>.fragment` and `board/<board>/`: the processor, firmware, and the kernel's
+  drivers for that hardware.
+- `configs/development.fragment` or `configs/release.fragment`: with or without a console login
+  (D16, D34).
+
+`tools/configure BOARD OUTPUT [release]` puts them together, in place of a defconfig: Buildroot's
+can't include one another, and two whole ones would drift apart. It fails if an option is set
+twice, or if one didn't take effect, which Buildroot itself passes over in silence.
+
+**PROVEN (build host, 2026-12-24):** the Framework 13's Buildroot and kernel configurations are
+the same as before, for a development image and for a release, but for the paths of moved files.
+A development image built from the new layout has the same 4,982 files, modes and links as the one
+before; only the version in `os-release` differs. Packages whose sources didn't change were not
+built again for it.
 
 ## Open questions
 

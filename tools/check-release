@@ -72,7 +72,7 @@ fi
 # Updates are checked against Sunday's release key, and only it (D40): the keyring in the image is
 # the one in this tree, not one a package installed.
 keyring=/usr/lib/systemd/import-pubring.pgp
-ours=$(cd "$(dirname "$0")/.." && pwd)/board/framework13/rootfs-overlay$keyring
+ours=$(cd "$(dirname "$0")/.." && pwd)/board/common/rootfs-overlay$keyring
 if cmp -s "$ours" "$fs$keyring"; then
 	pass "$keyring is Sunday's release key"
 else

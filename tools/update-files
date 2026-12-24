@@ -34,7 +34,7 @@ size=$(stat -c %s "$root")
 [ "$size" -le "$slot" ] || die "$root is $size bytes, more than a root slot's $slot"
 
 uuid=$(cat /proc/sys/kernel/random/uuid)
-"$sunday/board/framework13/rootfs-overlay/usr/libexec/sunday-boot-entries" "$dir" "$uuid" "$version"
+"$sunday/board/common/rootfs-overlay/usr/libexec/sunday-boot-entries" "$dir" "$uuid" "$version"
 cp "$kernel" "$dir/sunday_$version.bzImage"
 # erofs is compressed already; xz still takes it from 146 MB to 78 MB (D40).
 xz -9 -T0 -c "$root" > "$dir/sunday_${version}_$uuid.root.xz"

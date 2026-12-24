@@ -1,0 +1,43 @@
+#!/bin/bash
+# configure BOARD OUTPUT [release]: sets up the Buildroot folder OUTPUT for an image for BOARD,
+# one of the folders in board/ (docs/decisions.md D46). Then `make -C OUTPUT` builds it.
+#
+# The configuration is configs/common.fragment with configs/BOARD.fragment, and
+# configs/release.fragment for a release, or else configs/development.fragment. Every line of
+# them must hold in the end: an option that Buildroot drops, because it doesn't know it or
+# something it needs is missing, is an error.
+set -euo pipefail
+
+die() { echo "configure: $*" >&2; exit 1; }
+
+sunday=$(cd "$(dirname "$0")/.." && pwd)
+[ "$#" -ge 2 ] && [ "$#" -le 3 ] || die "usage: configure BOARD OUTPUT [release]"
+board=$1
+case ${3:-} in
+"") parts=(common "$board" development) ;;
+release) parts=(common "$board" release) ;;
+*) die "'$3' isn't release" ;;
+esac
+[ "$board" != common ] && [ -d "$sunday/board/$board" ] && [ -f "$sunday/configs/$board.fragment" ] || die "there is no board '$board'"
+mkdir -p "$2"
+out=$(cd "$2" && pwd)
+
+wanted=$out/sunday_defconfig
+for part in "${parts[@]}"; do cat "$sunday/configs/$part.fragment"; done > "$wanted"
+twice=$(sed -nE 's/^(# )?(BR2_[A-Za-z0-9_]+)(=.*| is not set)$/\2/p' "$wanted" | sort | uniq -d)
+[ -z "$twice" ] || die "set more than once: $twice"
+make -C "$sunday/buildroot" O="$out" BR2_EXTERNAL="$sunday" BR2_DEFCONFIG="$wanted" defconfig
+
+failed=0
+while IFS= read -r line; do
+	case $line in
+	BR2_*) grep -qxF -- "$line" "$out/.config" || { echo "configure: not in effect: $line" >&2; failed=1; } ;;
+	"# BR2_"*" is not set")
+		name=${line#\# }
+		name=${name% is not set}
+		if grep -q "^$name=" "$out/.config"; then echo "configure: is set anyway: $name" >&2; failed=1; fi
+		;;
+	esac
+done < "$wanted"
+[ "$failed" -eq 0 ] || die "$out/.config isn't what configs/ asks for"
+echo "configure: $out is for $board${3:+, a release}. Build it with: make -C $2"

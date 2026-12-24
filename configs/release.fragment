@@ -1,4 +1,4 @@
-# A release image (D34): merged over sunday_framework13_defconfig, see README.md.
+# A release image (D34): tools/configure adds it, see README.md.
 # No console login on F12, and root can't log in with a password at all.
 # BR2_TARGET_GENERIC_GETTY is not set
 # BR2_TARGET_ENABLE_ROOT_LOGIN is not set

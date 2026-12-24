@@ -27,10 +27,13 @@ compile_error!("build with exactly one renderer: --features gpu or --features so
 #[cfg(all(feature = "gpu", feature = "software"))]
 compile_error!("build with exactly one renderer, not both: gpu and software are exclusive");
 
+mod bluetooth;
 mod caps_lock;
 mod clock;
 mod cues;
 mod desk;
+#[cfg(test)]
+mod fake_bluez;
 #[cfg(test)]
 mod fake_iwd;
 mod games;
@@ -44,6 +47,7 @@ mod lock;
 mod model;
 mod moonlight;
 mod networks;
+mod pads;
 mod panel;
 mod power;
 mod session;
@@ -99,6 +103,7 @@ pub enum Message {
     ServerChecked(Server, Result<(), String>),
     Worker(worker::Event),
     Wifi(wifi::Event),
+    Bluetooth(bluetooth::Event),
     Sessions(sessions::Event),
     Games(games::Event),
     Guard(guard::Event),
@@ -120,6 +125,8 @@ pub enum Message {
     App(usize),
     /// A Play button for a family of sounds.
     Sample(Family),
+    /// A paired gamepad's Forget button.
+    ForgetPad(usize),
     /// The volume slider, with the mouse.
     Slide(u8),
     /// Tab, or Shift+Tab.
@@ -174,6 +181,7 @@ impl State {
         let volume = Volume::remembered(&state_directory);
         let mut model = Model::new(Zones::new(zones::load()), volume, appearance, Families::remembered(&state_directory));
         model.install.target = install::target();
+        model.pads = pads::Pads::new(settings::bluetooth_remembered(&state_directory));
         let setup = match environment::server(&state_directory) {
             Ok(Some((server, source))) => {
                 log::info!("server {} ({source:?})", server.origin());
@@ -198,7 +206,7 @@ impl State {
         self.now = Now::read();
         let focus = (self.model.focus, self.model.field());
         let volume = self.model.volume;
-        let (appearance, families) = (self.model.appearance, self.model.families);
+        let (appearance, families, bluetooth) = (self.model.appearance, self.model.families, self.model.pads.on);
         // The keys that can move to a row out of view. A click is on one in view.
         // Laying a question over Settings loses where the page was scrolled to.
         let asked = self.model.shown_settings().is_some_and(|open| open.asking.is_some());
@@ -222,6 +230,7 @@ impl State {
             }
             Message::Worker(event) => self.model.hear(event, self.now),
             Message::Wifi(event) => self.model.hear_wifi(event, self.now),
+            Message::Bluetooth(event) => self.model.hear_bluetooth(event, self.now),
             Message::Sessions(event) => self.model.hear_sessions(event, self.now),
             Message::Games(event) => self.model.hear_games(event, self.now),
             Message::Guard(event) => self.model.hear_guard(event, self.now),
@@ -241,6 +250,7 @@ impl State {
             Message::Row(item) => self.model.press_row(item),
             Message::App(index) => self.model.press_app(index),
             Message::Sample(family) => self.model.play(family),
+            Message::ForgetPad(at) => self.model.forget_pad(at),
             Message::Slide(percent) => self.model.slide(percent),
             Message::Choose(row) => self.model.choose(row),
             Message::Step(step) => self.model.step(step),
@@ -283,6 +293,11 @@ impl State {
             && let Err(e) = self.model.families.remember(&self.state_directory)
         {
             log::error!("which sounds play can't be saved: {e}");
+        }
+        if self.model.pads.on != bluetooth
+            && let Err(e) = settings::remember_bluetooth(&self.state_directory, self.model.pads.on)
+        {
+            log::error!("whether Bluetooth is on can't be saved: {e}");
         }
         self.play();
         let scroll = |list, y| operation::snap_to(list, RelativeOffset { x: 0.0, y });
@@ -404,6 +419,7 @@ impl State {
                 None => Subscription::none(),
             },
             Subscription::run(wifi::start).map(Message::Wifi),
+            Subscription::run(bluetooth::start).map(Message::Bluetooth),
             Subscription::run(sessions::start).map(Message::Sessions),
             Subscription::run(games::start).map(Message::Games),
             Subscription::run(guard::start).map(Message::Guard),

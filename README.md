@@ -165,6 +165,9 @@ to start it again (decisions D27).
 **Pointer:** tap or press the touchpad to click (decisions D25). Every screen also works
 with Tab, the arrow keys, Enter and Esc.
 
+**Gamepads:** Settings › This device › Bluetooth turns Bluetooth on and pairs PlayStation and Xbox
+controllers, for games streamed with Moonlight (D43, D45).
+
 **Getting diagnostics off the device:** Settings › This device › Diagnostics report ›
 Save report (or `sunday-report` as root, on a development image). It writes
 `sunday-report-<date>-<time>.txt` to the stick's `SUNDAY` partition (see decisions D19).

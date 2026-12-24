@@ -201,14 +201,21 @@ and send to each other; `src/testing.rs` has a configuration that does. The prog
 counts a connected network cable as a network, so the Wi-Fi list opens by itself only
 where there is none.
 
+Settings › Bluetooth uses the build host's own BlueZ in the same way. The stand-in for that goes on
+the same bus, beside the one for iwd. Its options are at the top of `examples/fake-bluez.rs`:
+
+```bash
+cargo run --features software --example fake-bluez -- unix:path=/path/to/bus
+```
+
 ## Tests
 
 ```bash
 cargo test --workspace --features software
 ```
 
-They need `dbus-daemon`: each Wi-Fi test starts one of its own, with the stand-in iwd
-(`src/fake_iwd.rs`) on it.
+They need `dbus-daemon`: each Wi-Fi and Bluetooth test starts one of its own, with
+the stand-in iwd (`src/fake_iwd.rs`) or BlueZ (`src/fake_bluez.rs`) on it.
 
 GitHub runs them for every pull request and for `main`, together with clippy, whose warnings
 count as errors there, and a check that the version for the device compiles

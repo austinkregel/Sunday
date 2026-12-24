@@ -17,6 +17,7 @@ use sunday_guard::LOCK_CHOICES;
 /// In the state directory.
 const APPEARANCE: &str = "appearance";
 const SOUNDS: &str = "sounds";
+const BLUETOOTH: &str = "bluetooth";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Page {
@@ -27,6 +28,9 @@ pub enum Page {
     About,
     /// How soon the device locks.
     Lock,
+    Bluetooth,
+    /// Settings › Bluetooth › Add a gamepad: it looks for them while this is shown.
+    AddPad,
 }
 
 /// A group of rows under a heading.
@@ -39,9 +43,27 @@ pub enum Group {
     Volume,
     Families,
     LockTimes,
+    Bluetooth,
+    /// What is paired, and adding to it.
+    Pads,
+    /// Gamepads nearby that can be paired.
+    Found,
 }
 
-const GROUPS: usize = 7;
+const GROUPS: usize = 10;
+
+/// How much there is now of what comes and goes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct There {
+    pub wifi: bool,
+    /// There is a Bluetooth adapter.
+    pub bluetooth: bool,
+    /// It is on.
+    pub bluetooth_on: bool,
+    /// Paired gamepads, and those found nearby.
+    pub paired: usize,
+    pub found: usize,
+}
 
 /// A row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +75,7 @@ pub enum Item {
     Account,
     Server,
     Sound,
+    Bluetooth,
     /// How soon it locks.
     Lock,
     TimeZone,
@@ -67,40 +90,55 @@ pub enum Item {
     Family(Family),
     /// Lock after this many seconds without use.
     LockAfter(u32),
+    /// Whether Bluetooth is on.
+    BluetoothOn,
+    /// A paired gamepad, by its place in the list.
+    Pad(usize),
+    AddPad,
+    /// One nearby, likewise.
+    Found(usize),
 }
 
 impl Group {
-    pub fn items(self) -> &'static [Item] {
-        match self {
+    pub fn items(self, there: There) -> Vec<Item> {
+        let fixed: &[Item] = match self {
             Group::Network => &[Item::Wifi],
             Group::Appearance => &[Item::ShowDate, Item::Hours24],
             Group::Account => &[Item::Account, Item::Server],
-            Group::Device => &[Item::Sound, Item::Lock, Item::TimeZone, Item::Report, Item::Install, Item::Powerwash, Item::About],
+            Group::Device => &[Item::Sound, Item::Bluetooth, Item::Lock, Item::TimeZone, Item::Report, Item::Install, Item::Powerwash, Item::About],
             Group::Volume => &[Item::Volume],
             Group::Families => &[Item::Family(Family::Attention), Item::Family(Family::Service), Item::Family(Family::Feedback)],
             Group::LockTimes => &LOCK_TIMES,
-        }
+            Group::Bluetooth => &[Item::BluetoothOn],
+            Group::Pads => return (0..there.paired).map(Item::Pad).chain([Item::AddPad]).collect(),
+            Group::Found => return (0..there.found).map(Item::Found).collect(),
+        };
+        fixed.to_vec()
     }
 }
 
 impl Page {
     /// The groups that can be moved to, in order. Without Wi-Fi there is no network to choose.
-    pub fn groups(self, wifi: bool) -> Vec<Group> {
+    pub fn groups(self, there: There) -> Vec<Group> {
         match self {
-            Page::Main => wifi.then_some(Group::Network).into_iter().chain([Group::Appearance, Group::Account, Group::Device]).collect(),
+            Page::Main => there.wifi.then_some(Group::Network).into_iter().chain([Group::Appearance, Group::Account, Group::Device]).collect(),
             Page::Sound => vec![Group::Volume, Group::Families],
             Page::About => Vec::new(),
             Page::Lock => vec![Group::LockTimes],
+            Page::Bluetooth => there.bluetooth.then_some(Group::Bluetooth).into_iter().chain(there.bluetooth_on.then_some(Group::Pads)).collect(),
+            Page::AddPad => (there.bluetooth_on && there.found > 0).then_some(Group::Found).into_iter().collect(),
         }
     }
 
     /// The page that Esc goes back to, and the row it came from there.
-    pub fn up(self) -> Option<(Group, Item)> {
+    pub fn up(self) -> Option<(Page, Group, Item)> {
         match self {
             Page::Main => None,
-            Page::Sound => Some((Group::Device, Item::Sound)),
-            Page::About => Some((Group::Device, Item::About)),
-            Page::Lock => Some((Group::Device, Item::Lock)),
+            Page::Sound => Some((Page::Main, Group::Device, Item::Sound)),
+            Page::About => Some((Page::Main, Group::Device, Item::About)),
+            Page::Lock => Some((Page::Main, Group::Device, Item::Lock)),
+            Page::Bluetooth => Some((Page::Main, Group::Device, Item::Bluetooth)),
+            Page::AddPad => Some((Page::Bluetooth, Group::Pads, Item::AddPad)),
         }
     }
 }
@@ -131,8 +169,8 @@ pub struct Open {
     pub page: Page,
     /// The row of each group that the keyboard is on.
     at: [usize; GROUPS],
-    /// The keyboard is on the Play button of the row, not on its switch.
-    pub play: bool,
+    /// The keyboard is on the row's second button: Play beside a switch, or Forget.
+    pub beside: bool,
     /// A question about it lies over the page.
     pub asking: Option<Question>,
     /// What is typed in the question's field: the word that confirms an install.
@@ -166,32 +204,44 @@ impl Open {
         *self = Open { page, ..Open::default() };
     }
 
-    pub fn item(&self, group: Group) -> Item {
-        group.items()[self.at[group as usize]]
+    /// The row that the keyboard is on. When the list has become shorter, the last.
+    pub fn item(&self, group: Group, there: There) -> Item {
+        let items = group.items(there);
+        items[self.at[group as usize].min(items.len() - 1)]
+    }
+
+    /// Which row of the group that is.
+    pub fn index(&self, group: Group, there: There) -> usize {
+        self.at[group as usize].min(group.items(there).len().saturating_sub(1))
+    }
+
+    /// The row the keyboard is on has moved in its list.
+    pub fn keep(&mut self, group: Group, at: usize) {
+        self.at[group as usize] = at;
     }
 
     /// Puts the keyboard on a row.
-    pub fn at(&mut self, group: Group, item: Item) {
-        self.at[group as usize] = group.items().iter().position(|i| *i == item).expect("the row is in its group");
-        self.play = false;
+    pub fn at(&mut self, group: Group, item: Item, there: There) {
+        self.at[group as usize] = group.items(there).iter().position(|i| *i == item).expect("the row is in its group");
+        self.beside = false;
     }
 
     /// Up or down a row, or to the first or the last, without going round.
-    pub fn step(&mut self, group: Group, to: Step) {
-        let last = group.items().len() - 1;
+    pub fn step(&mut self, group: Group, to: Step, there: There) {
+        let last = group.items(there).len() - 1;
         let at = &mut self.at[group as usize];
         *at = match to {
-            Step::Up => at.saturating_sub(1),
+            Step::Up => (*at).min(last).saturating_sub(1),
             Step::Down => (*at + 1).min(last),
             Step::First => 0,
             Step::Last => last,
         };
-        self.play = false;
+        self.beside = false;
     }
 
     /// Where the page has a group with this row.
-    pub fn group_of(&self, item: Item, wifi: bool) -> Option<Group> {
-        self.page.groups(wifi).into_iter().find(|group| group.items().contains(&item))
+    pub fn group_of(&self, item: Item, there: There) -> Option<Group> {
+        self.page.groups(there).into_iter().find(|group| group.items(there).contains(&item))
     }
 }
 
@@ -284,6 +334,22 @@ impl Families {
     }
 }
 
+/// Whether Bluetooth is on. Off, until somebody turns it on.
+pub fn bluetooth_remembered(state: &Path) -> bool {
+    let mut on = false;
+    for (name, value) in read(state, BLUETOOTH) {
+        match name.as_str() {
+            "on" => on = value,
+            _ => panic!("{} names {name:?}, which isn't a setting", state.join(BLUETOOTH).display()),
+        }
+    }
+    on
+}
+
+pub fn remember_bluetooth(state: &Path, on: bool) -> std::io::Result<()> {
+    write(state, BLUETOOTH, &[("on", on)])
+}
+
 /// The lines of a file of settings, "name on" or "name off". A setting that isn't in it is as
 /// it starts. A line that isn't one of those stops the program: the file is damaged.
 fn read(state: &Path, file: &str) -> Vec<(String, bool)> {
@@ -334,30 +400,32 @@ mod tests {
     use super::*;
     use crate::testing::temporary_directory;
 
+    const HERE: There = There { wifi: true, bluetooth: true, bluetooth_on: true, paired: 2, found: 0 };
+
     #[test]
     fn keeps_to_the_rows_of_a_group() {
         let mut open = Open::default();
-        assert_eq!(open.item(Group::Device), Item::Sound);
-        open.step(Group::Device, Step::Up);
-        assert_eq!(open.item(Group::Device), Item::Sound);
+        assert_eq!(open.item(Group::Device, HERE), Item::Sound);
+        open.step(Group::Device, Step::Up, HERE);
+        assert_eq!(open.item(Group::Device, HERE), Item::Sound);
         // One more than it has.
-        for _ in Group::Device.items() {
-            open.step(Group::Device, Step::Down);
+        for _ in Group::Device.items(HERE) {
+            open.step(Group::Device, Step::Down, HERE);
         }
-        assert_eq!(open.item(Group::Device), Item::About, "it stays on the last");
-        assert_eq!(open.item(Group::Appearance), Item::ShowDate, "each group has its own");
-        open.play = true;
-        open.step(Group::Device, Step::First);
-        assert_eq!((open.item(Group::Device), open.play), (Item::Sound, false));
+        assert_eq!(open.item(Group::Device, HERE), Item::About, "it stays on the last");
+        assert_eq!(open.item(Group::Appearance, HERE), Item::ShowDate, "each group has its own");
+        open.beside = true;
+        open.step(Group::Device, Step::First, HERE);
+        assert_eq!((open.item(Group::Device, HERE), open.beside), (Item::Sound, false));
         open.go(Page::Sound);
-        assert_eq!(open.item(Group::Device), Item::Sound, "a page starts at the top");
-        assert_eq!(open.group_of(Item::Family(Family::Service), true), Some(Group::Families));
-        assert_eq!(open.group_of(Item::Wifi, true), None);
+        assert_eq!(open.item(Group::Device, HERE), Item::Sound, "a page starts at the top");
+        assert_eq!(open.group_of(Item::Family(Family::Service), HERE), Some(Group::Families));
+        assert_eq!(open.group_of(Item::Wifi, HERE), None);
     }
 
     #[test]
     fn the_guards_choices_in_words() {
-        let words: Vec<_> = Group::LockTimes.items().iter().map(|item| match item {
+        let words: Vec<_> = Group::LockTimes.items(HERE).iter().map(|item| match item {
             Item::LockAfter(seconds) => duration(*seconds),
             other => panic!("{other:?}"),
         }).collect();
@@ -366,8 +434,24 @@ mod tests {
 
     #[test]
     fn without_wifi_there_is_no_network_group() {
-        assert_eq!(Page::Main.groups(true), [Group::Network, Group::Appearance, Group::Account, Group::Device]);
-        assert_eq!(Page::Main.groups(false), [Group::Appearance, Group::Account, Group::Device]);
+        assert_eq!(Page::Main.groups(HERE), [Group::Network, Group::Appearance, Group::Account, Group::Device]);
+        assert_eq!(Page::Main.groups(There::default()), [Group::Appearance, Group::Account, Group::Device]);
+    }
+
+    #[test]
+    fn gamepads_come_and_go() {
+        let mut open = Open { page: Page::Bluetooth, ..Open::default() };
+        assert_eq!(open.page.groups(HERE), [Group::Bluetooth, Group::Pads]);
+        assert_eq!(open.page.groups(There { bluetooth_on: false, ..HERE }), [Group::Bluetooth]);
+        assert_eq!(open.page.groups(There::default()), []);
+        open.at(Group::Pads, Item::AddPad, HERE);
+        assert_eq!(open.item(Group::Pads, HERE), Item::AddPad);
+        let fewer = There { paired: 0, ..HERE };
+        assert_eq!(open.item(Group::Pads, fewer), Item::AddPad, "the last there is");
+        open.step(Group::Pads, Step::Up, fewer);
+        assert_eq!(open.item(Group::Pads, HERE), Item::Pad(0));
+        assert_eq!(Page::AddPad.groups(HERE), []);
+        assert_eq!(Page::AddPad.groups(There { found: 1, ..HERE }), [Group::Found]);
     }
 
     #[test]
@@ -375,6 +459,9 @@ mod tests {
         let state = temporary_directory("settings-remembered");
         assert_eq!(Appearance::remembered(&state), Appearance::default());
         assert_eq!(Families::remembered(&state), Families::default());
+        assert!(!bluetooth_remembered(&state), "off on a new device");
+        remember_bluetooth(&state, true).unwrap();
+        assert!(bluetooth_remembered(&state));
         let look = Appearance { date: false, hours24: true };
         look.remember(&state).unwrap();
         assert_eq!(Appearance::remembered(&state), look);

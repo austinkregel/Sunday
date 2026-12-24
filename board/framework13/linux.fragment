@@ -94,3 +94,29 @@ CONFIG_I2C_DESIGNWARE_PLATFORM=y
 CONFIG_PINCTRL_TIGERLAKE=y
 CONFIG_I2C_HID_ACPI=y
 CONFIG_HID_MULTITOUCH=y
+
+# Bluetooth (docs/decisions.md D43). The AX210's Bluetooth half is a USB device, which btusb
+# drives with Intel's firmware. A module, so that its firmware comes from the root filesystem.
+# BlueZ hands what a gamepad sends to the kernel through UHID.
+CONFIG_BT=m
+CONFIG_BT_BREDR=y
+CONFIG_BT_LE=y
+CONFIG_BT_HCIBTUSB=m
+# CONFIG_BT_HCIBTUSB_BCM is not set
+# CONFIG_BT_HCIBTUSB_RTL is not set
+CONFIG_UHID=y
+
+# Gamepads, over Bluetooth and USB, with rumble (D43). hid-microsoft is Xbox over Bluetooth,
+# xpad is Xbox over USB. hid-playstation needs the multicolour LEDs of its light bar.
+CONFIG_LEDS_CLASS_MULTICOLOR=y
+CONFIG_HID_PLAYSTATION=m
+CONFIG_PLAYSTATION_FF=y
+CONFIG_HID_MICROSOFT=y
+CONFIG_HID_NINTENDO=m
+CONFIG_NINTENDO_FF=y
+CONFIG_HID_STEAM=m
+CONFIG_STEAM_FF=y
+CONFIG_SONY_FF=y
+CONFIG_JOYSTICK_XPAD=m
+CONFIG_JOYSTICK_XPAD_FF=y
+CONFIG_JOYSTICK_XPAD_LEDS=y

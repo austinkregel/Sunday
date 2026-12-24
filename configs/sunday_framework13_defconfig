@@ -42,6 +42,8 @@ BR2_LINUX_KERNEL_NEEDS_HOST_OPENSSL=y
 BR2_PACKAGE_LINUX_FIRMWARE=y
 BR2_PACKAGE_LINUX_FIRMWARE_I915=y
 BR2_PACKAGE_LINUX_FIRMWARE_IWLWIFI_6E=y
+# The AX210's Bluetooth half (D43); post-build.sh keeps only its files
+BR2_PACKAGE_LINUX_FIRMWARE_IBT=y
 # Wi-Fi regulatory database; without it cfg80211 uses the world domain (D14)
 BR2_PACKAGE_WIRELESS_REGDB=y
 # CPU microcode, built into the kernel (see linux.fragment); not needed in the root filesystem
@@ -98,6 +100,11 @@ BR2_PACKAGE_DOSFSTOOLS_MKFS_FAT=y
 BR2_PACKAGE_IWD=y
 # iwd only builds its iwctl client when readline is enabled (package/iwd/iwd.mk)
 BR2_PACKAGE_READLINE=y
+# Bluetooth gamepads (D43): BlueZ with only its input profiles, classic (HID) and Low Energy (HOG)
+BR2_PACKAGE_BLUEZ5_UTILS=y
+BR2_PACKAGE_BLUEZ5_UTILS_CLIENT=y
+BR2_PACKAGE_BLUEZ5_UTILS_PLUGINS_HID=y
+BR2_PACKAGE_BLUEZ5_UTILS_PLUGINS_HOG=y
 BR2_PACKAGE_PCIUTILS=y
 BR2_PACKAGE_USBUTILS=y
 

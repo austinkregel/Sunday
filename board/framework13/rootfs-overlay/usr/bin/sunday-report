@@ -64,8 +64,8 @@ export SYSTEMD_PAGER=cat SYSTEMD_COLORS=0
 {
 	echo "sunday-report $(date -Is), onto $part"
 	echo "Sections: summary, identity, hardware, storage, power, display and console,"
-	echo "graphics, audio, network, services, powerwash and boot, install and updates,"
-	echo "logs (this boot, previous boot)."
+	echo "graphics, audio, network, bluetooth, services, powerwash and boot,"
+	echo "install and updates, logs (this boot, previous boot)."
 
 	section "summary"
 	run uname -a
@@ -177,6 +177,16 @@ export SYSTEMD_PAGER=cat SYSTEMD_COLORS=0
 	run timeout 10 iwctl station list
 	run timeout 10 iwctl station wlan0 show
 	run timeout 10 iwctl known-networks list
+
+	section "bluetooth"
+	run ls -l /sys/class/bluetooth
+	run systemctl status --no-pager --full bluetooth.service
+	# bluetoothctl waits for bluetoothd if it is not running.
+	run timeout 10 bluetoothctl show
+	run timeout 10 bluetoothctl devices
+	run timeout 10 bluetoothctl devices Connected
+	run journalctl -b -k --grep 'Bluetooth|playstation|microsoft|xpad|nintendo|input:' --no-pager
+	run journalctl -b -u bluetooth --no-pager
 
 	section "services"
 	run systemctl list-units --all --no-pager

@@ -7,7 +7,8 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
-use alsa::mixer::{MilliBel, Mixer, SelemId};
+use alsa::card;
+use alsa::mixer::{MilliBel, Mixer, Selem};
 use alsa::pcm::{Access, Format, PCM};
 use alsa::{Direction, Round, ValueOr};
 
@@ -16,12 +17,12 @@ use crate::threads::AbortOnPanic;
 use crate::volume::Volume;
 
 const THEME: &str = "/usr/share/sounds/chime/stereo";
-/// The first sound card, as ALSA's configuration has it.
-const CARD: &str = "default";
 /// The kernel's HD audio driver makes this one for everything that plays. At the start it is off
 /// and at zero, and what is behind it is at full (sound/hda/common/codec.c,
 /// __snd_hda_add_vmaster).
 const CONTROL: &str = "Master";
+/// The variable that names the sound card for a program that plays on ALSA's default one.
+pub const CARD_VAR: &str = "ALSA_CARD";
 /// What Chime's files are.
 const RATE: u32 = 44_100;
 
@@ -82,10 +83,11 @@ fn work(todo: &Receiver<Order>, volume: Volume, problem: &Mutex<Option<String>>)
             }
         };
         // Before each sound too: the card can have come after Home, and it starts in silence.
-        let done = set(volume).map_err(|e| format!("{CONTROL}: {e}")).and_then(|()| match cue.filter(|_| volume.level().is_some()) {
+        let ready = card().and_then(|card| set(card, volume).map(|()| card).map_err(|e| format!("the volume of sound card {card}: {e}")));
+        let done = ready.and_then(|card| match cue.filter(|_| volume.level().is_some()) {
             Some(cue) => {
-                log::info!("sound: {cue:?}");
-                play(&Path::new(THEME).join(format!("{}.wav", cue.name())))
+                log::info!("sound: {cue:?} on card {card}");
+                play(card, &Path::new(THEME).join(format!("{}.wav", cue.name())))
             }
             None => Ok(()),
         });
@@ -96,13 +98,41 @@ fn work(todo: &Receiver<Order>, volume: Volume, problem: &Mutex<Option<String>>)
     }
 }
 
-fn play(file: &Path) -> Result<(), String> {
-    let samples = fs::read(file).map_err(|e| e.to_string()).and_then(|bytes| samples(&bytes)).map_err(|e| format!("{}: {e}", file.display()))?;
-    send(&samples).map_err(|e| e.to_string())
+/// The number of the sound card to play on. A graphics card's sound, which goes to a screen, is a
+/// card of its own in many computers, can come first, and has no volume at all. Looked up each
+/// time, because a card can come and go.
+pub fn card() -> Result<i32, String> {
+    let mut cards = Vec::new();
+    for card in card::Iter::new() {
+        let card = card.map_err(|e| format!("the sound cards can't be listed: {e}"))?.get_index();
+        let mixer = Mixer::new(&format!("hw:{card}"), false).map_err(|e| format!("sound card {card}: {e}"))?;
+        cards.push((card, volumes(&mixer)));
+    }
+    pick(&cards).ok_or_else(|| match cards.len() {
+        0 => "there is no sound card".to_owned(),
+        _ => "no sound card has a volume".to_owned(),
+    })
 }
 
-fn send(samples: &[i16]) -> alsa::Result<()> {
-    let card = PCM::new(CARD, Direction::Playback, false)?;
+/// The first card with [`CONTROL`], or else the first with any volume, such as one on USB.
+fn pick(cards: &[(i32, Vec<String>)]) -> Option<i32> {
+    let first = |fits: fn(&[String]) -> bool| cards.iter().find(|(_, volumes)| fits(volumes)).map(|(card, _)| *card);
+    first(|volumes| volumes.iter().any(|name| name == CONTROL)).or_else(|| first(|volumes| !volumes.is_empty()))
+}
+
+/// The names of a card's controls for how loud it plays.
+fn volumes(mixer: &Mixer) -> Vec<String> {
+    let controls = mixer.iter().filter_map(Selem::new).filter(Selem::has_playback_volume);
+    controls.filter_map(|control| control.get_id().get_name().ok().map(str::to_owned)).collect()
+}
+
+fn play(card: i32, file: &Path) -> Result<(), String> {
+    let samples = fs::read(file).map_err(|e| e.to_string()).and_then(|bytes| samples(&bytes)).map_err(|e| format!("{}: {e}", file.display()))?;
+    send(card, &samples).map_err(|e| e.to_string())
+}
+
+fn send(card: i32, samples: &[i16]) -> alsa::Result<()> {
+    let card = PCM::new(&format!("default:CARD={card}"), Direction::Playback, false)?;
     {
         let how = alsa::pcm::HwParams::any(&card)?;
         how.set_access(Access::RWInterleaved)?;
@@ -150,15 +180,24 @@ pub fn samples(file: &[u8]) -> Result<Vec<i16>, String> {
     }
 }
 
-fn set(volume: Volume) -> alsa::Result<()> {
-    let mixer = Mixer::new(CARD, false)?;
-    let control = mixer.find_selem(&SelemId::new(CONTROL, 0)).ok_or_else(|| alsa::Error::unsupported("the sound card has no such control"))?;
-    let level = volume.level();
-    if let Some(level) = level {
+/// With [`CONTROL`], or on a card without it, with each of its volumes: "Speaker" and "Headphone".
+fn set(card: i32, volume: Volume) -> alsa::Result<()> {
+    let mixer = Mixer::new(&format!("hw:{card}"), false)?;
+    let controls: Vec<Selem> = mixer.iter().filter_map(Selem::new).filter(Selem::has_playback_volume).collect();
+    let master = controls.iter().find(|control| control.get_id().get_name() == Ok(CONTROL));
+    for control in master.map_or(controls.as_slice(), std::slice::from_ref) {
+        let level = volume.level();
         let (least, most) = control.get_playback_db_range();
-        control.set_playback_db_all(loudness(level, least, most), Round::Floor)?;
+        if let Some(level) = level {
+            control.set_playback_db_all(loudness(level, least, most), Round::Floor)?;
+        } else if !control.has_playback_switch() {
+            control.set_playback_db_all(least, Round::Floor)?;
+        }
+        if control.has_playback_switch() {
+            control.set_playback_switch_all(level.is_some().into())?;
+        }
     }
-    control.set_playback_switch_all(level.is_some().into())
+    Ok(())
 }
 
 /// Half the volume should sound half as loud, and a card's own steps are far from that. This is
@@ -178,6 +217,18 @@ fn loudness(level: f64, MilliBel(least): MilliBel, MilliBel(most): MilliBel) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plays_on_the_card_with_a_volume() {
+        let card = |number, volumes: &[&str]| (number, volumes.iter().map(|&name| name.to_owned()).collect::<Vec<_>>());
+        let screens = card(0, &[]);
+        let usb = card(1, &["Speaker", "Front Headphone"]);
+        let analog = card(2, &["Headphone", "Speaker", "Master"]);
+        assert_eq!(pick(&[screens.clone(), usb.clone(), analog]), Some(2));
+        assert_eq!(pick(&[screens.clone(), usb]), Some(1));
+        assert_eq!(pick(&[screens]), None);
+        assert_eq!(pick(&[]), None);
+    }
 
     #[test]
     fn half_the_volume_is_not_half_the_steps() {

@@ -1,8 +1,8 @@
 //! The keys that work everywhere, whatever is on the screen: the power button, Super+L, which
 //! locks, and those for brightness and volume. And whether anybody uses the device at all: of
-//! everything else that is typed or touched, only that it happened goes any further.
+//! everything else that is typed, touched or played with, only that it happened goes any further.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::mem::MaybeUninit;
@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use rustix::fs::inotify;
 use rustix::io::Errno;
-use rustix::ioctl::{Getter, ioctl, opcode};
+use rustix::ioctl::{Getter, Ioctl, IoctlOutput, Opcode, ioctl, opcode};
 use sunday_guard::Turn;
 
 use crate::watch::Heard;
@@ -26,8 +26,13 @@ const TELL_AGAIN: Duration = Duration::from_secs(1);
 /// that it is used.
 const TOUCHPAD_AGAIN: Duration = Duration::from_secs(5);
 
+/// An axis of a gamepad has to go this part of its whole way to count. A stick that nobody
+/// touches is never quite still, and one that is worn rests beside its middle.
+const MOVES_BY: i64 = 8;
+
 /// linux/input-event-codes.h
 const EV_KEY: u16 = 1;
+const EV_ABS: u16 = 3;
 const KEY_A: u16 = 30;
 const KEY_L: u16 = 38;
 const KEY_MUTE: u16 = 113;
@@ -39,6 +44,8 @@ const KEY_RIGHTMETA: u16 = 126;
 const KEY_BRIGHTNESSDOWN: u16 = 224;
 const KEY_BRIGHTNESSUP: u16 = 225;
 const BTN_LEFT: u16 = 0x110;
+const BTN_JOYSTICK: u16 = 0x120;
+const BTN_GAMEPAD: u16 = 0x130;
 const BTN_TOUCH: u16 = 0x14a;
 
 /// A bit for each key that a device can have (KEY_CNT is 0x300).
@@ -52,11 +59,16 @@ enum Device {
     Keys,
     /// Only that it is used.
     Pointer,
+    /// The same, and only its buttons and clear movements are use.
+    Gamepad,
 }
 
 fn device(keys: &Keys) -> Option<Device> {
     let has = |key: u16| keys[usize::from(key / 8)] & (1 << (key % 8)) != 0;
-    if [KEY_A, KEY_POWER, KEY_BRIGHTNESSDOWN, KEY_BRIGHTNESSUP, KEY_MUTE, KEY_VOLUMEDOWN, KEY_VOLUMEUP].into_iter().any(has) {
+    // Before the others: some have a few keys of a keyboard too.
+    if [BTN_JOYSTICK, BTN_GAMEPAD].into_iter().any(has) && !has(KEY_A) {
+        Some(Device::Gamepad)
+    } else if [KEY_A, KEY_POWER, KEY_BRIGHTNESSDOWN, KEY_BRIGHTNESSUP, KEY_MUTE, KEY_VOLUMEDOWN, KEY_VOLUMEUP].into_iter().any(has) {
         Some(Device::Keys)
     } else if [BTN_LEFT, BTN_TOUCH].into_iter().any(has) {
         Some(Device::Pointer)
@@ -65,11 +77,84 @@ fn device(keys: &Keys) -> Option<Device> {
     }
 }
 
+/// EVIOCGABS: struct input_absinfo of one axis.
+struct AxisInfo {
+    axis: u16,
+    /// value, minimum, maximum, fuzz, flat, resolution
+    info: [i32; 6],
+}
+
+// SAFETY: the kernel writes one input_absinfo, which is 6 numbers of 32 bits, where `as_ptr`
+// points, and the opcode says so.
+unsafe impl Ioctl for AxisInfo {
+    type Output = [i32; 6];
+    const IS_MUTATING: bool = true;
+
+    fn opcode(&self) -> Opcode {
+        opcode::read::<[i32; 6]>(b'E', 0x40 + u8::try_from(self.axis).expect("there are 64 axes"))
+    }
+
+    fn as_ptr(&mut self) -> *mut std::ffi::c_void {
+        self.info.as_mut_ptr().cast()
+    }
+
+    unsafe fn output_from_ptr(_: IoctlOutput, info: *mut std::ffi::c_void) -> rustix::io::Result<[i32; 6]> {
+        // SAFETY: it is what `as_ptr` gave, filled in.
+        Ok(unsafe { *info.cast::<[i32; 6]>() })
+    }
+}
+
+/// How far an axis goes from one end to the other.
+fn reach(file: &File, axis: u16) -> io::Result<i64> {
+    // SAFETY: see AxisInfo.
+    let [_, min, max, ..] = unsafe { ioctl(file, AxisInfo { axis, info: [0; 6] })? };
+    Ok(i64::from(max) - i64::from(min))
+}
+
+struct Axis {
+    reach: i64,
+    /// Where it was when it last counted as moved.
+    at: i32,
+}
+
+/// Where the sticks and triggers of a gamepad were.
+#[derive(Default)]
+struct Gamepad(HashMap<u16, Axis>);
+
+impl Gamepad {
+    /// Whether somebody did something with it.
+    fn is_used(&mut self, events: &[[u8; EVENT]], reach: impl Fn(u16) -> io::Result<i64>) -> io::Result<bool> {
+        let mut used = false;
+        for event in events {
+            let (kind, code, value) = parts(event);
+            match kind {
+                EV_KEY => used = true,
+                EV_ABS => match self.0.get_mut(&code) {
+                    Some(axis) if (i64::from(value) - i64::from(axis.at)).abs() * MOVES_BY >= axis.reach => {
+                        axis.at = value;
+                        used = true;
+                    }
+                    Some(_) => {}
+                    // The first thing it says is where it rests.
+                    None => drop(self.0.insert(code, Axis { reach: reach(code)?, at: value })),
+                },
+                _ => {}
+            }
+        }
+        Ok(used)
+    }
+}
+
+/// Type, code and value.
+fn parts(event: &[u8; EVENT]) -> (u16, u16, i32) {
+    let [kind, code] = [16, 18].map(|at| u16::from_ne_bytes([event[at], event[at + 1]]));
+    (kind, code, i32::from_ne_bytes([event[20], event[21], event[22], event[23]]))
+}
+
 /// What an event means, if it is more than use. `held` is which Super keys are down.
 fn key(event: &[u8; EVENT], held: &mut [bool; 2]) -> Option<Heard> {
-    let [kind, code] = [16, 18].map(|at| u16::from_ne_bytes([event[at], event[at + 1]]));
-    let value = i32::from_ne_bytes([event[20], event[21], event[22], event[23]]);
     // 1 is a press, and 2 its repetition while the key is held.
+    let (kind, code, value) = parts(event);
     match (kind, code, value) {
         (EV_KEY, KEY_LEFTMETA, _) => {
             held[0] = value != 0;
@@ -125,6 +210,7 @@ fn follow(path: &Path, heard: &Sender<Heard>) -> io::Result<()> {
     log::info!("{}: {device:?}", path.display());
     let mut told: Option<Instant> = None;
     let mut held = [false; 2];
+    let mut gamepad = Gamepad::default();
     let mut buffer = [0; EVENT * 64];
     loop {
         let read = match file.read(&mut buffer) {
@@ -133,6 +219,9 @@ fn follow(path: &Path, heard: &Sender<Heard>) -> io::Result<()> {
             read => read?,
         };
         let (events, _) = buffer[..read].as_chunks::<EVENT>();
+        if device == Device::Gamepad && !gamepad.is_used(events, |axis| reach(&file, axis))? {
+            continue;
+        }
         let mut pressed = false;
         if device == Device::Keys {
             for event in events {
@@ -182,6 +271,9 @@ mod tests {
         assert_eq!(device(&keys(&[KEY_BRIGHTNESSUP])), Some(Device::Keys));
         assert_eq!(device(&keys(&[KEY_MUTE])), Some(Device::Keys), "a headset");
         assert_eq!(device(&keys(&[BTN_LEFT, BTN_TOUCH])), Some(Device::Pointer));
+        assert_eq!(device(&keys(&[BTN_GAMEPAD, KEY_VOLUMEUP])), Some(Device::Gamepad));
+        assert_eq!(device(&keys(&[BTN_JOYSTICK])), Some(Device::Gamepad));
+        assert_eq!(device(&keys(&[KEY_A, BTN_GAMEPAD])), Some(Device::Keys), "a keyboard that says it is everything");
         assert_eq!(device(&keys(&[])), None, "a lid, or the socket for headphones");
     }
 
@@ -198,6 +290,29 @@ mod tests {
         assert_eq!(key(&event(EV_KEY, KEY_MUTE, 2)), None, "it would go on and off");
         assert_eq!(key(&event(EV_KEY, KEY_A, 1)), None);
         assert_eq!(key(&event(3, KEY_POWER, 1)), None, "not a key");
+    }
+
+    #[test]
+    fn a_gamepad_that_lies_there_isnt_used() {
+        let mut gamepad = Gamepad::default();
+        let mut used = |kind, code, value| gamepad.is_used(&[event(kind, code, value)], |axis| Ok(if axis == 0x10 { 2 } else { 255 })).unwrap();
+        assert!(!used(EV_ABS, 0, 131), "where the stick rests");
+        for value in [128, 134, 126, 131] {
+            assert!(!used(EV_ABS, 0, value), "it is never quite still");
+        }
+        assert!(!used(0, 0, 0), "the end of a report");
+        assert!(used(EV_ABS, 0, 170), "somebody moves it");
+        assert!(!used(EV_ABS, 0, 172));
+        assert!(used(EV_ABS, 0, 131), "and lets go");
+        assert!(!used(EV_ABS, 0x10, 0), "the D-pad");
+        assert!(used(EV_ABS, 0x10, -1));
+        assert!(used(EV_KEY, BTN_GAMEPAD, 1));
+    }
+
+    #[test]
+    fn an_axis_that_cant_be_asked_about_is_said() {
+        let asked = Gamepad::default().is_used(&[event(EV_ABS, 0, 1)], |_| Err(io::Error::other("no")));
+        assert!(asked.is_err());
     }
 
     #[test]

@@ -1,0 +1,98 @@
+Subject: [PATCH] seat: no keyboard while another VT is shown
+
+Cage kept saying that it has a keyboard, and its client kept the keyboard
+focus, while another VT was on the screen. No key arrives then, but SDL reads
+gamepads by itself, and ignores them only without the keyboard focus. So a
+gamepad went on playing a game that nobody could see, also while the lock
+screen of another VT was shown.
+
+wlroots gives the focus back when there is a keyboard again.
+
+Upstream: not sent.
+---
+--- a/seat.c
++++ b/seat.c
+@@ -116,7 +116,12 @@
+ {
+ 	uint32_t caps = 0;
+ 
+-	if (!wl_list_empty(&seat->keyboard_groups)) {
++	/* While another VT is shown there is no keyboard here. The client then
++	 * loses the keyboard focus, which programs that read gamepads by
++	 * themselves go by. */
++	struct wlr_session *session = seat->server->session;
++	bool shown = !session || session->active;
++	if (shown && !wl_list_empty(&seat->keyboard_groups)) {
+ 		caps |= WL_SEAT_CAPABILITY_KEYBOARD;
+ 	}
+ 	if (!wl_list_empty(&seat->pointers)) {
+@@ -133,6 +138,24 @@
+ 	} else {
+ 		wlr_cursor_set_xcursor(seat->cursor, seat->xcursor_manager, DEFAULT_XCURSOR);
+ 	}
++}
++
++static void
++handle_session_active(struct wl_listener *listener, void *data)
++{
++	struct cg_seat *seat = wl_container_of(listener, seat, session_active);
++	update_capabilities(seat);
++}
++
++static void
++handle_session_destroy(struct wl_listener *listener, void *data)
++{
++	struct cg_seat *seat = wl_container_of(listener, seat, session_destroy);
++	wl_list_remove(&seat->session_active.link);
++	wl_list_remove(&seat->session_destroy.link);
++	wl_list_init(&seat->session_active.link);
++	wl_list_init(&seat->session_destroy.link);
++	seat->server->session = NULL;
+ }
+ 
+ static void
+@@ -798,6 +821,8 @@
+ {
+ 	struct cg_seat *seat = wl_container_of(listener, seat, destroy);
+ 	wl_list_remove(&seat->destroy.link);
++	wl_list_remove(&seat->session_active.link);
++	wl_list_remove(&seat->session_destroy.link);
+ 	wl_list_remove(&seat->cursor_motion_relative.link);
+ 	wl_list_remove(&seat->cursor_motion_absolute.link);
+ 	wl_list_remove(&seat->cursor_button.link);
+@@ -874,6 +899,8 @@
+ 		return NULL;
+ 	}
+ 	seat->server = server;
++	wl_list_init(&seat->session_active.link);
++	wl_list_init(&seat->session_destroy.link);
+ 	seat->destroy.notify = handle_destroy;
+ 	wl_signal_add(&seat->seat->events.destroy, &seat->destroy);
+ 
+@@ -941,6 +968,13 @@
+ 	seat->start_drag.notify = handle_start_drag;
+ 	wl_signal_add(&seat->seat->events.start_drag, &seat->start_drag);
+ 
++	if (server->session) {
++		seat->session_active.notify = handle_session_active;
++		wl_signal_add(&server->session->events.active, &seat->session_active);
++		seat->session_destroy.notify = handle_session_destroy;
++		wl_signal_add(&server->session->events.destroy, &seat->session_destroy);
++	}
++
+ 	return seat;
+ }
+ 
+--- a/seat.h
++++ b/seat.h
+@@ -24,6 +24,10 @@
+ 	struct wl_list pointers;
+ 	struct wl_list touch;
+ 	struct wl_listener new_input;
++
++	/* Only used with a session, so not in a nested Cage */
++	struct wl_listener session_active;
++	struct wl_listener session_destroy;
+ 
+ 	struct wlr_cursor *cursor;
+ 	struct wlr_xcursor_manager *xcursor_manager;

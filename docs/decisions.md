@@ -2088,6 +2088,28 @@ fragment in effect, and its root filesystem is 164 MB, 6 MB more than before. No
 run on the device yet. Until Settings has its Bluetooth page, only root's console of a development
 image can turn the adapter on (`bluetoothctl power on`).
 
+## D44: A gamepad is use, and plays only what can be seen (2026-12-24)
+
+**The lock.** The guard heard only keyboards and pointers (D30), so a device on which somebody
+played with a gamepad would have locked after 15 seconds. It now reads gamepads too
+(`ui/guard/src/input.rs`). A button is use, and so is a stick, trigger or D-pad that has gone an
+eighth of its whole way since it last counted. A stick that nobody touches is never quite still,
+and would otherwise keep a device open for as long as the gamepad is on. A stick held in one place
+isn't use either.
+
+**Behind the lock screen.** PROVEN by reading the sources: SDL 2.32.10 reads gamepads itself, and
+ignores what they send only while its window doesn't have the keyboard focus
+(`SDL_PrivateJoystickShouldIgnoreEvent`). Cage 0.3.1 says that it has a keyboard as long as it ever
+had one (`update_capabilities`, `seat.c`), so the stream kept the focus while Home or the lock
+screen was shown, and a gamepad would have gone on playing. Our patch
+(`patches/cage/0003-…`) makes Cage say that there is no keyboard while its console isn't shown;
+wlroots then takes the focus from the program inside, and gives it back afterwards. It holds for
+every session, not only for games.
+
+**Checked on a build host:** the guard's tests, and that the patched Cage compiles. **To verify on
+the device:** that a game behind the lock screen hears nothing, that it hears the gamepad again
+afterwards, and that the keyboard works in every kind of session after switching consoles.
+
 ## Open questions
 
 - **Rust GUI toolkit:** decided, iced (D7). Still to show: displaying `on_rgba` frames

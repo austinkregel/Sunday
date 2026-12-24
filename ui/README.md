@@ -67,7 +67,7 @@ for brightness and volume. The volume itself is Home's. Home tells it what the p
 one way and `Say`s the other (`guard/src/lib.rs`), each a line of JSON. `guard/src/watch.rs`
 decides, and its tests say how. Besides whether somebody is signed in, it keeps how soon the
 device locks (`lock-after` in its state directory), which Settings chooses. For a powerwash
-request, the diagnostics report and installing on the NVMe it has systemd start a unit and waits
+request, the diagnostics report and installing on the internal disk it has systemd start a unit and waits
 for how it ends (`guard/src/units.rs`), because they need more than the guard may do.
 
 Never run it on a build host: it would hold that computer's consoles, and could switch it off.
@@ -141,7 +141,7 @@ shadow once more each time a part of the panel changes.
 | `SUNDAY_SERVER_URL` | no | The compute-agent-server to sign in to: `https://` and a host, nothing after it. `http://` works for `localhost` only. Without it, Home asks for one and keeps it in `STATE_DIRECTORY/server` (decisions D33). |
 | `STATE_DIRECTORY` | yes | Where the email and the session are kept. systemd sets it on the device. |
 | `IMAGE_VERSION` | yes | The image's version, shown in Home's corner and in About. On the device, `sunday-ui.service` reads it from os-release, where the build wrote it (decisions D35). |
-| `SUNDAY_UI_SCALE` | yes | Logical-to-physical scale. `1.5` on the Framework 13's 2256×1504 panel gives the design's 1504×1003 artboards. |
+| `SUNDAY_UI_SCALE` | yes | Logical-to-physical scale. On the device `sunday-ui screen` works it out from the screen (decisions D47): `1.5` on the Framework 13's 2256×1504 panel gives the design's 1504×1003 artboards. |
 | `SUNDAY_RUN` | yes | The directory with the sessions' sockets, `sunday-sessions/<console>`, and a directory `sunday-session-<console>` for each that runs. `/run` on the device. |
 | `RUST_LOG` | no | Log filter for env_logger, for example `info`. |
 | `TZ` | no | Overrides `/etc/localtime` for the clock, until a time zone is chosen. The program stops if neither gives one. |

@@ -2156,6 +2156,31 @@ A development image built from the new layout has the same 4,982 files, modes an
 before; only the version in `os-release` differs. Packages whose sources didn't change were not
 built again for it.
 
+## D47: Any screen, and any internal disk (2026-12-24)
+
+For the image for PCs in general (D46), two things that were the Framework 13's are now worked out
+on the computer. They're the same in every image.
+
+**The scale** was 1.5 in the units. Now `sunday-ui screen` (`ui/src/screen.rs`) runs before Cage, for
+Home and for each session, and writes `SUNDAY_UI_SCALE` and `XCURSOR_SIZE` for it:
+- From the screen's EDID: the pixels per inch, over 134 for a computer's own panel and over 110 for
+  a monitor, which is further away; in quarters, at least 1, and never so large that less than
+  1280x720 is left. A television (900 mm wide or more), or a screen that doesn't say its size, goes
+  by its height: 1 for 1080 lines, 2 for 2160.
+- With several screens, the computer's own decides, or else the one with the smallest scale.
+- It is worked out when Home or a session starts, not when a screen is plugged in later.
+- Before it, `udevadm settle` waits for the graphics driver, for at most 30 seconds. Until that has
+  loaded, the screen is the firmware's (simpledrm), and Cage would lose it when the driver comes.
+
+**The installer** (D39) takes the computer's one internal disk, NVMe or SATA. A SATA disk is an `sd`
+disk that has no USB bus on its path in /sys and isn't removable. With several it still refuses.
+Home (`ui/src/install.rs`) and `sunday-install` have the same rule.
+
+**PROVEN (build host, 2026-12-24):** the step before a unit's program, with the file read afterwards,
+under systemd 255; the right scale for a real 27" 2560x1440 monitor; the installer's rule finds an
+NVMe and a SATA disk. **To verify on the device:** the Framework 13 still gets 1.5 (its EDID's
+size in millimetres is assumed to be the panel's 285x190), and starting on a console.
+
 ## Open questions
 
 - **Rust GUI toolkit:** decided, iced (D7). Still to show: displaying `on_rgba` frames

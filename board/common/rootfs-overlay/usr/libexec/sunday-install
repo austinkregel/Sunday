@@ -47,18 +47,24 @@ root_majmin=$(findmnt -n -r -o MAJ:MIN /)
 root_disk=/dev/$(basename "$(dirname "$(readlink -f "/sys/dev/block/$root_majmin")")")
 [ -b "$root_disk" ] || die "/ ($root_majmin) isn't on a partition of a disk"
 
-# The internal disk is the computer's NVMe disk; the Framework 13 has one slot for it. Home
-# shows the same one (ui/src/install.rs).
+# The internal disk is the computer's one NVMe or SATA disk. SATA disks are named sda like USB
+# ones, but have no USB bus on their path, and no medium that is taken out. Home shows the same
+# one (ui/src/install.rs).
 shopt -s nullglob
 disks=()
-for d in /sys/block/nvme*; do
-	if [[ ${d##*/} =~ ^nvme[0-9]+n[0-9]+$ ]]; then disks+=("/dev/${d##*/}"); fi
+for d in /sys/block/nvme* /sys/block/sd*; do
+	if [[ ${d##*/} =~ ^nvme[0-9]+n[0-9]+$ ]]; then
+		disks+=("/dev/${d##*/}")
+	elif [[ ${d##*/} =~ ^sd[a-z]+$ ]]; then
+		path=$(readlink -f "$d") && removable=$(cat "$d/removable") || die "$d can't be read"
+		if ! [[ $path =~ /usb[0-9]+/ ]] && [ "$removable" = 0 ]; then disks+=("/dev/${d##*/}"); fi
+	fi
 done
 shopt -u nullglob
 case ${#disks[@]} in
-0) die "this computer has no NVMe disk" ;;
+0) die "this computer has no internal disk" ;;
 1) ;;
-*) die "this computer has ${#disks[@]} NVMe disks, and Sunday doesn't choose between them" ;;
+*) die "this computer has ${#disks[@]} internal disks, and Sunday doesn't choose between them" ;;
 esac
 target=${disks[0]}
 [ "$target" != "$root_disk" ] || die "Sunday already runs from $target"

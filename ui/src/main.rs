@@ -4,6 +4,7 @@
 //!   sunday-ui connect <slot>  a session, until there is something to show; then Cage takes
 //!                             its place, with the next one inside (session/connect.rs).
 //!   sunday-ui terminal        a session's window (terminal.rs).
+//!   sunday-ui screen <file>   before Cage: writes how large things are drawn (screen.rs).
 //!
 //! The two parts of a session are started by systemd and by each other, not by hand.
 //!
@@ -15,8 +16,8 @@
 //!   STATE_DIRECTORY  required; where the email and the session are kept (systemd
 //!                    sets it from StateDirectory=).
 //!   SUNDAY_RUN       required; the directory with the sessions' sockets (/run).
-//!   SUNDAY_UI_SCALE  required; logical-to-physical scale (1.5 on the Framework 13's
-//!                    2256x1504 panel, which makes the design's 1504x1003 artboards).
+//!   SUNDAY_UI_SCALE  required; logical-to-physical scale, from `sunday-ui screen` (1.5 on the
+//!                    Framework 13's 2256x1504 panel: the design's 1504x1003 artboards).
 //!   RUST_LOG         log filter for env_logger (for example `info`).
 //!
 //! Exactly one renderer is built in: `gpu` (wgpu; the device) or `software`
@@ -50,6 +51,7 @@ mod networks;
 mod pads;
 mod panel;
 mod power;
+mod screen;
 mod session;
 mod sessions;
 mod settings;
@@ -484,7 +486,11 @@ fn main() -> iced::Result {
             Ok(())
         }
         ["terminal"] => terminal::run(access()),
-        _ => panic!("what to run is nothing, `connect <slot>` or `terminal`, not {arguments:?}"),
+        ["screen", file] => {
+            screen::run(Path::new(file));
+            Ok(())
+        }
+        _ => panic!("what to run is nothing, `connect <slot>`, `terminal` or `screen <file>`, not {arguments:?}"),
     }
 }
 

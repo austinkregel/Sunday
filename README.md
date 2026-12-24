@@ -148,7 +148,7 @@ press Enter within 60 seconds to erase. Anything else cancels the request. A pow
 cannot run without someone at the keyboard (decisions D15).
 
 **Installing on the computer:** Settings › This device › Install on this computer copies Sunday
-from the USB stick onto the computer's NVMe disk. It erases the whole disk first: type `install`
+from the USB stick onto the computer's internal disk, NVMe or SATA. It erases the whole disk first: type `install`
 to confirm. Then take out the stick and restart (decisions D39).
 
 **Updates** come from the newest published release on GitHub. Sunday looks once a day,

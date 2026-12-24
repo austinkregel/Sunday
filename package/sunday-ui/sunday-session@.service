@@ -33,9 +33,14 @@ UtmpMode=user
 # Without a session type, pam_systemd gives a system user's tty session the
 # "user-light" class; "wayland" keeps it "user" (pam_systemd.c in systemd 262).
 Environment=XDG_SESSION_TYPE=wayland
-Environment=SUNDAY_UI_SCALE=1.5
-# The mouse pointer: 24 at that scale. Both Cage and sunday-ui read it (D25).
-Environment=XCURSOR_SIZE=36
+# How large things are drawn, from the screen (ui/src/screen.rs). First the graphics driver must
+# be there: until it is, the screen is the firmware's, and it goes when the driver comes. If udev
+# still isn't done after 30 seconds, that is in the log and Sunday starts with what there is.
+# "+": as root, and with no session of its own on the console.
+ExecStartPre=-+/usr/bin/udevadm settle --timeout=30
+ExecStartPre=+/usr/bin/sunday-ui screen /run/sunday-session-%i/screen
+# "-": it isn't there yet when the line above runs. Nothing starts without a scale.
+EnvironmentFile=-/run/sunday-session-%i/screen
 Environment=WGPU_BACKEND=vulkan
 Environment=RUST_LOG=info
 # Where the sockets and the signs of what runs are (ui/src/session/mod.rs)

@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use sunday_guard::battery::{Charge, EMPTY, Reading};
-use sunday_guard::{Ask, LOCK_CHOICES, Say, Turn};
+use sunday_guard::{Ask, LOCK_CHOICES, PAIRS_WITHIN, Say, Turn};
 
 /// With nobody signed in, the screen goes dark when nobody has used it for this long. Who is
 /// signed in chooses when the device locks (`Watch::locks_after`).
@@ -116,6 +116,8 @@ pub struct Watch {
     ended: Option<Instant>,
     /// Nobody has used the device for this long: it locks itself.
     locks_after: Duration,
+    /// Home shows a pairing code, and until then the device doesn't lock itself.
+    pairs_until: Option<Instant>,
     /// A report is being written. Asking again waits for it.
     reporting: bool,
     /// Sunday is being installed. Asking again waits for it.
@@ -127,13 +129,14 @@ impl Watch {
     pub fn new(owned: bool, locked: bool, locks_after: u32, now: Instant) -> Watch {
         assert!(LOCK_CHOICES.contains(&locks_after), "{locks_after} seconds isn't one of the times to lock after");
         let locks_after = Duration::from_secs(locks_after.into());
-        Watch { owned, locked, covered: false, sleeps_by: None, used: now, woke: None, dark: false, ends: None, ended: None, locks_after, reporting: false, installing: false }
+        Watch { owned, locked, covered: false, sleeps_by: None, used: now, woke: None, dark: false, ends: None, ended: None, locks_after, pairs_until: None, reporting: false, installing: false }
     }
 
     pub fn hear(&mut self, heard: Heard, now: Instant) -> Vec<Act> {
         match heard {
             Heard::Came => {
-                self.covered = false;
+                // A new Home shows no code, or says that it does.
+                (self.covered, self.pairs_until) = (false, None);
                 vec![Act::Say(Say::Locked(self.locked)), Act::Say(Say::LocksAfter(self.locks_after_seconds()))]
             }
             Heard::Home(ask) => self.asked(ask, now),
@@ -233,6 +236,10 @@ impl Watch {
                 vec![Act::LockAfter(seconds), Act::Say(Say::LocksAfter(seconds))]
             }
             Ask::LockAfter(seconds) => vec![Act::Say(Say::Failed { what: "lock after that time".to_owned(), why: format!("{seconds} seconds isn't one of the choices") })],
+            Ask::Pairing(shows) => {
+                self.pairs_until = shows.then(|| now + PAIRS_WITHIN);
+                Vec::new()
+            }
             // Only whoever has the device open, on Home's own screen, can ask for these.
             Ask::Powerwash | Ask::SaveReport | Ask::Install if !self.owned || self.locked => {
                 let why = if self.locked { "the device is locked" } else { "nobody is signed in" }.to_owned();
@@ -299,11 +306,17 @@ impl Watch {
         if std::mem::take(&mut self.dark) { vec![Act::Light(true)] } else { Vec::new() }
     }
 
+    /// When an open device locks itself, if nobody uses it before.
+    fn locks_at(&self) -> Instant {
+        let quiet = self.used + self.locks_after;
+        self.pairs_until.map_or(quiet, |until| quiet.max(until))
+    }
+
     /// When `tick` has something to do, if nothing is heard before.
     pub fn next(&self) -> Option<Instant> {
         let quiet = match (self.locked, self.owned) {
             (true, _) => (!self.dark).then(|| self.used + DARK_AFTER),
-            (false, true) => Some(self.used + self.locks_after),
+            (false, true) => Some(self.locks_at()),
             (false, false) => (!self.dark).then(|| self.used + DARK_ALONE),
         };
         quiet.into_iter().chain(self.sleeps_by).chain(self.ends).min()
@@ -327,7 +340,7 @@ impl Watch {
             (false, true) => false,
             (false, false) => quiet >= DARK_ALONE,
         };
-        if !self.locked && self.owned && quiet >= self.locks_after {
+        if !self.locked && self.owned && now >= self.locks_at() {
             acts.extend(self.lock(now));
         } else if !self.dark && goes_dark {
             self.dark = true;
@@ -402,6 +415,39 @@ mod tests {
         let mut long = Watch::new(true, false, 30 * 60, start);
         assert_eq!(long.tick(after(start, 20 * 60)), []);
         assert_eq!(long.tick(after(start, 30 * 60)), LOCKED);
+    }
+
+    #[test]
+    fn a_pairing_code_keeps_it_open() {
+        let start = Instant::now();
+        let mut watch = Watch::new(true, false, 15, start);
+        assert_eq!(watch.hear(Heard::Home(Ask::Pairing(true)), after(start, 10)), []);
+        assert_eq!(watch.next(), Some(after(start, 310)));
+        assert_eq!(watch.tick(after(start, 309)), []);
+        assert_eq!(watch.tick(after(start, 310)), LOCKED, "nobody came back");
+
+        // Used at the end of it, it stays open as long as always.
+        let mut watch = Watch::new(true, false, 15, start);
+        watch.hear(Heard::Home(Ask::Pairing(true)), start);
+        watch.hear(Heard::Used, after(start, 299));
+        assert_eq!(watch.next(), Some(after(start, 314)));
+
+        // Paired, it locks as before, and so it does with a Home that has just started.
+        for over in [Heard::Home(Ask::Pairing(false)), Heard::Came] {
+            let mut watch = Watch::new(true, false, 15, start);
+            watch.hear(Heard::Home(Ask::Pairing(true)), start);
+            watch.hear(over, after(start, 5));
+            assert_eq!(watch.next(), Some(after(start, 15)));
+        }
+    }
+
+    #[test]
+    fn a_pairing_code_doesnt_stop_who_locks_it() {
+        let start = Instant::now();
+        let mut watch = Watch::new(true, false, 15, start);
+        watch.hear(Heard::Home(Ask::Pairing(true)), start);
+        assert_eq!(watch.hear(Heard::LockKeys, after(start, 20)), LOCKED);
+        assert_eq!(watch.next(), Some(after(start, 80)), "and it goes dark");
     }
 
     #[test]

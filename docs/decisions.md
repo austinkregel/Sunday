@@ -1809,7 +1809,7 @@ If Sunshine has forgotten the device, `list` fails, and the picker offers "Pair 
 enabled has a Game button, and the picker (SessionPicker) has Game streaming as a kind, after
 Terminal. Choosing it asks what the machine offers. If this person's keys aren't paired with it,
 the picker shows the PIN in the design's `code-pairing` style and waits; closing the picker
-stops pairing. Then it lists the apps, and Open streams the chosen one. A machine without
+stops pairing. A lock doesn't (D42). Then it lists the apps, and Open streams the chosen one. A machine without
 terminals, as Windows machines are, has only that kind.
 
 **The session** is like Rebase's (D29): `sunday-ui connect` stays as the parent of Cage, with
@@ -2024,6 +2024,39 @@ whatever the type. Seen in the rehearsal below: without it the slot had no flags
 
 **Still to do:** a Settings row that says which version runs, whether one is waiting for a restart,
 and lets the person check now. It can come in an update.
+
+## D42: A pairing isn't lost to the lock (2026-12-24)
+
+**What happened (user, 2026-12-24):** the device locked itself after 15 seconds while its PIN was
+being typed into Sunshine. The code was gone, and Sunshine took no other: it was "already in a
+pairing attempt" with the device.
+
+**Why.** PROVEN by reading the sources:
+- Locking closed the picker, and closing the picker kills `moonlight pair` (D38).
+- Sunshine since v2026.906 keeps a pairing it waits for, for 5 minutes, and refuses another with
+  the same `uniqueid` ("A pairing session with this uniqueid already exists"; `src/nvhttp.cpp`,
+  `insert_pair_session`). Closing the connection doesn't end it.
+- moonlight-embedded always uses the same one, `0123456789ABCDEF`. It keeps one in
+  `uniqueid.dat`, but compares what `fread` returns with 16 where it returns 1
+  (`libgamestream/client.c:95`), so it never uses what it reads.
+
+**What Sunday does now:**
+- **While the PIN shows, the device doesn't lock itself,** for 5 minutes at most, which is how long
+  Sunshine takes it. After that it locks as always. Home says so to the guard (`Ask::Pairing`,
+  `PAIRS_WITHIN`). Super+L, Lock in the power menu and closing the lid lock it as before.
+- **A lock doesn't stop a pairing.** The lock screen doesn't show the PIN. Unlocked, the picker is
+  there again with the same one, or with what the machine offers if it was typed in meanwhile. If
+  somebody else signs in to unlock the device, the pairing stops.
+- **A pairing that is stopped is withdrawn from Sunshine** (`Moonlight::withdraw`), and so is any
+  that is left when a new one begins, as after a restart in the middle of one. It is a request for
+  `/pair` with the `uniqueid` and nothing else: Sunshine since v2026.906 gives up the pairing then.
+  v2026.516 and v2025.924 answer that they don't understand it, and let a new pairing take the
+  place of the old.
+- Moonlight on other devices uses the same `uniqueid`. If two devices pair with one Sunshine at the
+  same time, the second ends the first's attempt, where it was refused before.
+
+**Checked on a build host:** the tests, with a stand-in for Sunshine that takes the requests. Not
+yet with a real Sunshine, nor on the device.
 
 ## Open questions
 

@@ -20,6 +20,10 @@ pub const LOCK_CHOICES: [u32; 6] = [5, 15, 30, 60, 15 * 60, 30 * 60];
 /// The choice of a device on which nobody has made one.
 pub const LOCKS_FIRST: u32 = 15;
 
+/// While a code waits to be entered somewhere else, the device stays open this long at most.
+/// Sunshine takes a code for as long (docs/decisions.md D42).
+pub const PAIRS_WITHIN: Duration = Duration::from_secs(5 * 60);
+
 /// Where it listens, below the directory for what runs: /run on the device.
 pub fn socket(run: &Path) -> PathBuf {
     run.join("sunday-guard/home")
@@ -84,6 +88,9 @@ pub enum Ask {
     PowerOff,
     /// Lock after nobody has used the device for this many seconds, one of `LOCK_CHOICES`.
     LockAfter(u32),
+    /// Whether the screen shows something that a person has to enter or do somewhere else, such
+    /// as a pairing code. The device then doesn't lock itself, for `PAIRS_WITHIN` at most.
+    Pairing(bool),
     /// Ask for a powerwash at the next start, then restart. Nothing is erased unless somebody
     /// at the keyboard confirms it then (docs/decisions.md D15).
     Powerwash,
@@ -168,10 +175,11 @@ mod tests {
         say(&mut lines, &Ask::Install).unwrap();
         say(&mut lines, &Say::Installed).unwrap();
         say(&mut lines, &Say::InstallFailed("no disk".into())).unwrap();
+        say(&mut lines, &Ask::Pairing(true)).unwrap();
         let lines = String::from_utf8(lines).unwrap();
         assert_eq!(
             lines,
-            "{\"owned\":true}\n\"power_off\"\n{\"lock_after\":15}\n\"save_report\"\n{\"failed\":{\"what\":\"sleep\",\"why\":\"two\\nlines\"}}\n{\"report_failed\":\"full\"}\n\"install\"\n\"installed\"\n{\"install_failed\":\"no disk\"}\n"
+            "{\"owned\":true}\n\"power_off\"\n{\"lock_after\":15}\n\"save_report\"\n{\"failed\":{\"what\":\"sleep\",\"why\":\"two\\nlines\"}}\n{\"report_failed\":\"full\"}\n\"install\"\n\"installed\"\n{\"install_failed\":\"no disk\"}\n{\"pairing\":true}\n"
         );
         assert_eq!(serde_json::from_str::<Ask>(lines.lines().next().unwrap()).unwrap(), Ask::Owned(true));
     }

@@ -72,7 +72,7 @@ pub fn start() -> impl Stream<Item = Event> {
     let (events, stream) = unbounded();
     let (sender, commands) = mpsc::channel();
     let state_directory = environment::state_directory();
-    let games = Games { state_directory, program: moonlight::PROGRAM.into(), events, jobs: Arc::default() };
+    let games = Games { state_directory, program: moonlight::PROGRAM.into(), events, jobs: Arc::default(), one_pairing: Arc::default() };
     spawn("games", move || games.run(Handle(sender), &commands));
     stream
 }
@@ -112,6 +112,9 @@ struct Games {
     program: PathBuf,
     events: UnboundedSender<Event>,
     jobs: Arc<Mutex<HashMap<u64, Arc<Job>>>>,
+    /// Held from before a pairing until Sunshine knows of it no more: what withdraws one must
+    /// not reach the next.
+    one_pairing: Arc<Mutex<()>>,
 }
 
 impl Games {
@@ -155,6 +158,14 @@ impl Games {
         if let Err(why) = moonlight::set_paired(&moonlight.keys, machine, false) {
             return failed(why, false);
         }
+        let _one = self.one_pairing.lock().expect("no thread panics with it");
+        if work.is_cancelled() {
+            return None;
+        }
+        // One may be left from before the device was started again.
+        if let Err(why) = moonlight.withdraw() {
+            return failed(why, false);
+        }
         self.tell(Event::Pairing(job));
         let child = match moonlight.pair(pin) {
             Ok(child) => child,
@@ -170,6 +181,10 @@ impl Games {
         }
         let ended = moonlight::ended(child, None);
         if work.is_cancelled() {
+            // The next pairing does it again, so this one may fail.
+            if let Err(why) = moonlight.withdraw() {
+                log::warn!("withdrawing the pairing with {machine}: {why}");
+            }
             return None;
         }
         log::info!("pairing with {machine}: {ended:?}");
@@ -200,7 +215,7 @@ mod tests {
     use sunday_kit::testing::temporary_directory;
 
     use super::*;
-    use crate::moonlight::tests::stand_in;
+    use crate::moonlight::tests::{stand_in, sunshine};
 
     /// A thread with a stand-in for moonlight. Pairing writes a file that `list` then needs.
     fn games(name: &str, pair: &str) -> (Handle, UnboundedReceiver<Event>, PathBuf) {
@@ -214,7 +229,7 @@ esac"#
         let (events, stream) = unbounded();
         let (sender, commands) = mpsc::channel();
         let state_directory = temporary_directory(&format!("{name}-state"));
-        let games = Games { state_directory: state_directory.clone(), program: stand_in.program, events, jobs: Arc::default() };
+        let games = Games { state_directory: state_directory.clone(), program: stand_in.program, events, jobs: Arc::default(), one_pairing: Arc::default() };
         thread::spawn(move || games.run(Handle(sender), &commands));
         let mut stream = stream;
         let Some(Event::Ready(handle)) = next(&mut stream) else { panic!("it says it is ready") };
@@ -233,9 +248,8 @@ esac"#
         }
     }
 
-    fn look(job: u64, pair: bool) -> Command {
-        let sunshine = Sunshine { address: "192.168.1.20".into(), port: 47989 };
-        Command::Look { job, machine: "studio".into(), sunshine, email: "ada@example.com".into(), pin: "0042".into(), pair }
+    fn look(job: u64, pair: bool, sunshine: &Sunshine) -> Command {
+        Command::Look { job, machine: "studio".into(), sunshine: sunshine.clone(), email: "ada@example.com".into(), pin: "0042".into(), pair }
     }
 
     fn apps(event: Option<Event>) -> Result<Vec<String>, Failed> {
@@ -245,28 +259,30 @@ esac"#
 
     #[test]
     fn pairs_once_then_lists() {
+        let (sunshine, _requests) = sunshine();
         let (handle, mut events, state) = games("games-pair", r#"echo "PIN $3"; touch "$(dirname "$0")/paired""#);
-        handle.send(look(1, false));
+        handle.send(look(1, false, &sunshine));
         assert_eq!(next(&mut events), Some(Event::Pairing(1)));
         assert_eq!(apps(next(&mut events)), Ok(vec!["Desktop".to_owned()]));
         let keys = moonlight::keys(&state, "ada@example.com");
         assert!(moonlight::paired(&keys).unwrap().contains("studio"));
 
         // Paired now, so it only lists.
-        handle.send(look(2, false));
+        handle.send(look(2, false, &sunshine));
         assert_eq!(apps(next(&mut events)), Ok(vec!["Desktop".to_owned()]));
     }
 
     #[test]
     fn a_pairing_that_fails_says_why() {
+        let (sunshine, _requests) = sunshine();
         let (handle, mut events, _) = games("games-wrong", "echo 'Failed to pair to server: wrong PIN' >&2");
-        handle.send(look(1, false));
+        handle.send(look(1, false, &sunshine));
         assert_eq!(next(&mut events), Some(Event::Pairing(1)));
         assert_eq!(apps(next(&mut events)), Err(Failed { why: "Failed to pair to server: wrong PIN".into(), was_paired: false }));
 
         // Nothing said, and still not paired.
         let (handle, mut events, _) = games("games-silent", "true");
-        handle.send(look(1, false));
+        handle.send(look(1, false, &sunshine));
         next(&mut events);
         let failed = apps(next(&mut events)).unwrap_err();
         assert_eq!(failed.why, "Pairing didn't work: You must pair with the PC first");
@@ -274,22 +290,35 @@ esac"#
 
     #[test]
     fn sunshine_that_forgot_is_said() {
+        let (sunshine, _requests) = sunshine();
         let (handle, mut events, state) = games("games-forgot", "true");
         moonlight::set_paired(&moonlight::keys(&state, "ada@example.com"), "studio", true).unwrap();
-        handle.send(look(1, false));
+        handle.send(look(1, false, &sunshine));
         assert_eq!(apps(next(&mut events)), Err(Failed { why: "You must pair with the PC first".into(), was_paired: true }));
     }
 
     #[test]
     fn pairing_can_be_cancelled() {
+        let (sunshine, requests) = sunshine();
         let (handle, mut events, _) = games("games-cancel", "exec sleep 60");
-        handle.send(look(1, false));
+        handle.send(look(1, false, &sunshine));
         assert_eq!(next(&mut events), Some(Event::Pairing(1)));
+        assert_eq!(requests.try_iter().count(), 1, "one that may be left is withdrawn");
         handle.send(Command::Cancel(1));
         // The next one is heard, and nothing about the first.
-        handle.send(look(2, true));
+        handle.send(look(2, true, &sunshine));
         assert_eq!(next(&mut events), Some(Event::Pairing(2)));
+        assert_eq!(requests.try_iter().count(), 2, "the first was withdrawn before the second began");
         handle.send(Command::Cancel(2));
         handle.send(Command::Cancel(7));
+    }
+
+    #[test]
+    fn sunshine_that_isnt_there_is_said() {
+        let (handle, mut events, _) = games("games-gone", "true");
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+        handle.send(look(1, false, &Sunshine { address: "127.0.0.1".into(), port }));
+        let failed = apps(next(&mut events)).unwrap_err();
+        assert!(failed.why.starts_with("Sunshine doesn't answer"), "{failed:?}");
     }
 }

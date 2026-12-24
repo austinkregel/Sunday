@@ -173,6 +173,8 @@ pub struct Model {
     jobs: u64,
     /// The work that the picker waited for last. It is cancelled once the picker doesn't.
     waiting: Option<u64>,
+    /// The guard has heard that a pairing code is on the screen, and keeps the device open.
+    pairing: bool,
     /// Commands the worker hasn't heard yet. Until it has, what it reports is about
     /// something the person has already moved on from.
     unheard: usize,
@@ -236,6 +238,7 @@ impl Model {
             games: None,
             jobs: 0,
             waiting: None,
+            pairing: false,
             unheard: 0,
             volume,
             volume_until: None,
@@ -527,8 +530,8 @@ impl Model {
 
     /// Puts what the screen shows in order after a change.
     fn settle(&mut self) {
-        // The machine or the account is gone that it was about.
-        if matches!(self.desk.sheet, Some(Sheet::Open { .. })) && self.wifi.screen().is_none() && self.picked().is_none() {
+        // The machine or the account is gone that it was about. Behind the lock screen it waits.
+        if matches!(self.desk.sheet, Some(Sheet::Open { .. })) && !self.locked_screen() && self.wifi.screen().is_none() && self.picked().is_none() {
             self.desk.sheet = None;
         }
         // Nobody waits for that work any more: pairing would go on until somebody typed the PIN.
@@ -541,6 +544,10 @@ impl Model {
             self.games.as_ref().expect("work was given to it").send(games::Command::Cancel(job));
         }
         self.waiting = waited;
+        let pairing = matches!(&self.desk.sheet, Some(Sheet::Open { game: Game::Pairing { .. }, .. }));
+        if std::mem::replace(&mut self.pairing, pairing) != pairing {
+            self.lock.ask(Ask::Pairing(pairing));
+        }
         // Settings belong to whoever signed in, and only while they are in.
         if !matches!(self.phase, Phase::Home { .. }) {
             self.settings = None;
@@ -735,7 +742,11 @@ impl Model {
 
     pub fn hear_guard(&mut self, event: guard::Event, now: Now) {
         match event {
-            guard::Event::Here(handle) => self.lock.begin(handle),
+            guard::Event::Here(handle) => {
+                self.lock.begin(handle);
+                // It knows of no code yet.
+                self.pairing = false;
+            }
             guard::Event::Gone(why) => {
                 if self.report == Report::Saving {
                     self.report = Report::Failed(format!("Sunday's guard ended before it was done: {why}"));
@@ -785,9 +796,11 @@ impl Model {
         self.tick(now);
     }
 
-    /// The device is locked, so whatever was open on the screen goes away.
+    /// The device is locked, so whatever was open on the screen goes away. Only a picker that
+    /// waits for a game is still there afterwards: somebody may be entering its code right now.
     fn cover(&mut self) {
-        (self.lock.menu, self.zones.ask, self.desk.sheet, self.beneath, self.focus) = (None, None, None, None, None);
+        (self.lock.menu, self.zones.ask, self.beneath, self.focus) = (None, None, None, None);
+        self.desk.sheet = self.desk.sheet.take().filter(|sheet| matches!(sheet, Sheet::Open { game, .. } if game.job().is_some()));
         while self.wifi.screen().is_some() && self.wifi.can_close() {
             self.wifi.back();
         }
@@ -1216,6 +1229,7 @@ impl Model {
     }
 
     pub fn hear_games(&mut self, event: games::Event, now: Now) {
+        let open = self.signed_in();
         let Some(Sheet::Open { game, .. }) = &mut self.desk.sheet else {
             if let games::Event::Ready(handle) = event {
                 self.games = Some(handle);
@@ -1240,7 +1254,7 @@ impl Model {
                         Err(games::Failed { why, was_paired }) => Game::Failed { why, was_paired },
                     };
                     // What there is to choose from is the next thing.
-                    if matches!(game, Game::Apps { apps, .. } if !apps.is_empty()) && self.focus != Some(Control::Choice(Kind::Terminal)) {
+                    if open && matches!(game, Game::Apps { apps, .. } if !apps.is_empty()) && self.focus != Some(Control::Choice(Kind::Terminal)) {
                         self.focus = Some(Control::Apps);
                     }
                 }
@@ -2017,6 +2031,57 @@ mod tests {
         m.press(Control::Cancel);
         assert!(matches!(games.try_recv(), Ok(games::Command::Cancel(_))));
         assert_eq!(m.sheet(), None);
+    }
+
+    #[test]
+    fn a_pairing_outlives_the_lock() {
+        let (mut m, _sessions, games) = gaming(streams("studio", false));
+        let (worker, _commands) = test_handle();
+        m.hear(Event::Ready(worker), now());
+        let (handle, asked) = guard::test_handle();
+        m.hear_guard(guard::Event::Here(handle), now());
+        assert_eq!(asked.try_recv(), Ok(Ask::Owned(true)));
+        m.press_in(Press::Button("studio".into(), RowButton::Game));
+        let (job, pin, _) = looked(&games);
+        assert!(asked.try_recv().is_err(), "there is no code yet");
+        m.hear_games(games::Event::Pairing(job), now());
+        assert_eq!(asked.try_recv(), Ok(Ask::Pairing(true)));
+
+        // A guard that was started again hears it again.
+        let (handle, asked) = guard::test_handle();
+        m.hear_guard(guard::Event::Here(handle), now());
+        assert_eq!((asked.try_recv(), asked.try_recv()), (Ok(Ask::Owned(true)), Ok(Ask::Pairing(true))));
+
+        said(&mut m, Say::Locked(true));
+        assert_eq!((m.sheet(), m.focus), (None, None), "the lock screen doesn't show it");
+        assert!(games.try_recv().is_err(), "it goes on");
+        said(&mut m, Say::Locked(false));
+        assert!(matches!(m.sheet(), Some(Sheet::Open { game: Game::Pairing { pin: shown, .. }, .. }) if *shown == pin), "the same code");
+        assert_eq!(m.focus, Some(Control::Choice(Kind::Game)));
+
+        // The code is entered while it is locked.
+        said(&mut m, Say::Locked(true));
+        m.hear_games(games::Event::Apps { job, keys: "/k".into(), result: Ok(vec!["Desktop".into()]) }, now());
+        assert_eq!((asked.try_recv(), m.focus), (Ok(Ask::Pairing(false)), None));
+        said(&mut m, Say::Locked(false));
+        assert!(matches!(m.sheet(), Some(Sheet::Open { game: Game::Apps { .. }, .. })));
+    }
+
+    #[test]
+    fn a_pairing_ends_with_who_asked_for_it() {
+        let (mut m, _sessions, games) = gaming(streams("studio", false));
+        let (worker, _commands) = test_handle();
+        m.hear(Event::Ready(worker), now());
+        m.press_in(Press::Button("studio".into(), RowButton::Game));
+        let (job, ..) = looked(&games);
+        m.hear_games(games::Event::Pairing(job), now());
+        said(&mut m, Say::Locked(true));
+        assert!(games.try_recv().is_err());
+        // Somebody else signs in to unlock it.
+        m.phase = Phase::Email { typed: String::new(), problem: None };
+        m.tick(now());
+        assert_eq!(games.try_recv(), Ok(games::Command::Cancel(job)));
+        assert_eq!(m.desk.sheet, None);
     }
 
     #[test]

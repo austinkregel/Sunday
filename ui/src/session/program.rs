@@ -21,6 +21,7 @@ use sunday_kit::unsaved;
 use super::control::Control;
 use super::{Open, Order, Report, State, console, key};
 use crate::moonlight::{self, Moonlight};
+use crate::sound;
 use crate::threads::AbortOnPanic;
 
 const REBASE: &str = "rebase";
@@ -39,6 +40,11 @@ pub fn run(slot: u8, listener: UnixListener, home: UnixStream, open: Open) {
         Open::Game(stream) => {
             let moonlight = Moonlight::new(stream.keys.clone(), stream.sunshine.clone());
             cage.arg(moonlight::PROGRAM).args(moonlight.stream(&stream.app));
+            // The card whose volume Home sets. A game can go on without its sound.
+            match sound::card() {
+                Ok(card) => _ = cage.env(sound::CARD_VAR, card.to_string()),
+                Err(why) => log::error!("a game without sound: {why}"),
+            }
             false
         }
         Open::Terminal(_) => unreachable!("connect.rs opens terminals"),

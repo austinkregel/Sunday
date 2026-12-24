@@ -2181,6 +2181,21 @@ under systemd 255; the right scale for a real 27" 2560x1440 monitor; the install
 NVMe and a SATA disk. **To verify on the device:** the Framework 13 still gets 1.5 (its EDID's
 size in millimetres is assumed to be the panel's 285x190), and starting on a console.
 
+## D48: Which sound card plays (2026-12-24)
+
+Home and Moonlight played on ALSA's first card, and Home set its `Master` (D31). In many computers
+the first card is the graphics card's, which plays to screens only and has no volume. So
+`ui/src/sound.rs` now looks, each time, for the first card with a `Master`, or else for the first
+with any playback volume, and sets all of those. Cards on USB have no `Master`; that includes the
+sound chips of many desktop boards. Moonlight gets the same card in `ALSA_CARD`.
+
+**Not covered:** sound through HDMI or DisplayPort, and choosing the output in Settings.
+
+**PROVEN (2026-12-24):** a desktop with both kinds: its graphics card comes first and has only HDMI
+outputs, and its USB sound chip has `Speaker` and `Front Headphone`, and no `Master`
+(`/proc/asound`). **To verify:** the Framework 13 still plays as before, and playing on such a USB
+chip.
+
 ## Open questions
 
 - **Rust GUI toolkit:** decided, iced (D7). Still to show: displaying `on_rgba` frames

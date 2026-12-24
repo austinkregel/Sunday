@@ -3,11 +3,17 @@
 # OUTPUT into the folder DIR (docs/decisions.md D40). A release publishes them beside the image,
 # and an installed computer takes them from the newest published release:
 #
+# For the Framework 13:
+#
 #   sunday_VERSION_UUID.root.xz   the root file system, for the empty root slot; UUID is the
 #                                 partition UUID the slot gets, which the entries name
 #   sunday_VERSION.bzImage        the kernel, for the ESP
 #   sunday_VERSION.conf           the boot entry, and powerwash_VERSION.conf for a powerwash
 #                                 (rootfs-overlay/usr/libexec/sunday-boot-entries)
+#
+# Another board's have names of their own, such as sunday-pc_VERSION.bzImage, so that a computer only
+# finds the updates that are for it (D49). The names are those the image itself looks for
+# (/usr/lib/sysupdate.d).
 #
 # VERSION is the image's own (IMAGE_VERSION in its os-release). Each run picks a new UUID.
 set -euo pipefail
@@ -33,11 +39,22 @@ slot=$((1024 * 1024 * 1024))
 size=$(stat -c %s "$root")
 [ "$size" -le "$slot" ] || die "$root is $size bytes, more than a root slot's $slot"
 
+# "sunday", or "sunday-pc": what comes before the version in the names the image looks for
+wanted=$(cat "$out/target/usr/lib/sysupdate.d/"*.transfer | sed -nE '/^\[Source\]$/,/^\[Target\]$/s/^MatchPattern=//p')
+board=$(printf '%s\n' "$wanted" | sed -nE 's/^sunday([a-z0-9-]*)_@v\.bzImage$/\1/p')
+[ "$wanted" = "sunday${board}_@v_@u.root.xz
+sunday${board}_@v.bzImage
+powerwash${board}_@v.conf
+sunday${board}_@v.conf" ] || die "the image looks for other files than these: $wanted"
+
 uuid=$(cat /proc/sys/kernel/random/uuid)
 "$sunday/board/common/rootfs-overlay/usr/libexec/sunday-boot-entries" "$dir" "$uuid" "$version"
-cp "$kernel" "$dir/sunday_$version.bzImage"
+if [ -n "$board" ]; then
+	for entry in sunday powerwash; do mv "$dir/${entry}_$version.conf" "$dir/$entry${board}_$version.conf"; done
+fi
+cp "$kernel" "$dir/sunday${board}_$version.bzImage"
 # erofs is compressed already; xz still takes it from 146 MB to 78 MB (D40).
-xz -9 -T0 -c "$root" > "$dir/sunday_${version}_$uuid.root.xz"
+xz -9 -T0 -c "$root" > "$dir/sunday${board}_${version}_$uuid.root.xz"
 
 echo "update-files: Sunday $version, its root at PARTUUID=$uuid"
 ls -l "$dir"

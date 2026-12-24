@@ -1,0 +1,6 @@
+# From https://api.github.com/repos/thesofproject/sof-bin/releases/tags/v2026.09.2
+sha256  5f7bc30b2b5c1e6b0da55a33fc44e2b7f56ae9b06952edcde614f51ef6b943e1  sof-bin-2026.09.2.tar.gz
+# Locally computed
+sha256  80169325f69cf8288ff225b590ca4bf2e8e2a15759076616fae0bfe2610427c9  LICENCE.Intel
+sha256  2f555210c0b94730febd427aa8377dc7d02fa89a00a3ce37766a131e5063b6b5  LICENCE.NXP
+sha256  be875f0d6e34398caae68e32b892c8ff55bc4ff5a977af3c595c7ae16364fc4e  Notice.NXP

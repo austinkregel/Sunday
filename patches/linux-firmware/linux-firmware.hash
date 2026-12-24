@@ -1,0 +1,6 @@
+# Licences of the firmware that external.mk adds, which Buildroot's own hash file doesn't have.
+# Locally computed
+sha256  a093c35cd98b92aad75435b20c18aafd3a55e6a9ea328ee5905ffd08789dbfcf  LICENSES/LICENCE.ca0132
+sha256  5bc52a8ad08b531ee17fb3c35b8f83c8649c9aecfb6ce7a7975ee62d840f4c9b  LICENSES/LICENCE.ti-tspa
+sha256  ff6e5ab98d3e3c50d9e750580059bc23a0663a5613659828d0536db44c38f4e0  LICENSES/LICENSE.cirrus
+sha256  f9689ba2640d61e7b4527ad84cbfa6a9f0ec11484e2c9f6b5500197e22c27ecd  LICENSES/LICENSE.r8169

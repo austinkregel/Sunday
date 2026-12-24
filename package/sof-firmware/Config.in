@@ -1,0 +1,10 @@
+config BR2_PACKAGE_SOF_FIRMWARE
+	bool "sof-firmware"
+	depends on BR2_x86_64
+	help
+	  Sound Open Firmware for the sound DSPs of Intel's laptops from
+	  about 2019 on, as the project releases it: signed by Intel, so
+	  it can't be built from source. The kernel drives them with
+	  CONFIG_SND_SOC_SOF_*.
+
+	  https://github.com/thesofproject/sof-bin

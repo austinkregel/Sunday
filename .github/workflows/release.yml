@@ -1,9 +1,9 @@
 name: Release
 
-# Builds the release image (README.md, "A release image"; decisions D33 to D35), checks it, and
-# collects what has to go with it, as a draft release that a person then publishes. It runs for
-# a tag v… and for nothing else: not for pull requests (D35). The tests of the programs are in
-# checks.yml, which has run for every commit on main.
+# Builds the release image for each board (README.md, "A release image"; decisions D33 to D35,
+# D49), checks it, and collects what has to go with it, as a draft release that a person then
+# publishes. It runs for a tag v… and for nothing else: not for pull requests (D35). The tests of
+# the programs are in checks.yml, which has run for every commit on main.
 on:
   push:
     tags: ['v*']
@@ -17,12 +17,19 @@ concurrency:
 
 jobs:
   build:
-    name: Image
+    name: Image (${{ matrix.board }})
     runs-on: ubuntu-24.04
     # The build alone took 2 h 31 min on these machines, without Rebase (D35).
     timeout-minutes: 355
-    outputs:
-      name: ${{ steps.name.outputs.name }}
+    strategy:
+      # The other board's logs are worth having. Without both there is no release (publish).
+      fail-fast: false
+      matrix:
+        include:
+          # `files`: what the names of the board's files start with. An update's come from the
+          # image itself (tools/update-files).
+          - { board: framework13, files: sunday }
+          - { board: pc, files: sunday-pc }
     steps:
       # All three lie where Rebase's native/Cargo.toml looks for them
       - uses: actions/checkout@v4
@@ -44,12 +51,6 @@ jobs:
           persist-credentials: false
           path: iced-code-editor
 
-      - name: Name
-        id: name
-        run: |
-          echo "name=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
-          echo "$GITHUB_REF_NAME"
-
       - name: Make room
         run: |
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift \
@@ -64,7 +65,7 @@ jobs:
           test ! -e local/server.env
           mkdir -p local
           ln -s "$GITHUB_WORKSPACE/rebase/native" local/rebase
-          tools/configure framework13 output-release release
+          tools/configure ${{ matrix.board }} output-release release
 
       - name: Build
         working-directory: buildroot/sunday
@@ -85,7 +86,7 @@ jobs:
           cp "$GITHUB_WORKSPACE/iced-code-editor/LICENSE" crate-licences/iced-code-editor/LICENSE
           # Buildroot doesn't save itself or this tree (legal-info's own warning), so a release
           # has them as one archive: Sunday as tagged, with the Buildroot it was built with.
-          prefix=sunday-${{ steps.name.outputs.name }}
+          prefix=sunday-$GITHUB_REF_NAME
           git archive --prefix="$prefix/" -o sunday.tar HEAD
           git -C buildroot archive --prefix="$prefix/buildroot/" -o "$PWD/buildroot.tar" HEAD
           tar --concatenate -f sunday.tar buildroot.tar
@@ -101,7 +102,7 @@ jobs:
       - name: Put the release together
         working-directory: buildroot/sunday
         run: |
-          name=sunday-${{ steps.name.outputs.name }}
+          name=${{ matrix.files }}-$GITHUB_REF_NAME
           mkdir release
           {
             echo "sunday $(git rev-parse HEAD)"
@@ -112,7 +113,8 @@ jobs:
           cp output-release/images/sunday.img.gz "release/$name.img.gz"
           # What installed computers update from (D40)
           tools/update-files output-release release
-          mv sunday.tar.gz "release/$name-source.tar.gz"
+          # Sunday and Buildroot are the same for every board, so one of them brings the archive.
+          if [ ${{ matrix.board }} = framework13 ]; then mv sunday.tar.gz "release/$name-source.tar.gz"; fi
           tar -cf "release/$name-sources.tar" -C output-release/legal-info sources
           tar -cf "release/$name-host-sources.tar" -C output-release/legal-info host-sources
           tar -czf "release/$name-licences.tar.gz" versions.txt crate-licences \
@@ -123,8 +125,9 @@ jobs:
             echo "$f $size"
             [ "$size" -lt 2147483648 ] || { echo "$f is too big for a release" >&2; exit 1; }
           done
-          # The publish job signs it. Binary mode, as systemd-sysupdate's manual asks.
-          (cd release && sha256sum --binary * > SHA256SUMS && cat SHA256SUMS)
+          # The publish job joins the boards' and signs that. Binary mode, as systemd-sysupdate's
+          # manual asks.
+          (cd release && sha256sum --binary * > SHA256SUMS.${{ matrix.board }} && cat SHA256SUMS.${{ matrix.board }})
           cat versions.txt
 
       - name: Time and room
@@ -139,16 +142,16 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: logs
+          name: logs-${{ matrix.board }}
           path: |
             buildroot/sunday/build-time.log
             buildroot/sunday/build.log
             buildroot/sunday/legal-info.log
             buildroot/sunday/versions.txt
-            buildroot/sunday/release/SHA256SUMS
+            buildroot/sunday/release/SHA256SUMS.${{ matrix.board }}
       - uses: actions/upload-artifact@v4
         with:
-          name: release
+          name: release-${{ matrix.board }}
           path: buildroot/sunday/release
           compression-level: 0
 
@@ -161,7 +164,8 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: release
+          pattern: release-*
+          merge-multiple: true
           path: release
       # The keyring the image carries, to check the signature as a device will
       - uses: actions/checkout@v4
@@ -178,8 +182,15 @@ jobs:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: |
           [ -n "$RELEASE_SIGNING_KEY" ] || { echo "The secret RELEASE_SIGNING_KEY isn't set" >&2; exit 1; }
-          # What is signed is what the build job made
-          (cd release && sha256sum --check --strict SHA256SUMS)
+          # What is signed is what the build jobs made: every file is in one board's list, once.
+          (
+            cd release
+            cat SHA256SUMS.framework13 SHA256SUMS.pc > SHA256SUMS
+            rm SHA256SUMS.framework13 SHA256SUMS.pc
+            sha256sum --check --strict SHA256SUMS
+            sed 's/^[0-9a-f]* [ *]//' SHA256SUMS | sort > ../listed
+            find . -type f ! -name SHA256SUMS -printf '%P\n' | sort | diff ../listed -
+          )
           GNUPGHOME=$(mktemp -d)
           export GNUPGHOME
           trap 'gpgconf --kill all; rm -rf "$GNUPGHOME"' EXIT
@@ -191,14 +202,18 @@ jobs:
       - name: Make a draft release
         env:
           GH_TOKEN: ${{ github.token }}
-          NAME: ${{ needs.build.outputs.name }}
+          NAME: ${{ github.ref_name }}
         run: |
           cat > notes.md <<EOF
-          Sunday $NAME for the Framework 13 (12th-gen Intel).
+          Sunday $NAME
 
-          - \`sunday-$NAME.img.gz\`: the disk image. README.md says how to flash it.
+          - \`sunday-$NAME.img.gz\`: the disk image for the Framework 13 (12th-gen Intel).
+          - \`sunday-pc-$NAME.img.gz\`: the disk image for other PCs with Intel graphics from 2013 on or AMD graphics. **Experimental:** it hasn't been tried on every kind of hardware, and NVIDIA graphics don't work yet.
+          - README.md says how to flash them.
           - The image names no server: the device asks for its compute-agent-server the first time it starts.
           - There is no console login, and root can't log in.
+          The files that start with \`sunday-pc\` or \`powerwash-pc\` belong to the image for PCs, and the others to the Framework 13's.
+
           - \`-licences.tar.gz\`: the licences of everything in the image, with Buildroot's manifests and the versions it was built from.
           - \`-sources.tar\` and \`-host-sources.tar\`: the sources of the programs in the image and of the tools that built it, as Buildroot saved them.
           - \`-source.tar.gz\`: Sunday as tagged, with Buildroot.

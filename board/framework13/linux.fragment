@@ -1,51 +1,4 @@
-# Booted directly by systemd-boot as an EFI executable
-CONFIG_EFI=y
-CONFIG_EFI_STUB=y
-# Built in, not a module: powerwash requests travel in an EFI variable
-# (FactoryResetRequest), read by systemd's factory-reset generator at early boot
-CONFIG_EFIVAR_FS=y
-
-# There is no initramfs: the kernel mounts the root filesystem itself
-# (root=PARTUUID=...), so everything on that path is built in
-CONFIG_EROFS_FS=y
-CONFIG_EROFS_FS_ZIP=y
-CONFIG_EXT4_FS=y
-CONFIG_VFAT_FS=y
-CONFIG_NLS_CODEPAGE_437=y
-CONFIG_NLS_ISO8859_1=y
-CONFIG_BLK_DEV_NVME=y
-CONFIG_SCSI=y
-CONFIG_BLK_DEV_SD=y
-CONFIG_USB_XHCI_HCD=y
-CONFIG_USB_XHCI_PCI=y
-CONFIG_USB_STORAGE=y
-CONFIG_USB_UAS=y
-
-# Console on the EFI framebuffer until i915 takes over
-CONFIG_DRM=y
-CONFIG_DRM_SIMPLEDRM=y
-CONFIG_SYSFB_SIMPLEFB=y
-CONFIG_DRM_FBDEV_EMULATION=y
-CONFIG_FRAMEBUFFER_CONSOLE=y
-
-# Modules, loaded after switch-root so their firmware comes from the root filesystem
-CONFIG_MODULES=y
-CONFIG_DRM_I915=m
-CONFIG_RFKILL=y
-CONFIG_CFG80211=m
-CONFIG_MAC80211=m
-CONFIG_IWLWIFI=m
-CONFIG_IWLMVM=m
-
-# Sleep (docs/decisions.md D30). The firmware asks for s2idle: sleeping by idling deeply.
-# intel_idle knows the processor's deepest idle states. The PMC driver helps the chipset into
-# its own (S0ix) and counts the time spent there, which sunday-report shows. It needs the PMT
-# and VSEC drivers.
-CONFIG_INTEL_IDLE=y
-CONFIG_X86_PLATFORM_DEVICES=y
-CONFIG_INTEL_VSEC=y
-CONFIG_INTEL_PMT_TELEMETRY=y
-CONFIG_INTEL_PMC_CORE=y
+# What only the Framework 13 (12th-gen Intel) needs, beside board/common/linux.fragment.
 
 # CPU microcode, applied at early boot. With no initramfs it is built into the
 # kernel: the early loader looks up intel-ucode/<family>-<model>-<stepping>
@@ -54,9 +7,6 @@ CONFIG_INTEL_PMC_CORE=y
 # BR_BINARIES_DIR to the kernel build; a missing file fails the build.
 CONFIG_EXTRA_FIRMWARE="intel-ucode/06-9a-03"
 CONFIG_EXTRA_FIRMWARE_DIR="${BR_BINARIES_DIR}"
-
-# No booting another kernel from the running system (docs/decisions.md D15, H6)
-# CONFIG_KEXEC is not set
 
 # HD-audio codec drivers. snd-hda-intel is built in, so the codec drivers must
 # be too (sound/hda/codecs/Kconfig); without any, every codec fails to bind and
@@ -69,18 +19,6 @@ CONFIG_SND_HDA_CODEC_HDMI=y
 CONFIG_SND_HDA_CODEC_SIGMATEL=y
 # This device has no Realtek codec (D17, fourth boot); removed by user decision.
 # CONFIG_SND_HDA_CODEC_REALTEK is not set
-
-# Debug option from the arch default config: it logs "used greatest stack depth"
-# at info level whenever a task sets a new low, which the console then draws
-# over whatever VT is in front (docs/decisions.md D15)
-# CONFIG_DEBUG_STACK_USAGE is not set
-
-# Console font: Terminus 16x32, built in (user decision, docs/decisions.md D21).
-# On the 2256x1504 panel this gives 141x47 characters instead of 282x94 with
-# the default 8x16. The boot entries select it with fbcon=font:TER16x32.
-CONFIG_FONTS=y
-CONFIG_FONT_8x16=y
-CONFIG_FONT_TER16x32=y
 
 # The built-in touchpad (PIXA3854, an HID-over-I2C device) and the chain it needs:
 # its I2C controllers are PCI functions 8086:51e8 and 51e9 (MFD_INTEL_LPSS_PCI and
@@ -95,28 +33,6 @@ CONFIG_PINCTRL_TIGERLAKE=y
 CONFIG_I2C_HID_ACPI=y
 CONFIG_HID_MULTITOUCH=y
 
-# Bluetooth (docs/decisions.md D43). The AX210's Bluetooth half is a USB device, which btusb
-# drives with Intel's firmware. A module, so that its firmware comes from the root filesystem.
-# BlueZ hands what a gamepad sends to the kernel through UHID.
-CONFIG_BT=m
-CONFIG_BT_BREDR=y
-CONFIG_BT_LE=y
-CONFIG_BT_HCIBTUSB=m
+# Its Bluetooth is Intel's, so btusb needs none of the others (D43)
 # CONFIG_BT_HCIBTUSB_BCM is not set
 # CONFIG_BT_HCIBTUSB_RTL is not set
-CONFIG_UHID=y
-
-# Gamepads, over Bluetooth and USB, with rumble (D43). hid-microsoft is Xbox over Bluetooth,
-# xpad is Xbox over USB. hid-playstation needs the multicolour LEDs of its light bar.
-CONFIG_LEDS_CLASS_MULTICOLOR=y
-CONFIG_HID_PLAYSTATION=m
-CONFIG_PLAYSTATION_FF=y
-CONFIG_HID_MICROSOFT=y
-CONFIG_HID_NINTENDO=m
-CONFIG_NINTENDO_FF=y
-CONFIG_HID_STEAM=m
-CONFIG_STEAM_FF=y
-CONFIG_SONY_FF=y
-CONFIG_JOYSTICK_XPAD=m
-CONFIG_JOYSTICK_XPAD_FF=y
-CONFIG_JOYSTICK_XPAD_LEDS=y

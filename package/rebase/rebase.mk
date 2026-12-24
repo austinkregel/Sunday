@@ -46,7 +46,7 @@ REBASE_POST_RSYNC_HOOKS += REBASE_VENDOR_CRATES
 
 # Home offers Rebase. A build folder from before that has a configuration without it.
 ifeq ($(BR2_PACKAGE_SUNDAY_UI)-$(BR2_PACKAGE_REBASE)-$(BR_BUILDING),y--y)
-$(error rebase: the configuration is out of date. Run the command with sunday_framework13_defconfig again (README.md))
+$(error rebase: the configuration is out of date. Run tools/configure again (README.md))
 endif
 
 # Make reads this file for every target, also before anyone has made the link, so it is

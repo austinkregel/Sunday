@@ -159,7 +159,7 @@ mod tests {
 
     #[test]
     fn every_sound_is_in_the_image() {
-        let theme = concat!(env!("CARGO_MANIFEST_DIR"), "/../board/framework13/rootfs-overlay", "/usr/share/sounds/chime/stereo");
+        let theme = concat!(env!("CARGO_MANIFEST_DIR"), "/../board/common/rootfs-overlay", "/usr/share/sounds/chime/stereo");
         use Cue::*;
         for cue in [
             ChargerConnected, ChargerDisconnected, BatteryLow, BatteryCritical, NetworkThere, NetworkLost, JoinFailed, ServerLost, ServerBack, SignedIn, SignInFailed,

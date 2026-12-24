@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 /// The disk Sunday would be installed on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Disk {
-    /// "nvme0n1"
+    /// "nvme0n1", or "sda"
     pub name: String,
     /// What its maker calls it, if it says.
     pub model: Option<String>,
@@ -16,9 +16,9 @@ pub struct Disk {
 }
 
 impl Disk {
-    /// "Example SSD 1000GB (1 TB)", or "the NVMe disk (1 TB)" for one that doesn't say.
+    /// "Example SSD 1000GB (1 TB)", or "the internal disk (1 TB)" for one that doesn't say.
     pub fn described(&self) -> String {
-        let what = self.model.as_deref().map_or_else(|| "the NVMe disk".to_owned(), str::to_owned);
+        let what = self.model.as_deref().map_or_else(|| "the internal disk".to_owned(), str::to_owned);
         format!("{what} ({})", size(self.bytes))
     }
 }
@@ -62,8 +62,8 @@ pub fn target() -> Result<Disk, String> {
     find(Path::new("/sys"), device)
 }
 
-/// The computer's NVMe disk, which isn't the one `root` (major, minor) is on. The Framework 13
-/// has one slot for it, so with none or several Sunday says so rather than choosing.
+/// The computer's internal disk, NVMe or SATA, which isn't the one `root` (major, minor) is on.
+/// With none or several Sunday says so rather than choosing.
 pub fn find(sys: &Path, root: (u32, u32)) -> Result<Disk, String> {
     let partition = sys.join(format!("dev/block/{}:{}", root.0, root.1));
     let partition = fs::canonicalize(&partition).map_err(|e| format!("Sunday can't tell which disk it runs from: {}: {e}", partition.display()))?;
@@ -74,15 +74,15 @@ pub fn find(sys: &Path, root: (u32, u32)) -> Result<Disk, String> {
     for entry in entries {
         let entry = entry.map_err(|e| format!("Sunday can't list the disks: {}: {e}", blocks.display()))?;
         let name = entry.file_name().to_string_lossy().into_owned();
-        if nvme_disk(&name) {
+        if nvme_disk(&name) || (scsi_disk(&name) && internal(&entry.path())?) {
             names.push(name);
         }
     }
     names.sort();
     let name = match names.as_slice() {
-        [] => return Err("This computer has no NVMe disk to install Sunday on.".to_owned()),
+        [] => return Err("This computer has no internal disk to install Sunday on.".to_owned()),
         [one] => one.clone(),
-        several => return Err(format!("This computer has {} NVMe disks, and Sunday doesn't choose between them.", several.len())),
+        several => return Err(format!("This computer has {} internal disks, and Sunday doesn't choose between them.", several.len())),
     };
     if runs_from.as_deref() == Some(name.as_str()) {
         return Err("Sunday runs from this computer's disk.".to_owned());
@@ -99,6 +99,18 @@ fn nvme_disk(name: &str) -> bool {
     let Some(rest) = name.strip_prefix("nvme") else { return false };
     let Some((controller, namespace)) = rest.split_once('n') else { return false };
     !controller.is_empty() && controller.bytes().all(|b| b.is_ascii_digit()) && !namespace.is_empty() && namespace.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// "sda", as the kernel names SATA disks, and USB ones too
+fn scsi_disk(name: &str) -> bool {
+    name.strip_prefix("sd").is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_lowercase()))
+}
+
+/// Whether an "sd" disk is built in: it isn't on USB, nor a medium that is taken out.
+fn internal(disk: &Path) -> Result<bool, String> {
+    let device = fs::canonicalize(disk).map_err(|e| format!("Sunday can't tell where a disk is: {}: {e}", disk.display()))?;
+    let usb = device.components().any(|part| part.as_os_str().to_str().and_then(|name| name.strip_prefix("usb")).is_some_and(|bus| !bus.is_empty() && bus.bytes().all(|b| b.is_ascii_digit())));
+    Ok(!usb && read(&disk.join("removable"))? == "0")
 }
 
 fn read(path: &PathBuf) -> Result<String, String> {
@@ -128,15 +140,17 @@ mod tests {
     fn sys(name: &str, disks: &[(&str, u64, Option<&str>)]) -> PathBuf {
         let sys = temporary_directory(&format!("install-{name}"));
         let devices = sys.join("devices");
-        fs::create_dir_all(devices.join("usb/sda/sda2")).unwrap();
+        fs::create_dir_all(devices.join("usb1/sda/sda2")).unwrap();
+        fs::write(devices.join("usb1/sda/removable"), "0\n").unwrap();
         fs::create_dir_all(sys.join("dev/block")).unwrap();
         fs::create_dir_all(sys.join("block")).unwrap();
-        symlink(devices.join("usb/sda/sda2"), sys.join("dev/block/8:2")).unwrap();
-        symlink(devices.join("usb/sda"), sys.join("block/sda")).unwrap();
+        symlink(devices.join("usb1/sda/sda2"), sys.join("dev/block/8:2")).unwrap();
+        symlink(devices.join("usb1/sda"), sys.join("block/sda")).unwrap();
         for (name, sectors, model) in disks {
             let disk = devices.join("pci").join(name);
             fs::create_dir_all(disk.join(format!("{name}p1"))).unwrap();
             fs::create_dir_all(disk.join("device")).unwrap();
+            fs::write(disk.join("removable"), "0\n").unwrap();
             fs::write(disk.join("size"), format!("{sectors}\n")).unwrap();
             if let Some(model) = model {
                 fs::write(disk.join("device/model"), format!("{model}   \n")).unwrap();
@@ -154,14 +168,14 @@ mod tests {
         assert_eq!(disk, Disk { name: "nvme0n1".into(), model: Some("Example SSD 1000GB".into()), bytes: 1_953_525_168 * 512 });
         assert_eq!(disk.described(), "Example SSD 1000GB (1 TB)");
         let unnamed = sys("unnamed", &[("nvme0n1", 1_000_215_216, None)]);
-        assert_eq!(find(&unnamed, (8, 2)).unwrap().described(), "the NVMe disk (512 GB)");
+        assert_eq!(find(&unnamed, (8, 2)).unwrap().described(), "the internal disk (512 GB)");
     }
 
     #[test]
     fn says_why_there_is_none() {
-        assert_eq!(find(&sys("none", &[]), (8, 2)), Err("This computer has no NVMe disk to install Sunday on.".into()));
+        assert_eq!(find(&sys("none", &[]), (8, 2)), Err("This computer has no internal disk to install Sunday on.".into()));
         let two = sys("two", &[("nvme0n1", 100, None), ("nvme1n1", 100, None)]);
-        assert_eq!(find(&two, (8, 2)), Err("This computer has 2 NVMe disks, and Sunday doesn't choose between them.".into()));
+        assert_eq!(find(&two, (8, 2)), Err("This computer has 2 internal disks, and Sunday doesn't choose between them.".into()));
         // Started from the NVMe disk itself
         let installed = sys("installed", &[("nvme0n1", 100, None)]);
         assert_eq!(find(&installed, (259, 1)), Err("Sunday runs from this computer's disk.".into()));
@@ -169,7 +183,20 @@ mod tests {
     }
 
     #[test]
-    fn names_only_whole_nvme_disks() {
+    fn finds_a_sata_disk_beside_usb_ones() {
+        let one = sys("sata", &[("sdb", 1_953_525_168, Some("Example SATA"))]);
+        assert_eq!(find(&one, (8, 2)).unwrap().name, "sdb");
+        // A slot for cards isn't on USB in every computer, but its medium is taken out.
+        fs::write(one.join("block/sdb/removable"), "1\n").unwrap();
+        assert!(find(&one, (8, 2)).unwrap_err().contains("no internal disk"));
+        let both = sys("both", &[("nvme0n1", 100, None), ("sdb", 100, None)]);
+        assert!(find(&both, (8, 2)).unwrap_err().contains("has 2 internal disks"));
+    }
+
+    #[test]
+    fn names_only_whole_disks() {
+        assert!(scsi_disk("sda") && scsi_disk("sdab"));
+        assert!(!scsi_disk("sda1") && !scsi_disk("sd") && !scsi_disk("sr0") && !scsi_disk("nvme0n1"));
         assert!(nvme_disk("nvme0n1") && nvme_disk("nvme10n2"));
         assert!(!nvme_disk("nvme0n1p1") && !nvme_disk("nvme0") && !nvme_disk("sda") && !nvme_disk("nvmen1"));
     }

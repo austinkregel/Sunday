@@ -2698,8 +2698,8 @@ mod tests {
         assert_eq!((m.settings.as_ref().unwrap().asking, m.focus, &m.install.now), (None, Some(Control::Rows(Group::Device)), &Installing::Running));
         m.press_row(Item::Install);
         assert_eq!(m.settings.as_ref().unwrap().asking, None, "one at a time");
-        said(&mut m, Say::InstallFailed("this computer has no NVMe disk".into()));
-        assert_eq!(m.install.now, Installing::Failed("this computer has no NVMe disk".into()));
+        said(&mut m, Say::InstallFailed("this computer has no internal disk".into()));
+        assert_eq!(m.install.now, Installing::Failed("this computer has no internal disk".into()));
         m.press_row(Item::Install);
         m.typed("install".into());
         m.press(Control::Confirm);

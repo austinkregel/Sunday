@@ -85,7 +85,7 @@ pub fn checked(server: Server, state_directory: PathBuf) -> Access {
 pub fn scale() -> f32 {
     let raw = match std::env::var(SCALE_VAR) {
         Ok(v) => v,
-        Err(e) => panic!("{SCALE_VAR} must be set (1.5 on the Framework 13): {e}"),
+        Err(e) => panic!("{SCALE_VAR} must be set (`sunday-ui screen` works it out): {e}"),
     };
     match raw.parse::<f32>() {
         Ok(s) if s.is_finite() && s > 0.0 => s,

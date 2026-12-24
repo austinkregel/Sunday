@@ -21,9 +21,10 @@ and why, and it overrides anything else in the repo.
 | `configs/` | The build configuration in parts: `common.fragment`, one for each board, and `development.fragment` or `release.fragment` |
 | `board/common/` | What every image has: kernel fragment, disk layout, boot entries, root filesystem overlay, post-build and post-image scripts |
 | `board/framework13/` | What only the Framework 13 (12th-gen Intel) needs: its part of the kernel's configuration, and which firmware is kept |
+| `board/pc/` | The same for PCs in general, with Intel or AMD graphics (decisions D49) |
 | `tools/configure` | Sets up a build folder for a board (decisions D46) |
 | `package/` | Buildroot packages of our own: `sunday-ui` with its guard, Rebase (an editor for your machines), the mouse pointers they use, and moonlight-embedded for game streaming |
-| `patches/` | Our patches to Buildroot's packages, by package name |
+| `patches/` | Our patches to Buildroot's packages, and hashes of files they use, by package name |
 | `ui/` | `sunday-ui`, Sunday's own screens in Rust and iced, and `sunday-guard`, which locks the device and switches it off (see [ui/README.md](ui/README.md)) |
 | `tools/import-design-system` | Copies the design system's tokens and icons into `ui/kit/design/` |
 | `tools/dev-display` | A headless Wayland display, viewed over VNC, for running `sunday-ui` on a build host |
@@ -61,6 +62,9 @@ tools/configure framework13 output
 make -C output
 ```
 
+For a PC of another kind, with Intel graphics from 2013 on or AMD graphics, use `pc` and a folder of
+its own: `tools/configure pc output-pc`, then `make -C output-pc` (decisions D49).
+
 Run the second command again after a change to `configs/` or a `Config.in`: the build folder
 keeps the configuration it has.
 
@@ -83,8 +87,9 @@ make -C output-release
 `local/server.env` must not be there for a release: the image would name that server.
 
 GitHub builds the releases (`.github/workflows/release.yml`, decisions D35). Pushing a tag `v…`
-builds the image with Rebase's `main` and our editor's `trial`, checks it, and makes a draft
-release with the image, the licences and the sources. Publishing the draft is up to a person.
+builds an image for each board, with Rebase's `main` and our editor's `trial`, checks them, and
+makes a draft release with the images, the licences and the sources. Publishing the draft is up to
+a person.
 
 A release also has the update for computers Sunday is installed on, written by
 `tools/update-files`, and `SHA256SUMS.gpg`, the checksums signed with the release key (decisions
@@ -185,7 +190,7 @@ Sunday's own files are under the MIT licence ([LICENSE](LICENSE)), and so are th
 | Files | Licence |
 |---|---|
 | `buildroot/` | GPL 2 or later, and nothing of it is in this repository |
-| `patches/` | that of the program each patch is for (cage: MIT) |
+| `patches/` | Our patches to Buildroot's packages, and hashes of files they use, by package name |
 | `ui/kit/fonts/` | SIL Open Font License 1.1 and Bitstream Vera, beside the fonts |
 
 An image also has many programs of others in it, such as the kernel, under licences of their own.

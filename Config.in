@@ -1,4 +1,12 @@
+config BR2_SUNDAY_PC
+	bool "Drivers and firmware for PCs in general"
+	help
+	  For the image that isn't for one computer: the parts of Mesa and
+	  linux-firmware that Buildroot has no options for (external.mk,
+	  docs/decisions.md D49).
+
 source "$BR2_EXTERNAL_SUNDAY_PATH/package/adwaita-cursors/Config.in"
 source "$BR2_EXTERNAL_SUNDAY_PATH/package/moonlight-embedded/Config.in"
 source "$BR2_EXTERNAL_SUNDAY_PATH/package/rebase/Config.in"
+source "$BR2_EXTERNAL_SUNDAY_PATH/package/sof-firmware/Config.in"
 source "$BR2_EXTERNAL_SUNDAY_PATH/package/sunday-ui/Config.in"

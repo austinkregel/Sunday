@@ -172,8 +172,7 @@ partition would bring in systemd-gpt-auto's machine-ID-bound auto-mount rules.
 **On the NVMe (since 2026-12-21, D39), the root slots are 1 GiB each** (user decision). The
 installer lays the disk out from `rootfs-overlay/usr/lib/sunday/install.repart.d/`, in the same
 order and with the same names, and the data partition again comes from the first boot. The
-stick's slots stay 512 MiB: the stick is re-flashed, not updated, and its `rootfs.erofs` was
-146 MiB on 2026-12-21.
+stick's slots were 512 MiB until 2026-12-24, and are 1 GiB since, for the PC image (D49).
 
 ## D12: Boot chain: systemd-boot → EFI-stub kernel, no initramfs (2026-12-08; initramfs plan reversed, see below)
 
@@ -2195,6 +2194,44 @@ sound chips of many desktop boards. Moonlight gets the same card in `ALSA_CARD`.
 outputs, and its USB sound chip has `Speaker` and `Front Headphone`, and no `Master`
 (`/proc/asound`). **To verify:** the Framework 13 still plays as before, and playing on such a USB
 chip.
+
+## D49: One image for PCs, with every driver in it (2026-12-24)
+
+**Decided (user, 2026-12-24):** besides the Framework 13's, an image for PCs with Intel or AMD
+graphics, from v0.4 on. NVIDIA comes later, as a step of its own.
+
+**One image, not drivers downloaded for each computer.** Linux finds the hardware at every start
+and loads only the drivers and firmware for it. A computer whose Wi-Fi needs a download couldn't
+download it, a disk moved to another computer would start without a picture, and each combination
+would need testing. If the image outgrows its slot, systemd-sysupdate's optional features could
+carry a part of it.
+
+- **Processor:** x86-64-v3, so Intel from Haswell (2013) and AMD from Excavator (2015) on, but not
+  the Celerons, Pentiums and Atoms without AVX2. Both makers' microcode is built into the kernel.
+- **Graphics:** i915 and xe with Mesa's iris, crocus and anv; amdgpu with radeonsi and radv, without
+  LLVM. Home draws with Vulkan, so Haswell and Broadwell need `intel_hasvk`, which Buildroot has no
+  option for (`BR2_SUNDAY_PC`, `external.mk`).
+- **Wi-Fi, Bluetooth, wired network, touchpads, SATA:** `board/pc/linux.fragment`.
+- **Sound:** HD audio with its codecs and speaker amplifiers, USB, and Sound Open Firmware for
+  Intel's laptops (`package/sof-firmware`, the project's own signed release).
+- **Not included:** NVIDIA graphics, laptops whose sound is on SoundWire, the microphones of AMD
+  laptops, eMMC disks, webcams, Secure Boot.
+
+**Firmware:** `board/pc/post-build.sh` keeps one version of Intel's Wi-Fi firmware for each chip:
+the driver starts with the newest it knows, and the module names that one. All 1,001 files that the
+modules name were looked for: what is still missing isn't published in linux-firmware, or is for
+access points and embedded boards.
+
+**Size (2026-12-24):** the root is 427 MB, in a slot of 1 GiB, and an update is about 200 MB to
+download. The USB stick's slots are 1 GiB now too.
+
+**Updates have names of their own:** `sunday-pc_VERSION…` and `powerwash-pc_VERSION.conf`. The
+image's post-build script changes the names it looks for, and `tools/update-files` takes them from
+the image, so the two can't differ. The Framework 13's keep theirs, and neither pattern matches the
+other's files. A release has both boards' files under one signed `SHA256SUMS`, and there is none
+unless both were built (`.github/workflows/release.yml`).
+
+**Not tried on any PC yet.** Until it has been, a release calls it experimental.
 
 ## Open questions
 

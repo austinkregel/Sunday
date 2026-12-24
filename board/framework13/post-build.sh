@@ -48,6 +48,23 @@ for p in "$I915_DIR"/*; do
 	esac
 done
 
+# Bluetooth firmware: LINUX_FIRMWARE_IBT installs that of every Intel chip, 28 MB. btusb asks
+# the AX210 (USB 8087:0032) which it is and loads ibt-0041-0041 (docs/decisions.md D43).
+IBT_DIR="$TARGET_DIR/usr/lib/firmware/intel"
+IBT_KEEP="ibt-0041-0041.sfi ibt-0041-0041.ddc"
+for f in $IBT_KEEP; do
+	if [ ! -f "$IBT_DIR/$f" ]; then
+		echo "post-build: Bluetooth firmware $f is missing from $IBT_DIR" >&2
+		exit 1
+	fi
+done
+for p in "$IBT_DIR"/ibt-*; do
+	case " $IBT_KEEP " in
+	*" ${p##*/} "*) ;;
+	*) rm -f -- "$p" ;;
+	esac
+done
+
 # kbd optional programs (enabled in external.mk): only setlogcons is used, by
 # the powerwash wrapper. The set is read from kbd's own src/Makefile.am (the
 # "if OPTIONAL_PROGS" block), so a program kbd adds to it is removed too.

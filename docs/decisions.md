@@ -266,7 +266,7 @@ the world domain.
 **Settled 2026-12-08 by the first hardware report (PROVEN):** the card is an Intel
 **AX210** (`8086:2725`, subsystem `8086:0024`). iwlwifi loaded
 `ty-a0-gf-a0-89.ucode` from the `IWLWIFI_6E` set. `IWLWIFI_22000` is not needed. The
-AX210's Bluetooth half is USB `8087:0032`; its firmware comes with the Bluetooth phase.
+AX210's Bluetooth half is USB `8087:0032`; its firmware came with D43.
 
 Bluetooth and audio are not in Phase 0. They are added in the phase that needs them,
 for example Bluetooth gamepads for Moonlight.
@@ -2057,6 +2057,36 @@ pairing attempt" with the device.
 
 **Checked on a build host:** the tests, with a stand-in for Sunshine that takes the requests. Not
 yet with a real Sunshine, nor on the device.
+
+## D43: Bluetooth, for gamepads only (2026-12-24)
+
+**Decided:** Sunday has Bluetooth so that games streamed with Moonlight (D37) can be played with a
+gamepad (user, 2026-12-24). Gamepads only for now. A wireless keyboard can type into everything,
+also the lock screen, and needs a decision of its own. Headphones need a sound server, which
+Sunday doesn't have (D31).
+
+**What the image has:**
+- **The adapter:** the AX210's Bluetooth half (USB `8087:0032`, D14) with `btusb`, and only its own
+  firmware, `ibt-0041-0041`. `post-build.sh` removes that of the other Intel chips, 28 MB in all.
+- **BlueZ 5.87** with only its input profiles: HID for classic Bluetooth and HOG for Low Energy. It
+  hands what a gamepad sends to the kernel through UHID, its default, so the kernel's own HIDP
+  isn't built.
+- **Drivers,** over Bluetooth and USB, with rumble where the driver has it: PlayStation
+  (`hid-playstation`: DualShock 4 and DualSense), Xbox (`hid-microsoft` over Bluetooth, for the
+  models 1708, 1797 and 1914 among others; `xpad` over USB), Nintendo and Steam. systemd's
+  udev rule gives a gamepad to whoever is at the screen (`ID_INPUT_JOYSTICK`), as Moonlight needs.
+- **`/etc/bluetooth/main.conf`** is Sunday's: the adapter stays off until something turns it on
+  (`AutoEnable=false`), and a gamepad that was paired with something else since must be forgotten
+  here and paired again (`JustWorksRepairing=never`, also BlueZ's default).
+- `sunday-report` has a Bluetooth section.
+
+BlueZ keeps what is paired in `/var/lib/bluetooth`, so a pairing belongs to the device, not to a
+person, and a powerwash forgets it.
+
+**PROVEN (build host, 2026-12-24):** the image has the above, with every line of the kernel
+fragment in effect, and its root filesystem is 164 MB, 6 MB more than before. Nothing of it has
+run on the device yet. Until Settings has its Bluetooth page, only root's console of a development
+image can turn the adapter on (`bluetoothctl power on`).
 
 ## Open questions
 

@@ -1,10 +1,12 @@
 //! Moonlight (moonlight-embedded, package/moonlight-embedded): pairing with Sunshine on a
 //! machine, what it offers to stream, and the stream itself (docs/decisions.md D37, D38).
 //!
-//! Two of its ways are worked around. The PIN it makes comes from `random()`, which nothing
+//! Three of its ways are worked around. The PIN it makes comes from `random()`, which nothing
 //! in it seeds, so it would be the same on every device: Sunday makes the PIN. And `pair`
 //! ends with status 0 when it fails, so whether it worked is asked with `list` afterwards,
-//! which ends with an error unless the device is paired (src/main.c in 2.7.1).
+//! which ends with an error unless the device is paired (src/main.c in 2.7.1). And a pairing
+//! that is stopped is still waited for by Sunshine, which then takes no other from the same
+//! client: `withdraw` ends it there.
 
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -18,12 +20,18 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 use sunday_kit::files;
 use sunday_kit::server::Sunshine;
+use ureq::Agent;
 
 pub const PROGRAM: &str = "moonlight";
 /// The machines this person's keys are paired with, as the server knows them.
 const PAIRED: &str = "paired.json";
 /// Nothing in moonlight limits how long it waits for an answer.
 pub const ANSWERS_WITHIN: Duration = Duration::from_secs(15);
+/// The name moonlight gives itself. It reads one from uniqueid.dat, but compares the result of
+/// `fread` with the wrong number, and so always uses this one (libgamestream/client.c in 2.7.1).
+const CLIENT: &str = "0123456789ABCDEF";
+/// Sunshine answers this one at once.
+const WITHDRAWS_WITHIN: Duration = Duration::from_secs(5);
 const LOOK_AGAIN: Duration = Duration::from_millis(50);
 /// The stream as the person chose it (2026-12-15): 1920x1080 at 60 frames a second.
 const STREAM: [&str; 3] = ["-1080", "-fps", "60"];
@@ -81,6 +89,18 @@ impl Moonlight {
     /// `paired` says how it went.
     pub fn pair(&self, pin: &str) -> std::io::Result<Child> {
         self.command("pair", &["-pin", pin]).spawn()
+    }
+
+    /// Ends a pairing that Sunshine still waits for, if there is one: from one that was stopped,
+    /// or from before the device was started again. Sunshine since 2026.9 refuses another one
+    /// for 5 minutes otherwise. It gives up the one it has when it is asked to go on with it
+    /// without being told how. Older ones say that they don't understand, and take the next
+    /// pairing in place of the last.
+    pub fn withdraw(&self) -> Result<(), String> {
+        let url = format!("http://{}:{}/pair?uniqueid={CLIENT}", self.sunshine.address, self.sunshine.port);
+        let config = Agent::config_builder().timeout_global(Some(WITHDRAWS_WITHIN)).http_status_as_error(false);
+        let answer = Agent::new_with_config(config.build()).get(&url).call();
+        answer.map(drop).map_err(|e| format!("Sunshine doesn't answer: {e}"))
     }
 
     /// The names of what it offers to stream. Also the proof that this device is paired.
@@ -189,9 +209,34 @@ pub fn set_paired(keys: &Path, machine: &str, is: bool) -> Result<(), String> {
 
 #[cfg(test)]
 pub mod tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+
     use sunday_kit::testing::temporary_directory;
 
     use super::*;
+
+    /// A stand-in for Sunshine, and the first line of each request it gets.
+    pub fn sunshine() -> (Sunshine, mpsc::Receiver<String>) {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (asked, requests) = mpsc::channel();
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = BufReader::new(stream.unwrap());
+                let mut lines = stream.by_ref().lines().map(Result::unwrap);
+                let request = lines.next().unwrap();
+                assert!(lines.any(|line| line.is_empty()), "the request ends");
+                let answer = r#"<?xml version="1.0"?><root status_code="400" status_message="Invalid pairing request"><paired>0</paired></root>"#;
+                write!(stream.get_mut(), "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len()).unwrap();
+                if asked.send(request).is_err() {
+                    return;
+                }
+            }
+        });
+        (Sunshine { address: "127.0.0.1".into(), port }, requests)
+    }
 
     /// A stand-in for moonlight: a shell script that does what `script` says.
     ///
@@ -273,6 +318,18 @@ pub mod tests {
         let ended = ended(moonlight.pair("1234").unwrap(), None).unwrap();
         assert!(ended.stdout.contains("1234"));
         assert_eq!(ended.failure(), Err("Failed to pair to server: wrong PIN".to_owned()));
+    }
+
+    #[test]
+    fn withdraws_a_pairing() {
+        let (sunshine, requests) = sunshine();
+        let moonlight = Moonlight::new("/k".into(), sunshine);
+        assert_eq!(moonlight.withdraw(), Ok(()));
+        assert_eq!(requests.recv().unwrap(), "GET /pair?uniqueid=0123456789ABCDEF HTTP/1.1");
+        // Nothing listens on a port that was just given back.
+        let port = TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+        let gone = Moonlight::new("/k".into(), Sunshine { address: "127.0.0.1".into(), port });
+        assert!(gone.withdraw().unwrap_err().starts_with("Sunshine doesn't answer"));
     }
 
     #[test]

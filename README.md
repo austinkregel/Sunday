@@ -159,6 +159,8 @@ to confirm. Then take out the stick and restart (decisions D39).
 **Updates** come from the newest published release on GitHub. Sunday looks once a day,
 checks the release's signature, and writes the new version beside the one running. It starts at
 the next restart. If it doesn't start three times, the version before starts again (decisions D41).
+Settings › This device › Updates looks for one now, shows how far it is, and restarts into it
+(decisions D50).
 
 **Wi-Fi:** with no network to use, Sunday asks for one before sign-in. Later, choose the
 network item in the top bar (decisions D26). On the console, the same is

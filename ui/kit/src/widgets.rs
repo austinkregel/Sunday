@@ -416,7 +416,7 @@ pub fn working<'a, M: 'a>(words: impl iced::widget::text::IntoFragment<'a>) -> E
 }
 
 /// A sentence in the error colour, with the alert icon on its first line.
-pub fn alert<'a, M: 'a>(sentence: &'a str, style: crate::style::tokens::TextStyle) -> Element<'a, M> {
+pub fn alert<'a, M: 'a>(sentence: impl iced::widget::text::IntoFragment<'a>, style: crate::style::tokens::TextStyle) -> Element<'a, M> {
     let color = PALETTE.status_error;
     let mark = container(icon(Icon::Alert, SMALL_ICON, color)).center_y(style.line_height);
     row![mark, styled(sentence, style).color(color)].spacing(TIGHT).into()

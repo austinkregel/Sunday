@@ -1,5 +1,5 @@
-//! Units that systemd runs for the guard: the powerwash request and the diagnostics report. Both
-//! need more than the guard may do itself (D30), so systemd runs them, as root with no limits.
+//! Units that systemd runs for the guard, such as the powerwash request, the diagnostics report and
+//! the updater. They need more than the guard may do itself (D30), so systemd runs them, as root with no limits.
 
 use futures_lite::StreamExt;
 use zbus::proxy::CacheProperties;

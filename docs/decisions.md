@@ -2021,8 +2021,7 @@ whatever the type. Seen in the rehearsal below: without it the slot had no flags
     the ESP found through `/boot`, GitHub's redirect, and boot counting. They need the device and
     a published release.
 
-**Still to do:** a Settings row that says which version runs, whether one is waiting for a restart,
-and lets the person check now. It can come in an update.
+The row in Settings that looks for one now is D50.
 
 ## D42: A pairing isn't lost to the lock (2026-12-24)
 
@@ -2232,6 +2231,36 @@ other's files. A release has both boards' files under one signed `SHA256SUMS`, a
 unless both were built (`.github/workflows/release.yml`).
 
 **Not tried on any PC yet.** Until it has been, a release calls it experimental.
+
+## D50: Settings › Updates (2026-12-25)
+
+**User decision (2026-12-25):** looking for an update now, from Settings, is a requirement from here
+on. A release has no login for root (D34), so without it a person could only wait for the daily check.
+
+**The row** (This device › Updates) says which version runs and when the last check was, and has
+**Check now**. A check downloads what it finds, as the daily one does; it never restarts the device.
+Once a newer version is there, the row's button is **Restart**, which asks first about work that
+isn't saved, like every restart. It also shows checks that the timer began. If a check fails, it says
+why; if a version didn't start in any of its 3 tries (D41), it says that this one came back.
+
+**How it works:**
+- **Starting it** takes root, so Home asks the guard (`Ask::Update`), which has systemd start
+  `systemd-sysupdate-update.service`, the unit the timer starts. As for a report, the device must be
+  open and somebody signed in. If it runs already, systemd leaves it at that.
+- **How far it is** Home reads from systemd over D-Bus (`ui/src/updates.rs`): the unit's
+  `ActiveState`, and its `StatusText`, which systemd-sysupdate keeps up to date ("Updating to 'v0.4.0'
+  (37% complete)."). Anybody may read them.
+- **How it ended** Home can't see for itself: the log, the ESP and the partition table are root's.
+  `/usr/libexec/sunday-update-state` writes it to `/run/sunday-update/state`: after each check
+  (`ExecStopPost=`, before the unit counts as ended), and once after each start. It takes the newest
+  whole version from `systemd-sysupdate list --offline`, asks `pending` whether that is newer than the
+  one running, and reads from the name of its boot entry whether tries are left. Why a check failed is
+  the first error in the log of that run.
+
+**Checked on a build host:** the tests, against a stand-in for systemd (`ui/src/fake_updater.rs`); the
+script, with stand-ins for what it runs, for each of its answers. **To verify on the device:** a check
+from the row, with and without a newer release; the first error being the useful one; the row after a
+restart, and after a version that didn't start.
 
 ## Open questions
 

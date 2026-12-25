@@ -2284,8 +2284,8 @@ the network or the sign-in is what's broken.
 - Home (`ui/src/report.rs`) deletes the file as it reads it, compresses it, and posts it to
   `/api/device-reports` with the session's cookie, on a thread of its own. The device can be locked
   and unlocked meanwhile.
-- The server takes up to 32 MB, keeps the newest 30 where only its own user can read them, and has no
-  way to read one back over the network. The row says the name it gave the report.
+- The server takes up to 32 MB and keeps the newest 30. Its admins read them on the dashboard's
+  Reports page. The row says the name it gave the report.
 - A server that is too old answers 404, and the row says so.
 
 **Checked on a build host:** the tests; the script's `collect` in a namespace of its own, with

@@ -185,7 +185,7 @@ stick's has, so computers should mount it by themselves (not yet tried).
 - Anyone who has the stick can read the reports. They hold the device's logs.
 
 **Send report**, beside it, sends one to the compute-agent-server you are signed in to instead (D51).
-The server must have `POST /api/device-reports`; on it, reports are in `data/device-reports`.
+The server must have `POST /api/device-reports`. Its admins read them under Reports on its dashboard.
 
 ## Licence
 

@@ -64,6 +64,8 @@ p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"]
 ecdsa = { version = "0.16", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
+# Diagnostics reports are sent compressed
+flate2 = "1.1"
 # iwd, the Wi-Fi service
 zbus = { workspace = true, features = ["service"] }
 async-io.workspace = true

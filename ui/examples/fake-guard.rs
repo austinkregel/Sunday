@@ -5,7 +5,7 @@
 //!
 //! Each line it is given stands for something that happens to the device: `lock`, `power` for
 //! the power button, `fail` for something that can't be done, `awake`, `empty` when the battery
-//! is, `charger`, `louder`, `softer` and `mute` for the volume keys, `saved` and `unsaved` for
+//! is, `charger`, `louder`, `softer` and `mute` for the volume keys, `saved`, `collected` and `unsaved` for
 //! how a diagnostics report went, or `installed` and `uninstalled` for how an install went. A
 //! powerwash and an install it only print.
 
@@ -54,6 +54,7 @@ fn main() {
                     "softer" => also(Say::Volume(Turn::Down)),
                     "mute" => also(Say::Volume(Turn::Off)),
                     "saved" => also(Say::ReportSaved),
+                    "collected" => also(Say::ReportCollected),
                     "unsaved" => also(Say::ReportFailed("sunday-report.service ended with \"failed\"".into())),
                     "installed" => also(Say::Installed),
                     "uninstalled" => also(Say::InstallFailed("systemd-repart couldn't lay out /dev/nvme0n1".into())),

@@ -188,7 +188,9 @@ fn hints<'a>(v: &View<'a>) -> Vec<Element<'a, Message>> {
         Item::BluetoothOn => vec![widgets::hint("Space", "Switch"), tab, back],
         Item::ShowDate | Item::Hours24 => vec![up_down(), widgets::hint("Space", "Switch"), tab, back],
         Item::LockAfter(_) => vec![up_down(), widgets::hint("Enter", "Choose"), back],
-        Item::Report => vec![up_down(), widgets::hint("Enter", "Save a report"), tab, back],
+        Item::Report if v.model.report.is_going_on() => vec![up_down(), tab, back],
+        Item::Report if v.open.beside => vec![widgets::hint("Enter", "Send a report"), widgets::hint("←", "Save"), tab, back],
+        Item::Report => vec![up_down(), widgets::hint("Enter", "Save a report"), widgets::hint("→", "Send"), tab, back],
         Item::Update => match v.model.updates.now() {
             updates::Now::Running(_) => vec![up_down(), tab, back],
             updates::Now::Waiting(_) => vec![up_down(), widgets::hint("Enter", "Restart"), tab, back],
@@ -241,7 +243,12 @@ fn setting<'a>(v: &View<'a>, group: Group, item: Item, lead: Option<Svg<'a>>, wo
     let content = row![].push(lead).push(words).push(trail).spacing(sp::S4).align_y(Alignment::Center);
     let height = if tall { size::ROW_HEIGHT_TALL } else { size::ROW_HEIGHT };
     // The keyboard is on the second button in the row, not on the row.
-    let ringed = here && !(v.open.beside && matches!(item, Item::Family(_) | Item::Pad(_)));
+    let second = match item {
+        Item::Family(_) | Item::Pad(_) => true,
+        Item::Report => !v.model.report.is_going_on(),
+        _ => false,
+    };
+    let ringed = here && !(v.open.beside && second);
     widgets::setting_row(content, height, widgets::row_corners(at, rows.len()), ringed, Some(Message::Row(item)))
 }
 
@@ -326,17 +333,26 @@ fn update<'a>(v: &View<'a>) -> Element<'a, Message> {
     setting(v, Group::Device, Item::Update, None, words.into(), trail)
 }
 
-/// Saving a diagnostics report onto the SUNDAY partition, and how the last one went.
+/// Saving a diagnostics report onto the SUNDAY partition or sending it to the server, and how the
+/// last one went.
 fn report<'a>(v: &View<'a>) -> Element<'a, Message> {
     let about: Element<'a, Message> = match &v.model.report {
-        Report::None => muted_line("Writes what Sunday knows about this device onto its SUNDAY partition, to read on another computer.".to_owned()),
+        Report::None => muted_line("This device's full logs and hardware. Save it onto the SUNDAY partition, or send it to your server.".to_owned()),
         Report::Saving => muted_line("Writing it onto the SUNDAY partition…".to_owned()),
         Report::Saved(at) => muted_line(format!("Saved at {} onto the SUNDAY partition, as a sunday-report file.", v.clock.time(*at))),
+        Report::Collecting => muted_line("Writing it…".to_owned()),
+        Report::Sending => muted_line("Sending it to your server…".to_owned()),
+        Report::Sent { at, name } => muted_line(format!("Sent to your server at {}, as {name}.", v.clock.time(*at))),
         Report::Failed(why) => widgets::alert(why, ts::CAPTION),
     };
     let trail = match v.model.report {
         Report::Saving => widgets::working("Saving…"),
-        _ => widgets::push("Save report", Kind::Secondary, false, Message::Row(Item::Report)),
+        Report::Collecting | Report::Sending => widgets::working("Sending…"),
+        _ => {
+            let beside = v.model.focus == Some(Control::Rows(Group::Device)) && v.open.item(Group::Device, v.model.there()) == Item::Report && v.open.beside;
+            let save = widgets::push("Save report", Kind::Secondary, false, Message::Row(Item::Report));
+            row![save, widgets::push("Send report", Kind::Secondary, beside, Message::SendReport)].spacing(sp::S3).into()
+        }
     };
     let words = column![styled("Diagnostics report", ts::BODY_STRONG), about].width(Length::Fill);
     setting(v, Group::Device, Item::Report, None, words.into(), trail)

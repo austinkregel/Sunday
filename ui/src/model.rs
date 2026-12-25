@@ -696,6 +696,12 @@ impl Model {
             }
             Event::Logins(accounts) => self.desk.accounts = accounts,
             Event::Heard => self.unheard -= 1,
+            Event::ReportSent(sent) => {
+                self.report = match sent {
+                    Ok(name) => Report::Sent { at: now.calendar, name },
+                    Err(why) => Report::Failed(format!("The report wasn't sent: {why}.")),
+                }
+            }
             event if self.unheard == 0 => self.apply(event, now),
             event => log::debug!("out of date: {event:?}"),
         }
@@ -704,7 +710,7 @@ impl Model {
 
     fn apply(&mut self, event: Event, now: Now) {
         match event {
-            Event::Ready(_) | Event::Logins(_) | Event::Heard => unreachable!("handled by hear"),
+            Event::Ready(_) | Event::Logins(_) | Event::Heard | Event::ReportSent(_) => unreachable!("handled by hear"),
             Event::AskEmail { current, problem } => {
                 // Asked by the person: they may be typing already.
                 if problem.is_some() {
@@ -818,7 +824,7 @@ impl Model {
                 self.pairing = false;
             }
             guard::Event::Gone(why) => {
-                if self.report == Report::Saving {
+                if matches!(self.report, Report::Saving | Report::Collecting) {
                     self.report = Report::Failed(format!("Sunday's guard ended before it was done: {why}"));
                 }
                 if self.install.now == Installing::Running {
@@ -853,6 +859,16 @@ impl Model {
             }
             guard::Event::Said(Say::LocksAfter(seconds)) => self.lock.after = Some(seconds),
             guard::Event::Said(Say::ReportSaved) => self.report = Report::Saved(now.calendar),
+            guard::Event::Said(Say::ReportCollected) if self.report == Report::Collecting => {
+                // Whoever asked may have signed out since.
+                self.report = if self.email.is_some() && self.worker.is_some() {
+                    self.send(Command::SendReport);
+                    Report::Sending
+                } else {
+                    Report::None
+                };
+            }
+            guard::Event::Said(Say::ReportCollected) => log::warn!("nobody here asked for a report to send"),
             guard::Event::Said(Say::ReportFailed(why)) => self.report = Report::Failed(why),
             guard::Event::Said(Say::Installed) => self.install.now = Installing::Done,
             guard::Event::Said(Say::InstallFailed(why)) => self.install.now = Installing::Failed(why),
@@ -1078,7 +1094,7 @@ impl Model {
             (Item::Volume, Towards::Right) => return self.volume.set((self.volume.percent() + 10).min(100)),
             (Item::Volume, Towards::First) => return self.volume.set(0),
             (Item::Volume, Towards::Last) => return self.volume.set(100),
-            (Item::Family(_) | Item::Pad(_), Towards::Left | Towards::Right) => return open.beside = towards == Towards::Right,
+            (Item::Family(_) | Item::Pad(_) | Item::Report, Towards::Left | Towards::Right) => return open.beside = towards == Towards::Right,
             (_, Towards::Left | Towards::Right) => return,
             (_, Towards::Up) => settings::Step::Up,
             (_, Towards::Down) => settings::Step::Down,
@@ -1150,14 +1166,14 @@ impl Model {
                 self.zones.open();
                 self.lay_over(Control::Field);
             }
-            // One at a time.
-            Item::Report if self.report == Report::Saving => {}
+            Item::Report if self.report.is_going_on() => {}
             Item::Report => {
                 self.report = match self.lock.gone_why() {
                     Some(why) => Report::Failed(format!("Sunday's guard isn't there: {why}")),
                     None => {
-                        self.lock.ask(Ask::SaveReport);
-                        Report::Saving
+                        let (ask, now) = if open.beside { (Ask::CollectReport, Report::Collecting) } else { (Ask::SaveReport, Report::Saving) };
+                        self.lock.ask(ask);
+                        now
                     }
                 }
             }
@@ -1207,6 +1223,9 @@ impl Model {
         self.send(Command::Stop);
         // What it says from now on is about a server that is going.
         (self.worker, self.unheard, self.leave_server) = (None, 0, true);
+        if self.report == Report::Sending {
+            self.report = Report::None;
+        }
         self.phase = Phase::Server { typed, problem: None, checking: false };
     }
 
@@ -1259,6 +1278,16 @@ impl Model {
     /// A click on a gamepad's Forget button.
     pub fn forget_pad(&mut self, at: usize) {
         if let Some(group) = self.select(Item::Pad(at))
+            && let Some(open) = &mut self.settings
+        {
+            open.beside = true;
+            self.press(Control::Rows(group));
+        }
+    }
+
+    /// A click on Send report.
+    pub fn send_report(&mut self) {
+        if let Some(group) = self.select(Item::Report)
             && let Some(open) = &mut self.settings
         {
             open.beside = true;
@@ -2781,6 +2810,36 @@ mod tests {
         assert_eq!(m.report, settings::Report::Failed("Sunday's guard ended before it was done: it ended".into()));
         m.press_row(Item::Report);
         assert_eq!(m.report, settings::Report::Failed("Sunday's guard isn't there: it ended".into()));
+    }
+
+    #[test]
+    fn a_report_is_written_by_the_guard_and_sent_by_the_worker() {
+        let (mut m, commands, _sessions, asked) = guarded(&["studio"]);
+        said(&mut m, Say::Locked(false));
+        m.press(Control::Settings);
+        while asked.try_recv().is_ok() {}
+        m.send_report();
+        m.send_report();
+        assert_eq!((asked.try_recv(), asked.try_recv().is_err()), (Ok(Ask::CollectReport), true), "one at a time");
+        assert_eq!(m.report, settings::Report::Collecting);
+        said(&mut m, Say::ReportCollected);
+        assert!(matches!(commands.try_recv(), Ok(Command::SendReport)));
+        assert_eq!(m.report, settings::Report::Sending);
+        // The answer counts, also when it comes before the worker has said that it heard.
+        m.hear(Event::ReportSent(Ok("report-1.txt.gz".into())), now());
+        assert!(matches!(&m.report, settings::Report::Sent { name, .. } if name == "report-1.txt.gz"));
+        m.send_report();
+        assert_eq!(asked.try_recv(), Ok(Ask::CollectReport));
+        said(&mut m, Say::ReportCollected);
+        m.hear(Event::ReportSent(Err("the server answered 503".into())), now());
+        assert_eq!(m.report, settings::Report::Failed("The report wasn't sent: the server answered 503.".into()));
+        // One that nobody waits for isn't sent.
+        while commands.try_recv().is_ok() {}
+        said(&mut m, Say::ReportCollected);
+        assert!(commands.try_recv().is_err());
+        // The row's own button still saves.
+        m.press_row(Item::Report);
+        assert_eq!(asked.try_recv(), Ok(Ask::SaveReport));
     }
 
     #[test]

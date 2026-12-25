@@ -27,6 +27,8 @@ pub enum Job {
     Powerwash,
     /// `sunday-report`, which writes onto the SUNDAY partition.
     Report,
+    /// The same, into Home's own directory.
+    Collect,
     /// `sunday-install`, which puts Sunday onto the internal disk.
     Install,
     /// systemd's updater, which a timer starts once a day too. It goes on by itself: this job is
@@ -39,6 +41,7 @@ impl Job {
         match self {
             Job::Powerwash => "systemd-factory-reset-request.service",
             Job::Report => "sunday-report.service",
+            Job::Collect => "sunday-report-collect.service",
             Job::Install => "sunday-install.service",
             Job::Update => "systemd-sysupdate-update.service",
         }
@@ -48,7 +51,7 @@ impl Job {
     pub fn why(self) -> Option<&'static str> {
         match self {
             Job::Install => Some("/run/sunday-install/why"),
-            Job::Powerwash | Job::Report | Job::Update => None,
+            Job::Powerwash | Job::Report | Job::Collect | Job::Update => None,
         }
     }
 }
@@ -122,8 +125,8 @@ pub struct Watch {
     locks_after: Duration,
     /// Home shows a pairing code, and until then the device doesn't lock itself.
     pairs_until: Option<Instant>,
-    /// A report is being written. Asking again waits for it.
-    reporting: bool,
+    /// The report being written. Asking for it again waits for it.
+    reporting: Option<Job>,
     /// Sunday is being installed. Asking again waits for it.
     installing: bool,
 }
@@ -133,7 +136,7 @@ impl Watch {
     pub fn new(owned: bool, locked: bool, locks_after: u32, now: Instant) -> Watch {
         assert!(LOCK_CHOICES.contains(&locks_after), "{locks_after} seconds isn't one of the times to lock after");
         let locks_after = Duration::from_secs(locks_after.into());
-        Watch { owned, locked, covered: false, sleeps_by: None, used: now, woke: None, dark: false, ends: None, ended: None, locks_after, pairs_until: None, reporting: false, installing: false }
+        Watch { owned, locked, covered: false, sleeps_by: None, used: now, woke: None, dark: false, ends: None, ended: None, locks_after, pairs_until: None, reporting: None, installing: false }
     }
 
     pub fn hear(&mut self, heard: Heard, now: Instant) -> Vec<Act> {
@@ -197,9 +200,10 @@ impl Watch {
             // The request is kept, so the restart asks at the keyboard.
             Heard::Ran(Job::Powerwash, Ok(())) => vec![Act::Restart],
             Heard::Ran(Job::Powerwash, Err(why)) => vec![Act::Say(Say::Failed { what: REQUEST_POWERWASH.to_owned(), why })],
-            Heard::Ran(Job::Report, done) => {
-                self.reporting = false;
+            Heard::Ran(job @ (Job::Report | Job::Collect), done) => {
+                self.reporting = None;
                 vec![Act::Say(match done {
+                    Ok(()) if job == Job::Collect => Say::ReportCollected,
                     Ok(()) => Say::ReportSaved,
                     Err(why) => Say::ReportFailed(why),
                 })]
@@ -247,7 +251,7 @@ impl Watch {
                 Vec::new()
             }
             // Only whoever has the device open, on Home's own screen, can ask for these.
-            Ask::Powerwash | Ask::SaveReport | Ask::Install | Ask::Update if !self.owned || self.locked => {
+            Ask::Powerwash | Ask::SaveReport | Ask::CollectReport | Ask::Install | Ask::Update if !self.owned || self.locked => {
                 let why = if self.locked { "the device is locked" } else { "nobody is signed in" }.to_owned();
                 vec![Act::Say(match ask {
                     Ask::Powerwash => Say::Failed { what: REQUEST_POWERWASH.to_owned(), why },
@@ -257,11 +261,8 @@ impl Watch {
                 })]
             }
             Ask::Powerwash => vec![Act::Run(Job::Powerwash)],
-            Ask::SaveReport if self.reporting => Vec::new(),
-            Ask::SaveReport => {
-                self.reporting = true;
-                vec![Act::Run(Job::Report)]
-            }
+            Ask::SaveReport => self.report(Job::Report),
+            Ask::CollectReport => self.report(Job::Collect),
             Ask::Install if self.installing => Vec::new(),
             Ask::Install => {
                 self.installing = true;
@@ -269,6 +270,18 @@ impl Watch {
             }
             // While it runs, systemd leaves it at that.
             Ask::Update => vec![Act::Run(Job::Update)],
+        }
+    }
+
+    /// One at a time: both read everything there is.
+    fn report(&mut self, job: Job) -> Vec<Act> {
+        match self.reporting {
+            Some(running) if running == job => Vec::new(),
+            Some(_) => vec![Act::Say(Say::ReportFailed("another report is being written".to_owned()))],
+            None => {
+                self.reporting = Some(job);
+                vec![Act::Run(job)]
+            }
         }
     }
 
@@ -500,6 +513,11 @@ mod tests {
         assert_eq!(watch.hear(Heard::Ran(Job::Report, Ok(())), now), [Act::Say(Say::ReportSaved)]);
         assert_eq!(watch.hear(Heard::Home(Ask::SaveReport), now), [Act::Run(Job::Report)]);
         assert_eq!(watch.hear(Heard::Ran(Job::Report, Err("full".into())), now), [Act::Say(Say::ReportFailed("full".into()))]);
+        assert_eq!(watch.hear(Heard::Home(Ask::CollectReport), now), [Act::Run(Job::Collect)]);
+        assert_eq!(watch.hear(Heard::Home(Ask::CollectReport), now), []);
+        assert_eq!(watch.hear(Heard::Home(Ask::SaveReport), now), [Act::Say(Say::ReportFailed("another report is being written".into()))]);
+        assert_eq!(watch.hear(Heard::Ran(Job::Collect, Ok(())), now), [Act::Say(Say::ReportCollected)]);
+        assert_eq!(watch.hear(Heard::Home(Ask::SaveReport), now), [Act::Run(Job::Report)]);
     }
 
     #[test]
@@ -509,6 +527,7 @@ mod tests {
             let powerwash = Act::Say(Say::Failed { what: "request a powerwash".into(), why: why.into() });
             assert_eq!(watch.hear(Heard::Home(Ask::Powerwash), now), [powerwash]);
             assert_eq!(watch.hear(Heard::Home(Ask::SaveReport), now), [Act::Say(Say::ReportFailed(why.into()))]);
+            assert_eq!(watch.hear(Heard::Home(Ask::CollectReport), now), [Act::Say(Say::ReportFailed(why.into()))]);
             assert_eq!(watch.hear(Heard::Home(Ask::Install), now), [Act::Say(Say::InstallFailed(why.into()))]);
             assert_eq!(watch.hear(Heard::Home(Ask::Update), now), [Act::Say(Say::UpdateFailed(why.into()))]);
         };

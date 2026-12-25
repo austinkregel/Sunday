@@ -81,7 +81,7 @@ pub enum Item {
     TimeZone,
     /// Sunday's own updates (D50).
     Update,
-    /// Saving a diagnostics report.
+    /// Saving a diagnostics report, and beside it, sending one.
     Report,
     /// Installing Sunday onto this computer's disk (D39).
     Install,
@@ -171,7 +171,7 @@ pub struct Open {
     pub page: Page,
     /// The row of each group that the keyboard is on.
     at: [usize; GROUPS],
-    /// The keyboard is on the row's second button: Play beside a switch, or Forget.
+    /// The keyboard is on the row's second button: Play beside a switch, Forget, or Send report.
     pub beside: bool,
     /// A question about it lies over the page.
     pub asking: Option<Question>,
@@ -190,15 +190,28 @@ pub enum Question {
     Install,
 }
 
-/// The diagnostics report that was asked for last (docs/decisions.md D19). The guard has it
-/// written.
+/// The diagnostics report that was asked for last: onto the SUNDAY partition (docs/decisions.md
+/// D19), or to the server (D51). The guard has it written.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Report {
     #[default]
     None,
     Saving,
     Saved(jiff::Timestamp),
+    /// The guard has it written, to send.
+    Collecting,
+    /// Home sends it.
+    Sending,
+    /// The server keeps it under this name.
+    Sent { at: jiff::Timestamp, name: String },
     Failed(String),
+}
+
+impl Report {
+    /// One at a time.
+    pub fn is_going_on(&self) -> bool {
+        matches!(self, Report::Saving | Report::Collecting | Report::Sending)
+    }
 }
 
 impl Open {

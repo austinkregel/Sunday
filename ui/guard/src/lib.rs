@@ -98,6 +98,9 @@ pub enum Ask {
     SaveReport,
     /// Put Sunday onto this computer's internal disk, erasing all of it (docs/decisions.md D39).
     Install,
+    /// Look for a newer Sunday now, and download it, as happens once a day anyway (D50). How it
+    /// goes is for all to see (ui/src/updates.rs).
+    Update,
 }
 
 /// What the volume keys do.
@@ -134,6 +137,8 @@ pub enum Say {
     Installed,
     /// It isn't, and why. The disk may have been erased.
     InstallFailed(String),
+    /// The updater couldn't be started, and why.
+    UpdateFailed(String),
 }
 
 /// Writes one message.
@@ -176,10 +181,12 @@ mod tests {
         say(&mut lines, &Say::Installed).unwrap();
         say(&mut lines, &Say::InstallFailed("no disk".into())).unwrap();
         say(&mut lines, &Ask::Pairing(true)).unwrap();
+        say(&mut lines, &Ask::Update).unwrap();
+        say(&mut lines, &Say::UpdateFailed("no unit".into())).unwrap();
         let lines = String::from_utf8(lines).unwrap();
         assert_eq!(
             lines,
-            "{\"owned\":true}\n\"power_off\"\n{\"lock_after\":15}\n\"save_report\"\n{\"failed\":{\"what\":\"sleep\",\"why\":\"two\\nlines\"}}\n{\"report_failed\":\"full\"}\n\"install\"\n\"installed\"\n{\"install_failed\":\"no disk\"}\n{\"pairing\":true}\n"
+            "{\"owned\":true}\n\"power_off\"\n{\"lock_after\":15}\n\"save_report\"\n{\"failed\":{\"what\":\"sleep\",\"why\":\"two\\nlines\"}}\n{\"report_failed\":\"full\"}\n\"install\"\n\"installed\"\n{\"install_failed\":\"no disk\"}\n{\"pairing\":true}\n\"update\"\n{\"update_failed\":\"no unit\"}\n"
         );
         assert_eq!(serde_json::from_str::<Ask>(lines.lines().next().unwrap()).unwrap(), Ask::Owned(true));
     }

@@ -1,0 +1,76 @@
+#!/bin/bash
+# sunday-update-state: writes down how things stand with updates, for Settings to show
+# (docs/decisions.md D50). Reading that takes root: the boot partition and the disk's partition
+# table are closed to everybody else.
+#
+#   sunday-update-state started    once after each start (sunday-update-state.service)
+#   sunday-update-state checked    after each check for an update, whoever asked for it
+#                                  (systemd-sysupdate-update.service.d/50-sunday.conf)
+#
+# It writes /run/sunday-update/state, which ui/src/updates.rs reads. One "name=value" a line, each
+# only if there is something to say:
+#   checked   when the last check ended, in seconds since 1970
+#   failed    why that check, or looking at what is installed, didn't work
+#   waiting   the newer version that the next restart starts
+#   broken    the newer version that didn't start in any of its tries
+set -euo pipefail
+
+readonly RUN=/run/sunday-update
+readonly SYSUPDATE=/usr/lib/systemd/systemd-sysupdate
+
+fail() { failed=${failed:-$1}; }
+
+# The first error in the log of the check that has just ended: the ones after it follow from it.
+# systemd sets INVOCATION_ID and SERVICE_RESULT for what runs after a service (systemd.exec(5)).
+why() {
+	local errors
+	journalctl --sync
+	errors=$(journalctl -b "_SYSTEMD_INVOCATION_ID=$INVOCATION_ID" -p err -o cat --no-pager)
+	[ -n "$errors" ] || errors="the updater ended with \"$SERVICE_RESULT\" and didn't say why"
+	printf '%s\n' "${errors%%$'\n'*}"
+}
+
+# Sets waiting or broken, if a newer version than the one running is on the disk.
+newer() {
+	local running list newest esp entry
+	running=$(sed -n 's/^IMAGE_VERSION=//p' /usr/lib/os-release)
+	[ -n "$running" ] || { fail "/usr/lib/os-release has no IMAGE_VERSION"; return; }
+	list=$("$SYSUPDATE" list --offline --json=short) || { fail "the updater can't list the versions on this disk"; return; }
+	# "current" is the newest that is there as a whole.
+	[[ $list =~ \"current\":\"([^\"]+)\" ]] || return 0
+	newest=${BASH_REMATCH[1]}
+	[ "$newest" != "$running" ] || return 0
+	# It says no for an older one.
+	"$SYSUPDATE" pending || return 0
+	esp=$(bootctl --print-esp-path) || { fail "the boot partition can't be found"; return; }
+	# systemd-boot counts in the name: +TRIES_LEFT, then -TRIES_DONE. Without, it is good.
+	shopt -s nullglob
+	for entry in "$esp/loader/entries/sunday_$newest.conf" "$esp/loader/entries/sunday_$newest+"*.conf; do
+		[ -e "$entry" ] || continue
+		if [[ $entry =~ \+0(-[0-9]+)?\.conf$ ]]; then broken=$newest; else waiting=$newest; fi
+	done
+	shopt -u nullglob
+	[ -n "$waiting$broken" ] || fail "Sunday $newest is on the disk, but the boot menu has no entry for it"
+}
+
+checked='' failed='' waiting='' broken=''
+case ${1:-} in
+started) ;;
+checked)
+	checked=$(date +%s)
+	[ "$SERVICE_RESULT" = success ] || fail "$(why)"
+	;;
+*)
+	echo "usage: sunday-update-state started|checked" >&2
+	exit 2
+	;;
+esac
+newer
+
+mkdir -p "$RUN"
+for name in checked failed waiting broken; do
+	[ -z "${!name}" ] || printf '%s=%s\n' "$name" "${!name}"
+done > "$RUN/state.new"
+chmod 644 "$RUN/state.new"
+mv "$RUN/state.new" "$RUN/state"
+cat "$RUN/state"

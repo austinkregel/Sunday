@@ -208,14 +208,23 @@ the same bus, beside the one for iwd. Its options are at the top of `examples/fa
 cargo run --features software --example fake-bluez -- unix:path=/path/to/bus
 ```
 
+The Updates row in Settings follows systemd's updater on that bus too, and reads how it ended below
+`SUNDAY_RUN`. Without a stand-in, on a bus of your own, the row says that systemd doesn't answer. The
+one for it takes a word for each thing that happens, listed at the top of `examples/fake-updater.rs`:
+
+```bash
+SUNDAY_RUN=$PWD/target/run cargo run --features software --example fake-updater -- unix:path=/path/to/bus
+```
+
 ## Tests
 
 ```bash
 cargo test --workspace --features software
 ```
 
-They need `dbus-daemon`: each Wi-Fi and Bluetooth test starts one of its own, with
-the stand-in iwd (`src/fake_iwd.rs`) or BlueZ (`src/fake_bluez.rs`) on it.
+They need `dbus-daemon`: each test of Wi-Fi, Bluetooth and updates starts one of its own, with
+the stand-in iwd (`src/fake_iwd.rs`), BlueZ (`src/fake_bluez.rs`) or systemd
+(`src/fake_updater.rs`) on it.
 
 GitHub runs them for every pull request and for `main`, together with clippy, whose warnings
 count as errors there, and a check that the version for the device compiles

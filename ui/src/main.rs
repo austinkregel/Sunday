@@ -37,6 +37,8 @@ mod desk;
 mod fake_bluez;
 #[cfg(test)]
 mod fake_iwd;
+#[cfg(test)]
+mod fake_updater;
 mod games;
 mod guard;
 mod home;
@@ -63,6 +65,7 @@ mod timezone;
 #[cfg(test)]
 mod testing;
 mod topbar;
+mod updates;
 mod wifi;
 mod worker;
 mod volume;
@@ -106,6 +109,8 @@ pub enum Message {
     Worker(worker::Event),
     Wifi(wifi::Event),
     Bluetooth(bluetooth::Event),
+    /// How things stand with updates, or why that can't be known.
+    Updates(Result<updates::State, String>),
     Sessions(sessions::Event),
     Games(games::Event),
     Guard(guard::Event),
@@ -233,6 +238,7 @@ impl State {
             Message::Worker(event) => self.model.hear(event, self.now),
             Message::Wifi(event) => self.model.hear_wifi(event, self.now),
             Message::Bluetooth(event) => self.model.hear_bluetooth(event, self.now),
+            Message::Updates(state) => self.model.updates.hear(state),
             Message::Sessions(event) => self.model.hear_sessions(event, self.now),
             Message::Games(event) => self.model.hear_games(event, self.now),
             Message::Guard(event) => self.model.hear_guard(event, self.now),
@@ -422,6 +428,7 @@ impl State {
             },
             Subscription::run(wifi::start).map(Message::Wifi),
             Subscription::run(bluetooth::start).map(Message::Bluetooth),
+            Subscription::run(updates::start).map(Message::Updates),
             Subscription::run(sessions::start).map(Message::Sessions),
             Subscription::run(games::start).map(Message::Games),
             Subscription::run(guard::start).map(Message::Guard),

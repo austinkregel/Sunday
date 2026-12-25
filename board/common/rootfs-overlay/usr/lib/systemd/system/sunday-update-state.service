@@ -1,0 +1,10 @@
+# Whether a newer version waits for a restart, or didn't start, for Settings to show
+# (docs/decisions.md D50). After each check for an update it is written again.
+[Unit]
+Description=How things stand with Sunday's updates
+Documentation=file:/usr/libexec/sunday-update-state
+Before=systemd-sysupdate-update.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/sunday-update-state started

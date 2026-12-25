@@ -1,6 +1,6 @@
 //! The Settings pages (canvas components Settings, AppearanceSetting and SoundSetting): one
 //! column of groups of rows under the top bar, and the PowerwashDialog. The design has no Time
-//! zone, Bluetooth, Lock or Diagnostics report row and no About page; they are made like the rest.
+//! zone, Bluetooth, Lock, Updates or Diagnostics report row and no About page; they are made like the rest.
 //!
 //! Left out until something backs it: Theme (Sunday is drawn dark only).
 
@@ -22,6 +22,7 @@ use sunday_kit::environment::Source;
 use crate::style::tokens::{radius, size, space as sp, text_style as ts};
 use crate::style::{PALETTE, filled, styled};
 use crate::topbar;
+use crate::updates;
 use crate::widgets::{self, Kind, SMALL_ICON};
 
 /// The part that scrolls, if the page is longer than the screen.
@@ -188,6 +189,11 @@ fn hints<'a>(v: &View<'a>) -> Vec<Element<'a, Message>> {
         Item::ShowDate | Item::Hours24 => vec![up_down(), widgets::hint("Space", "Switch"), tab, back],
         Item::LockAfter(_) => vec![up_down(), widgets::hint("Enter", "Choose"), back],
         Item::Report => vec![up_down(), widgets::hint("Enter", "Save a report"), tab, back],
+        Item::Update => match v.model.updates.now() {
+            updates::Now::Running(_) => vec![up_down(), tab, back],
+            updates::Now::Waiting(_) => vec![up_down(), widgets::hint("Enter", "Restart"), tab, back],
+            _ => vec![up_down(), widgets::hint("Enter", "Check now"), tab, back],
+        },
         Item::Powerwash => vec![up_down(), widgets::hint("Enter", "Request powerwash"), tab, back],
         Item::Install => match (&v.model.install.target, &v.model.install.now) {
             (Err(_), _) | (_, Installing::Running) => vec![up_down(), tab, back],
@@ -278,6 +284,7 @@ fn main<'a>(v: &View<'a>) -> Vec<Element<'a, Message>> {
                 None => "The guard hasn't said yet".to_owned(),
             })),
             setting(v, Group::Device, Item::TimeZone, None, words("Time zone".to_owned(), None), opens(v.clock.place())),
+            update(v),
             report(v),
             install_row(v),
             setting(
@@ -296,6 +303,27 @@ fn main<'a>(v: &View<'a>) -> Vec<Element<'a, Message>> {
         None,
     ));
     groups
+}
+
+/// Looking for a newer Sunday, how far that has got, and starting it.
+fn update<'a>(v: &View<'a>) -> Element<'a, Message> {
+    use updates::Now;
+    let here = &v.about.version;
+    let check = || widgets::push("Check now", Kind::Secondary, false, Message::Row(Item::Update));
+    let (about, trail): (Element<'a, Message>, Element<'a, Message>) = match v.model.updates.now() {
+        Now::Unchecked => (muted_line(format!("This device has Sunday {here}. It looks for a newer version once a day.")), check()),
+        Now::Running("") => (muted_line("Looking for a newer version…".to_owned()), widgets::working("Checking…")),
+        Now::Running(does) => (muted_line(does.to_owned()), widgets::working("Updating…")),
+        Now::Waiting(version) => (
+            muted_line(format!("Sunday {version} is downloaded. It starts when this device restarts.")),
+            widgets::push_icon(Icon::Restart, "Restart", Kind::Primary, false, Some(Message::Row(Item::Update))),
+        ),
+        Now::Failed(why) => (widgets::alert(why, ts::CAPTION), check()),
+        Now::Broken(version) => (widgets::alert(format!("Sunday {version} didn't start, so this device went back to {here}. A newer version will replace it."), ts::CAPTION), check()),
+        Now::Newest(at) => (muted_line(format!("Sunday {here} is the newest version. Checked at {}.", v.clock.time(at))), check()),
+    };
+    let words = column![styled("Updates", ts::BODY_STRONG), about].width(Length::Fill);
+    setting(v, Group::Device, Item::Update, None, words.into(), trail)
 }
 
 /// Saving a diagnostics report onto the SUNDAY partition, and how the last one went.

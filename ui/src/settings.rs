@@ -79,6 +79,8 @@ pub enum Item {
     /// How soon it locks.
     Lock,
     TimeZone,
+    /// Sunday's own updates (D50).
+    Update,
     /// Saving a diagnostics report.
     Report,
     /// Installing Sunday onto this computer's disk (D39).
@@ -105,7 +107,7 @@ impl Group {
             Group::Network => &[Item::Wifi],
             Group::Appearance => &[Item::ShowDate, Item::Hours24],
             Group::Account => &[Item::Account, Item::Server],
-            Group::Device => &[Item::Sound, Item::Bluetooth, Item::Lock, Item::TimeZone, Item::Report, Item::Install, Item::Powerwash, Item::About],
+            Group::Device => &[Item::Sound, Item::Bluetooth, Item::Lock, Item::TimeZone, Item::Update, Item::Report, Item::Install, Item::Powerwash, Item::About],
             Group::Volume => &[Item::Volume],
             Group::Families => &[Item::Family(Family::Attention), Item::Family(Family::Service), Item::Family(Family::Feedback)],
             Group::LockTimes => &LOCK_TIMES,

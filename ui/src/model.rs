@@ -20,6 +20,7 @@ use crate::pads::Pads;
 use crate::server::{Machine, Server};
 use crate::sessions;
 use crate::signin::Step;
+use crate::updates::{self, Updates};
 use crate::session::{Kind, State, Stream};
 use crate::settings::{self, Appearance, Families, Group, Item, Open, Page, Question, Report, There};
 use sunday_kit::environment::Source;
@@ -200,6 +201,7 @@ pub struct Model {
     pub report: Report,
     /// Installing Sunday onto the internal disk.
     pub install: Install,
+    pub updates: Updates,
     /// What Play buttons asked to hear, whichever families are on, until it is taken from here.
     pub samples: Vec<Cue>,
     battery: cues::Battery,
@@ -256,6 +258,7 @@ impl Model {
             pads: Pads::default(),
             report: Report::None,
             install: Install::default(),
+            updates: Updates::default(),
             samples: Vec::new(),
             battery: cues::Battery::default(),
             sounded: Sounded::default(),
@@ -821,6 +824,7 @@ impl Model {
                 if self.install.now == Installing::Running {
                     self.install.now = Installing::Failed(format!("Sunday's guard ended before it was done: {why}. The disk may be half written; install again."));
                 }
+                self.updates.guard_gone(&why);
                 self.lock.gone(why);
             }
             guard::Event::Said(Say::Locked(locked)) => {
@@ -852,6 +856,7 @@ impl Model {
             guard::Event::Said(Say::ReportFailed(why)) => self.report = Report::Failed(why),
             guard::Event::Said(Say::Installed) => self.install.now = Installing::Done,
             guard::Event::Said(Say::InstallFailed(why)) => self.install.now = Installing::Failed(why),
+            guard::Event::Said(Say::UpdateFailed(why)) => self.updates.failed(why),
             guard::Event::Said(Say::Volume(turn)) => {
                 self.volume.turn(turn);
                 self.volume_until = Some(now.steady + VOLUME_FOR);
@@ -1156,6 +1161,17 @@ impl Model {
                     }
                 }
             }
+            Item::Update => match self.updates.now() {
+                updates::Now::Running(_) => {}
+                updates::Now::Waiting(_) => self.leave(Way::Restart),
+                updates::Now::Unchecked | updates::Now::Newest(_) | updates::Now::Failed(_) | updates::Now::Broken(_) => match self.lock.gone_why() {
+                    Some(why) => self.updates.failed(format!("Sunday's guard isn't there: {why}")),
+                    None => {
+                        self.lock.ask(Ask::Update);
+                        self.updates.ask();
+                    }
+                },
+            },
             Item::Powerwash => open.asking = Some(Question::Powerwash),
             // Sunday is on the disk: it starts from there.
             Item::Install if self.install.now == Installing::Done => self.leave(Way::Restart),
@@ -2562,8 +2578,8 @@ mod tests {
         m.back();
         let open = m.settings.as_ref().unwrap();
         assert_eq!((open.page, open.item(Device, m.there()), m.focus), (Page::Main, Item::Sound, Some(Control::Rows(Device))));
-        // Appearance's two rows, Account's two, then Device's first: the fifth of twelve.
-        assert_eq!(m.settings_position(), 4.0 / 11.0);
+        // Appearance's two rows, Account's two, then Device's first: the fifth of thirteen.
+        assert_eq!(m.settings_position(), 4.0 / 12.0);
 
         // Esc on the page closes Settings, and the keyboard is on the item that opened them.
         m.back();
@@ -2712,6 +2728,36 @@ mod tests {
         m.install.now = Installing::Running;
         m.hear_guard(guard::Event::Gone("it ended".into()), Now::read());
         assert!(matches!(&m.install.now, Installing::Failed(why) if why.starts_with("Sunday's guard ended before it was done: it ended")));
+    }
+
+    #[test]
+    fn an_update_is_looked_for_and_then_started() {
+        use crate::updates::tests::{running, waiting};
+        let (mut m, _commands, _sessions, asked) = guarded(&["studio"]);
+        said(&mut m, Say::Locked(false));
+        m.press(Control::Settings);
+        while asked.try_recv().is_ok() {}
+        m.press_row(Item::Update);
+        assert_eq!((asked.try_recv(), m.updates.now()), (Ok(Ask::Update), updates::Now::Running("")));
+        m.press_row(Item::Update);
+        assert!(asked.try_recv().is_err(), "it runs already");
+        said(&mut m, Say::UpdateFailed("no unit".into()));
+        assert_eq!(m.updates.now(), updates::Now::Failed("no unit"));
+        m.press_row(Item::Update);
+        assert_eq!(asked.try_recv(), Ok(Ask::Update), "it can be tried again");
+        // As when the daily check began by itself.
+        m.updates.hear(Ok(running("Updating to 'v2'.")));
+        m.press_row(Item::Update);
+        assert!(asked.try_recv().is_err());
+        m.updates.hear(Ok(waiting("v2")));
+        // What isn't saved is asked about first, as for any restart.
+        unsaved(&mut m, &["notes.md"]);
+        m.press_row(Item::Update);
+        assert_eq!((asked.try_recv().is_err(), &m.lock.menu), (true, &Some(Menu::Sure(Way::Restart))));
+        m.press(Control::Cancel);
+        unsaved(&mut m, &[]);
+        m.press_row(Item::Update);
+        assert_eq!(asked.try_recv(), Ok(Ask::Restart));
     }
 
     #[test]

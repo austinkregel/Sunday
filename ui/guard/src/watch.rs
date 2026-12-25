@@ -29,6 +29,9 @@ pub enum Job {
     Report,
     /// `sunday-install`, which puts Sunday onto the internal disk.
     Install,
+    /// systemd's updater, which a timer starts once a day too. It goes on by itself: this job is
+    /// done once it runs.
+    Update,
 }
 
 impl Job {
@@ -37,6 +40,7 @@ impl Job {
             Job::Powerwash => "systemd-factory-reset-request.service",
             Job::Report => "sunday-report.service",
             Job::Install => "sunday-install.service",
+            Job::Update => "systemd-sysupdate-update.service",
         }
     }
 
@@ -44,7 +48,7 @@ impl Job {
     pub fn why(self) -> Option<&'static str> {
         match self {
             Job::Install => Some("/run/sunday-install/why"),
-            Job::Powerwash | Job::Report => None,
+            Job::Powerwash | Job::Report | Job::Update => None,
         }
     }
 }
@@ -207,6 +211,8 @@ impl Watch {
                     Err(why) => Say::InstallFailed(why),
                 })]
             }
+            Heard::Ran(Job::Update, Ok(())) => Vec::new(),
+            Heard::Ran(Job::Update, Err(why)) => vec![Act::Say(Say::UpdateFailed(why))],
         }
     }
 
@@ -241,11 +247,12 @@ impl Watch {
                 Vec::new()
             }
             // Only whoever has the device open, on Home's own screen, can ask for these.
-            Ask::Powerwash | Ask::SaveReport | Ask::Install if !self.owned || self.locked => {
+            Ask::Powerwash | Ask::SaveReport | Ask::Install | Ask::Update if !self.owned || self.locked => {
                 let why = if self.locked { "the device is locked" } else { "nobody is signed in" }.to_owned();
                 vec![Act::Say(match ask {
                     Ask::Powerwash => Say::Failed { what: REQUEST_POWERWASH.to_owned(), why },
                     Ask::Install => Say::InstallFailed(why),
+                    Ask::Update => Say::UpdateFailed(why),
                     _ => Say::ReportFailed(why),
                 })]
             }
@@ -260,6 +267,8 @@ impl Watch {
                 self.installing = true;
                 vec![Act::Run(Job::Install)]
             }
+            // While it runs, systemd leaves it at that.
+            Ask::Update => vec![Act::Run(Job::Update)],
         }
     }
 
@@ -473,6 +482,16 @@ mod tests {
     }
 
     #[test]
+    fn the_updater_is_only_started() {
+        let now = Instant::now();
+        let mut watch = Watch::new(true, false, 900, now);
+        assert_eq!(watch.hear(Heard::Home(Ask::Update), now), [Act::Run(Job::Update)]);
+        assert_eq!(watch.hear(Heard::Ran(Job::Update, Ok(())), now), [], "how it goes is seen elsewhere");
+        let failed = watch.hear(Heard::Ran(Job::Update, Err("no unit".into())), now);
+        assert_eq!(failed, [Act::Say(Say::UpdateFailed("no unit".into()))]);
+    }
+
+    #[test]
     fn a_report_is_written_once_at_a_time() {
         let now = Instant::now();
         let mut watch = Watch::new(true, false, 900, now);
@@ -491,6 +510,7 @@ mod tests {
             assert_eq!(watch.hear(Heard::Home(Ask::Powerwash), now), [powerwash]);
             assert_eq!(watch.hear(Heard::Home(Ask::SaveReport), now), [Act::Say(Say::ReportFailed(why.into()))]);
             assert_eq!(watch.hear(Heard::Home(Ask::Install), now), [Act::Say(Say::InstallFailed(why.into()))]);
+            assert_eq!(watch.hear(Heard::Home(Ask::Update), now), [Act::Say(Say::UpdateFailed(why.into()))]);
         };
         refused(&mut Watch::new(true, true, 900, now), "the device is locked");
         refused(&mut Watch::new(false, false, 900, now), "nobody is signed in");

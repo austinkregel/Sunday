@@ -12,6 +12,8 @@ use ureq::tls::{RootCerts, TlsConfig};
 use url::{Host, Url};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// A report can be megabytes, on a slow network.
+const REPORT_TIMEOUT: Duration = Duration::from_secs(120);
 /// The cookie compute-agent-server keeps its session in.
 pub const SESSION_COOKIE: &str = "session";
 
@@ -223,6 +225,29 @@ impl Server {
         match response.status().as_u16() {
             200 => Ok(response.body_mut().read_json::<Status>().map_err(failed)?.clients),
             401 => Err(ListError::SignedOut),
+            code => Err(ListError::Failed(format!("the server answered {code}"))),
+        }
+    }
+
+    /// Sends a diagnostics report, compressed with gzip, and returns the name it is kept under
+    /// there.
+    pub fn send_report(&self, session: &str, report: &[u8]) -> Result<String, ListError> {
+        #[derive(Deserialize)]
+        struct Stored {
+            name: String,
+        }
+        let failed = |e: ureq::Error| ListError::Failed(e.to_string());
+        let mut response = agent(REPORT_TIMEOUT)
+            .post(self.at("/api/device-reports").as_str())
+            .header("Cookie", format!("{SESSION_COOKIE}={session}"))
+            .header("Content-Type", "application/gzip")
+            .send(report)
+            .map_err(failed)?;
+        match response.status().as_u16() {
+            201 => Ok(response.body_mut().read_json::<Stored>().map_err(failed)?.name),
+            401 => Err(ListError::SignedOut),
+            404 => Err(ListError::Failed("the server doesn't take reports yet; it needs a newer compute-agent-server".to_owned())),
+            413 => Err(ListError::Failed("the report is larger than the server takes".to_owned())),
             code => Err(ListError::Failed(format!("the server answered {code}"))),
         }
     }

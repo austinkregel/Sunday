@@ -53,6 +53,7 @@ mod networks;
 mod pads;
 mod panel;
 mod power;
+mod report;
 mod screen;
 mod session;
 mod sessions;
@@ -134,6 +135,7 @@ pub enum Message {
     Sample(Family),
     /// A paired gamepad's Forget button.
     ForgetPad(usize),
+    SendReport,
     /// The volume slider, with the mouse.
     Slide(u8),
     /// Tab, or Shift+Tab.
@@ -259,6 +261,7 @@ impl State {
             Message::App(index) => self.model.press_app(index),
             Message::Sample(family) => self.model.play(family),
             Message::ForgetPad(at) => self.model.forget_pad(at),
+            Message::SendReport => self.model.send_report(),
             Message::Slide(percent) => self.model.slide(percent),
             Message::Choose(row) => self.model.choose(row),
             Message::Step(step) => self.model.step(step),

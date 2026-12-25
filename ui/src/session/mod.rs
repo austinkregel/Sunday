@@ -45,6 +45,11 @@ pub fn is_running(slot: u8) -> bool {
     run().join(format!("sunday-session-{slot}")).exists()
 }
 
+/// Where the guard has a diagnostics report put for Home to send: Home's own directory.
+pub fn collected_report() -> PathBuf {
+    run().join("sunday-ui/report.txt")
+}
+
 fn run() -> PathBuf {
     crate::required(RUN_VAR).into()
 }

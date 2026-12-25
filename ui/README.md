@@ -68,7 +68,8 @@ one way and `Say`s the other (`guard/src/lib.rs`), each a line of JSON. `guard/s
 decides, and its tests say how. Besides whether somebody is signed in, it keeps how soon the
 device locks (`lock-after` in its state directory), which Settings chooses. For a powerwash
 request, the diagnostics report and installing on the internal disk it has systemd start a unit and waits
-for how it ends (`guard/src/units.rs`), because they need more than the guard may do.
+for how it ends (`guard/src/units.rs`), because they need more than the guard may do. A report to
+send ends up in Home's own directory, `SUNDAY_RUN/sunday-ui`, and Home sends it (`src/report.rs`).
 
 Never run it on a build host: it would hold that computer's consoles, and could switch it off.
 
@@ -178,7 +179,7 @@ sockets and a logind that may switch consoles. Rebase is started as `rebase`, fr
 
 Home shows nothing before it has heard from the guard. A stand-in remembers whether the device is
 locked, and does nothing else (`examples/fake-guard.rs`; with `locked`, it starts locked). A
-report it answers when told `saved` or `unsaved`, an install when told `installed` or
+report it answers when told `saved`, `collected` or `unsaved`, an install when told `installed` or
 `uninstalled`, and a powerwash it only prints:
 
 ```bash

@@ -884,6 +884,8 @@ login shell.
 
 ## D19: Diagnostics leave the device on the USB stick (2026-12-08; on its own partition since 2026-12-15)
 
+(Since 2026-12-25, a report can also be sent to the person's server: D51.)
+
 Sunday has no SSH and nothing that uploads, so command output cannot be sent from the
 device. A FAT partition, which every OS reads, is the channel.
 
@@ -2261,6 +2263,35 @@ why; if a version didn't start in any of its 3 tries (D41), it says that this on
 script, with stand-ins for what it runs, for each of its answers. **To verify on the device:** a check
 from the row, with and without a newer release; the first error being the useful one; the row after a
 restart, and after a version that didn't start.
+
+## D51: Sending a diagnostics report (2026-12-25)
+
+**User decision (2026-12-25):** Sunday can send a report over the network. Getting one off an
+installed computer took a USB stick and a root console, and a release has no login for root (D34).
+
+**It goes to the person's compute-agent-server**, where Home is signed in already, so there is no
+other address or key to set up. **Send report** is beside **Save report** in Settings › This device.
+Nothing is sent unless somebody presses it. Saving onto the SUNDAY partition (D19) stays, for when
+the network or the sign-in is what's broken.
+
+**How it works:**
+- Writing a report takes root, and the guard has no network. So Home asks the guard
+  (`Ask::CollectReport`), which has systemd run `sunday-report collect`. The device must be open and
+  somebody signed in, as for saving one.
+- The script writes the file where only root can, gives it to Home, and moves it to
+  `/run/sunday-ui/report.txt`. Root never opens a file in Home's own directory, where a link could
+  lead it elsewhere.
+- Home (`ui/src/report.rs`) deletes the file as it reads it, compresses it, and posts it to
+  `/api/device-reports` with the session's cookie, on a thread of its own. The device can be locked
+  and unlocked meanwhile.
+- The server takes up to 32 MB, keeps the newest 30 where only its own user can read them, and has no
+  way to read one back over the network. The row says the name it gave the report.
+- A server that is too old answers 404, and the row says so.
+
+**Checked on a build host:** the tests; the script's `collect` in a namespace of its own, with
+stand-ins for the slow commands; Home's client against the server's own routes, with reports of up
+to 20 MB, one that is too large, and a session that is over. **To verify on the device:** the whole
+way, and how large a real report is.
 
 ## Open questions
 

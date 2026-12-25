@@ -14,7 +14,9 @@ use iced::futures::channel::mpsc::{UnboundedSender, unbounded};
 use crate::account::{Access, Account};
 use crate::key::{KeyError, SecurityKey, UsbKeys};
 use crate::known;
+use crate::report;
 use crate::server::{ListError, Machine, Server};
+use crate::session::collected_report;
 use crate::signin::{self, SignInError, SignedIn, Step};
 use crate::threads::{AbortOnPanic, Backoff};
 
@@ -24,6 +26,8 @@ const REFRESH: Duration = Duration::from_secs(5);
 const UNLOCK_ROUND: Duration = Duration::from_secs(60);
 /// The longest wait between tries that fail, in seconds.
 const LONGEST_WAIT: u64 = 30;
+/// Why a report can't be sent.
+const SIGNED_OUT: &str = "the sign-in has ended. Sign in, and send it again";
 
 #[derive(Debug, Clone)]
 pub enum Command {
@@ -42,6 +46,8 @@ pub enum Command {
     Anew(bool),
     /// Forget the session and sign in again, as the same person.
     SignOut,
+    /// Send the diagnostics report that the guard has had written.
+    SendReport,
     /// Forget the session and end: another server comes, with a worker of its own.
     Stop,
 }
@@ -71,6 +77,9 @@ pub enum Event {
     Trying,
     /// This host didn't answer.
     Failed { host: String, reason: String },
+    /// What became of a report: the name the server keeps it under, or why it isn't there.
+    /// It is about nothing else, so it counts whatever was asked since.
+    ReportSent(Result<String, String>),
     /// A command has arrived. What follows takes it into account.
     Heard,
 }
@@ -214,6 +223,7 @@ impl<K: SecurityKey> Worker<K> {
                 self.account.set_session(None);
                 self.asking = None;
             }
+            Command::SendReport => self.send_report(),
             Command::Stop => {
                 self.account.set_session(None);
                 self.stopped = true;
@@ -290,6 +300,30 @@ impl<K: SecurityKey> Worker<K> {
             }
         };
         thread::Builder::new().name("expired".into()).spawn(ask).expect("cannot start a thread to ask the server");
+    }
+
+    /// Beside the rest: it can take a while, and a key has to unlock the device meanwhile.
+    fn send_report(&self) {
+        let Some(session) = self.account.session().map(str::to_owned) else {
+            return self.tell(Event::ReportSent(Err(SIGNED_OUT.to_owned())));
+        };
+        let (server, events, expired, interrupt) = (self.server.clone(), self.events.clone(), self.expired.clone(), self.interrupt.clone());
+        let send = move || {
+            let sent = report::send(&server, &session, &collected_report()).map_err(|e| match e {
+                ListError::SignedOut => {
+                    expired.store(true, Ordering::SeqCst);
+                    interrupt.store(true, Ordering::SeqCst);
+                    SIGNED_OUT.to_owned()
+                }
+                ListError::Failed(why) => why,
+            });
+            match &sent {
+                Ok(name) => log::info!("the report is on the server, as {name}"),
+                Err(why) => log::error!("the report wasn't sent: {why}"),
+            }
+            let _ = events.unbounded_send(Event::ReportSent(sent));
+        };
+        thread::Builder::new().name("report".into()).spawn(send).expect("cannot start a thread to send the report");
     }
 
     fn unlocked(&mut self) {
@@ -405,6 +439,16 @@ mod tests {
         worker.turn();
         assert_eq!((worker.account.session(), worker.account.email(), worker.account.keys().len()), (None, Some("sam@example.com"), 1));
         assert!(said(&mut stream).iter().any(|event| event == r#"SigningIn { email: "sam@example.com" }"#));
+    }
+
+    #[test]
+    fn a_report_needs_a_session() {
+        let (mut worker, mut stream, handle) = worker("worker-report", 1, 1);
+        worker.account.set_session(None);
+        handle.send(Command::SendReport);
+        worker.backoff = Backoff::up_to(0);
+        worker.turn();
+        assert!(said(&mut stream).iter().any(|event| event.starts_with("ReportSent(Err(\"the sign-in has ended")));
     }
 
     #[test]

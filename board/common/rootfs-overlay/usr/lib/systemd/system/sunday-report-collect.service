@@ -1,0 +1,11 @@
+# Sunday's diagnostics report, for Home to send to the person's server (docs/decisions.md D51).
+# Started from Settings, through sunday-guard, which waits for it.
+[Unit]
+Description=Sunday's diagnostics report, to send
+Documentation=file:/usr/bin/sunday-report
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/sunday-report collect
+# As for sunday-report.service.
+TimeoutStartSec=5min

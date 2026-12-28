@@ -2580,15 +2580,25 @@ was the other way; the person's computer has a harder time with a 3:2 resolution
 stream's own shape, in the middle, with black around it. SDL could do this itself
 (`SDL_RenderSetLogicalSize`), but that also scales how far the mouse moves.
 
-**PROVEN (2026-12-28, build host),** with the patched `sdl.c` itself, SDL 2.32.10's software renderer
-and a circle as the picture:
+**Correction (2026-12-28).** v0.4.4 had only that, and the picture was still stretched on the device.
+Moonlight asked for `SDL_WINDOW_FULLSCREEN` with a window of the stream's size. On Wayland SDL then
+pretends that the screen has that size, and stretches the result over the real screen
+(`FullscreenModeEmulation` in `SDL_waylandwindow.c`), so `sdl.c` saw a 16:9 window and left no bars.
+The first test showed a window instead of the full screen, and so missed it. The patch now asks for
+`SDL_WINDOW_FULLSCREEN_DESKTOP`, which is the screen's own size. Captured mouse movement isn't scaled in
+either mode (`relative_pointer_handle_relative_motion`).
+
+**PROVEN (2026-12-28, build host),** with `sdl.c` itself, full screen on Wayland (sway, a screen without
+hardware), SDL 2.32.10 with OpenGL in software, a circle as the picture, and a picture taken of the
+screen:
 
 | Screen | Picture |
 |---|---|
-| 2256x1504, before | 2256x1504, the circle 633x751 |
+| 2256x1504, v0.4.4 | 2256x1504, the circle 633x751 |
 | 2256x1504 | 2256x1269, the circle 633x634 |
 | 1920x1080 | 1920x1080 |
-| 3440x1440 | 2560x1440 |
+| 3440x1440, v0.4.4 | 3440x1440, the circle 966x719 |
+| 3440x1440 | 2560x1440, the circle 719x719 |
 | 1200x1920 | 1200x675 |
 | 1024x768 | 1024x576 |
 

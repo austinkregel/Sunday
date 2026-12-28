@@ -1,0 +1,300 @@
+Subject: [PATCH] seat: let clients lock and confine the pointer
+
+Cage had relative motion but not the pointer constraints that go with it. SDL
+needs both to capture the mouse. Without them the hidden cursor went on moving,
+and motion ended where it met the edge of the output, so in a game or a remote
+desktop the pointer couldn't be moved any further.
+
+A constraint is in force while the cursor is on its surface, and inside its
+region if it has one. While the pointer is locked the cursor stays where it is
+and the client gets only relative motion. Where a client would like the cursor
+to be afterwards (the position hint) is not looked at.
+
+Upstream: not sent.
+---
+--- a/cage.c
++++ b/cage.c
+@@ -33,6 +33,7 @@
+ #include <wlr/types/wlr_output_management_v1.h>
+ #include <wlr/types/wlr_presentation_time.h>
+ #include <wlr/types/wlr_primary_selection_v1.h>
++#include <wlr/types/wlr_pointer_constraints_v1.h>
+ #include <wlr/types/wlr_relative_pointer_v1.h>
+ #include <wlr/types/wlr_scene.h>
+ #include <wlr/types/wlr_screencopy_v1.h>
+@@ -553,6 +554,14 @@
+ 		goto end;
+ 	}
+ 
++	server.pointer_constraints = wlr_pointer_constraints_v1_create(server.wl_display);
++	if (!server.pointer_constraints) {
++		wlr_log(WLR_ERROR, "Unable to create the pointer constraints manager");
++		ret = 1;
++		goto end;
++	}
++	wl_signal_add(&server.pointer_constraints->events.new_constraint, &server.new_pointer_constraint);
++
+ 	server.foreign_toplevel_manager = wlr_foreign_toplevel_manager_v1_create(server.wl_display);
+ 	if (!server.foreign_toplevel_manager) {
+ 		wlr_log(WLR_ERROR, "Unable to create the foreign toplevel manager");
+--- a/meson.build
++++ b/meson.build
+@@ -41,6 +41,7 @@
+ wayland_server = dependency('wayland-server')
+ xkbcommon      = dependency('xkbcommon')
+ libinput       = dependency('libinput')
++pixman         = dependency('pixman-1')
+ math           = cc.find_library('m')
+ 
+ have_xwayland = wlroots.get_variable(pkgconfig: 'have_xwayland', internal: 'have_xwayland') == 'true'
+@@ -115,6 +116,7 @@
+     wlroots,
+     xkbcommon,
+     libinput,
++    pixman,
+     math,
+   ],
+   install: true,
+--- a/seat.c
++++ b/seat.c
+@@ -12,6 +12,7 @@
+ 
+ #include <assert.h>
+ #include <linux/input-event-codes.h>
++#include <math.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <wayland-server-core.h>
+@@ -23,6 +24,7 @@
+ #include <wlr/types/wlr_data_device.h>
+ #include <wlr/types/wlr_idle_notify_v1.h>
+ #include <wlr/types/wlr_keyboard_group.h>
++#include <wlr/types/wlr_pointer_constraints_v1.h>
+ #include <wlr/types/wlr_primary_selection.h>
+ #include <wlr/types/wlr_relative_pointer_v1.h>
+ #include <wlr/types/wlr_scene.h>
+@@ -32,6 +34,7 @@
+ #include <wlr/types/wlr_virtual_pointer_v1.h>
+ #include <wlr/types/wlr_xcursor_manager.h>
+ #include <wlr/util/log.h>
++#include <wlr/util/region.h>
+ #if CAGE_HAS_XWAYLAND
+ #include <wlr/xwayland.h>
+ #endif
+@@ -666,6 +669,112 @@
+ 	wlr_idle_notifier_v1_notify_activity(seat->server->idle, seat->seat);
+ }
+ 
++/* Finds where the cursor is on the surface of a constraint. */
++static bool
++cursor_on_constraint(struct cg_seat *seat, struct wlr_pointer_constraint_v1 *constraint, double *sx, double *sy)
++{
++	struct wlr_surface *surface = NULL;
++	return desktop_view_at(seat->server, seat->cursor->x, seat->cursor->y, &surface, sx, sy) &&
++	       surface == constraint->surface;
++}
++
++static void
++release_constraint(struct cg_seat *seat)
++{
++	seat->constraint = NULL;
++	wl_list_remove(&seat->constraint_destroy.link);
++}
++
++static void
++handle_constraint_destroy(struct wl_listener *listener, void *data)
++{
++	struct cg_seat *seat = wl_container_of(listener, seat, constraint_destroy);
++	release_constraint(seat);
++}
++
++/* Puts the constraint in force that belongs to the surface under the cursor,
++ * and ends the one of a surface that the cursor is no longer on. */
++static void
++update_constraint(struct cg_seat *seat)
++{
++	struct wlr_surface *surface = seat->seat->pointer_state.focused_surface;
++	struct wlr_pointer_constraint_v1 *constraint = NULL;
++	if (surface) {
++		constraint = wlr_pointer_constraints_v1_constraint_for_surface(seat->server->pointer_constraints,
++										surface, seat->seat);
++	}
++
++	double sx, sy;
++	if (constraint && (!cursor_on_constraint(seat, constraint, &sx, &sy) ||
++			   !pixman_region32_contains_point(&constraint->region, floor(sx), floor(sy), NULL))) {
++		constraint = NULL;
++	}
++
++	if (constraint == seat->constraint) {
++		return;
++	}
++
++	if (seat->constraint) {
++		struct wlr_pointer_constraint_v1 *previous = seat->constraint;
++		release_constraint(seat);
++		wlr_pointer_constraint_v1_send_deactivated(previous);
++	}
++
++	if (constraint) {
++		seat->constraint = constraint;
++		seat->constraint_destroy.notify = handle_constraint_destroy;
++		wl_signal_add(&constraint->events.destroy, &seat->constraint_destroy);
++		seat->locked_lx = seat->cursor->x;
++		seat->locked_ly = seat->cursor->y;
++		wlr_pointer_constraint_v1_send_activated(constraint);
++	}
++}
++
++static void
++handle_new_pointer_constraint(struct wl_listener *listener, void *data)
++{
++	struct cg_server *server = wl_container_of(listener, server, new_pointer_constraint);
++	struct wlr_pointer_constraint_v1 *constraint = data;
++
++	/* Without a region of its own, wlroots only fills this in at the next
++	 * commit of the surface, and the client may be waiting for us. */
++	if (pixman_region32_empty(&constraint->current.region)) {
++		pixman_region32_copy(&constraint->region, &constraint->surface->input_region);
++	}
++	update_constraint(server->seat);
++}
++
++static bool
++cursor_is_locked(struct cg_seat *seat)
++{
++	return seat->constraint && seat->constraint->type == WLR_POINTER_CONSTRAINT_V1_LOCKED;
++}
++
++/* Shortens a motion so that the cursor stays where it is confined to. */
++static void
++confine_motion(struct cg_seat *seat, double *dx, double *dy)
++{
++	double sx, sy, x, y;
++	if (seat->constraint && cursor_on_constraint(seat, seat->constraint, &sx, &sy) &&
++	    wlr_region_confine(&seat->constraint->region, sx, sy, sx + *dx, sy + *dy, &x, &y)) {
++		*dx = x - sx;
++		*dy = y - sy;
++	}
++}
++
++/* The cursor is locked: tell the client of the motion, and leave the cursor. */
++static void
++process_locked_motion(struct cg_seat *seat, uint32_t time_msec, double dx, double dy, double dx_unaccel,
++		      double dy_unaccel)
++{
++	if (dx != 0 || dy != 0) {
++		wlr_relative_pointer_manager_v1_send_relative_motion(seat->server->relative_pointer_manager, seat->seat,
++								     (uint64_t) time_msec * 1000, dx, dy, dx_unaccel,
++								     dy_unaccel);
++	}
++	wlr_idle_notifier_v1_notify_activity(seat->server->idle, seat->seat);
++}
++
+ static void
+ process_cursor_motion(struct cg_seat *seat, uint32_t time_msec, double dx, double dy, double dx_unaccel,
+ 		      double dy_unaccel)
+@@ -681,6 +790,7 @@
+ 		wlr_seat_pointer_notify_enter(wlr_seat, surface, sx, sy);
+ 		wlr_seat_pointer_notify_motion(wlr_seat, time_msec, sx, sy);
+ 	}
++	update_constraint(seat);
+ 
+ 	if (dx != 0 || dy != 0) {
+ 		wlr_relative_pointer_manager_v1_send_relative_motion(seat->server->relative_pointer_manager, wlr_seat,
+@@ -705,10 +815,22 @@
+ 	double lx, ly;
+ 	wlr_cursor_absolute_to_layout_coords(seat->cursor, &event->pointer->base, event->x, event->y, &lx, &ly);
+ 
++	if (cursor_is_locked(seat)) {
++		double dx = lx - seat->locked_lx;
++		double dy = ly - seat->locked_ly;
++		seat->locked_lx = lx;
++		seat->locked_ly = ly;
++		process_locked_motion(seat, event->time_msec, dx, dy, dx, dy);
++		return;
++	}
++
+ 	double dx = lx - seat->cursor->x;
+ 	double dy = ly - seat->cursor->y;
+ 
+-	wlr_cursor_warp_absolute(seat->cursor, &event->pointer->base, event->x, event->y);
++	double confined_dx = dx, confined_dy = dy;
++	confine_motion(seat, &confined_dx, &confined_dy);
++	wlr_cursor_warp_closest(seat->cursor, &event->pointer->base, seat->cursor->x + confined_dx,
++				seat->cursor->y + confined_dy);
+ 	process_cursor_motion(seat, event->time_msec, dx, dy, dx, dy);
+ 	wlr_idle_notifier_v1_notify_activity(seat->server->idle, seat->seat);
+ }
+@@ -719,7 +841,15 @@
+ 	struct cg_seat *seat = wl_container_of(listener, seat, cursor_motion_relative);
+ 	struct wlr_pointer_motion_event *event = data;
+ 
+-	wlr_cursor_move(seat->cursor, &event->pointer->base, event->delta_x, event->delta_y);
++	if (cursor_is_locked(seat)) {
++		process_locked_motion(seat, event->time_msec, event->delta_x, event->delta_y, event->unaccel_dx,
++				      event->unaccel_dy);
++		return;
++	}
++
++	double confined_dx = event->delta_x, confined_dy = event->delta_y;
++	confine_motion(seat, &confined_dx, &confined_dy);
++	wlr_cursor_move(seat->cursor, &event->pointer->base, confined_dx, confined_dy);
+ 	process_cursor_motion(seat, event->time_msec, event->delta_x, event->delta_y, event->unaccel_dx,
+ 			      event->unaccel_dy);
+ 	wlr_idle_notifier_v1_notify_activity(seat->server->idle, seat->seat);
+@@ -823,6 +953,10 @@
+ 	wl_list_remove(&seat->destroy.link);
+ 	wl_list_remove(&seat->session_active.link);
+ 	wl_list_remove(&seat->session_destroy.link);
++	wl_list_remove(&seat->server->new_pointer_constraint.link);
++	if (seat->constraint) {
++		wl_list_remove(&seat->constraint_destroy.link);
++	}
+ 	wl_list_remove(&seat->cursor_motion_relative.link);
+ 	wl_list_remove(&seat->cursor_motion_absolute.link);
+ 	wl_list_remove(&seat->cursor_button.link);
+@@ -901,6 +1035,8 @@
+ 	seat->server = server;
+ 	wl_list_init(&seat->session_active.link);
+ 	wl_list_init(&seat->session_destroy.link);
++	server->new_pointer_constraint.notify = handle_new_pointer_constraint;
++	wl_list_init(&server->new_pointer_constraint.link);
+ 	seat->destroy.notify = handle_destroy;
+ 	wl_signal_add(&seat->seat->events.destroy, &seat->destroy);
+ 
+--- a/seat.h
++++ b/seat.h
+@@ -37,6 +37,12 @@
+ 	struct wl_listener cursor_axis;
+ 	struct wl_listener cursor_frame;
+ 
++	/* The constraint that is in force, if any */
++	struct wlr_pointer_constraint_v1 *constraint;
++	struct wl_listener constraint_destroy;
++	/* Where an absolute device last pointed while the cursor was locked */
++	double locked_lx, locked_ly;
++
+ 	int32_t touch_id;
+ 	double touch_lx;
+ 	double touch_ly;
+--- a/server.h
++++ b/server.h
+@@ -9,6 +9,7 @@
+ #include <wlr/types/wlr_idle_inhibit_v1.h>
+ #include <wlr/types/wlr_idle_notify_v1.h>
+ #include <wlr/types/wlr_output_layout.h>
++#include <wlr/types/wlr_pointer_constraints_v1.h>
+ #include <wlr/types/wlr_relative_pointer_v1.h>
+ #include <wlr/types/wlr_xdg_decoration_v1.h>
+ #include <wlr/util/log.h>
+@@ -68,6 +69,9 @@
+ 
+ 	struct wlr_relative_pointer_manager_v1 *relative_pointer_manager;
+ 
++	struct wlr_pointer_constraints_v1 *pointer_constraints;
++	struct wl_listener new_pointer_constraint;
++
+ 	struct wlr_foreign_toplevel_manager_v1 *foreign_toplevel_manager;
+ 
+ 	bool xdg_decoration;

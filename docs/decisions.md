@@ -1780,6 +1780,9 @@ FFmpeg's libavdevice, libavformat, libavfilter and libswresample are switched of
 `127.0.0.1:47989` and reports `address` (the one the machine reaches its server from), `port`,
 `hostname` and `gamestreamVersion`. The server passes capabilities through as they are.
 
+**Shown on the device (2026-12-21, user reports):** a stream felt smooth, and its sound worked. The
+mouse could only move inside a smaller box when the stream's size wasn't the screen's (D52).
+
 **Still to do:** gamepads, a Settings group for the stream, and measuring CPU use and delay on the
 device. Pairing and the Game session are D38.
 
@@ -2292,6 +2295,26 @@ the network or the sign-in is what's broken.
 stand-ins for the slow commands; Home's client against the server's own routes, with reports of up
 to 20 MB, one that is too large, and a session that is over. **To verify on the device:** the whole
 way, and how large a real report is.
+
+## D52: Cage lets a program capture the mouse (2026-12-28)
+
+**The problem (user report, 2026-12-21):** in a stream the mouse could only move inside a smaller
+box when the stream's size wasn't the screen's.
+
+**Why.** Moonlight captures the mouse with SDL's relative mode and sends the machine only how far it
+moved. On Wayland SDL needs two protocols for that, relative motion and pointer constraints. Cage
+0.3.1 has only the first. So Cage's own hidden pointer went on moving, and once it was at the edge
+of the screen no more motion came. It also kept a game from turning any further.
+
+**The change:** `patches/cage/0004-…` adds pointer constraints. While a program has the pointer
+locked, it stays where it is and only the motion is passed on. Confining it to an area works too,
+which SDL also asks for. Every session runs under Cage, so every program can do this, but only while
+the pointer is on its own window.
+
+**PROVEN (2026-12-28, build host):** the image's own SDL in a headless Cage with a screen 1280
+pixels wide. 5000 pixels of motion from the middle arrived as 639 before the patch, and as 5000 after
+it. Releasing the pointer, confining it, and ending the program while it was locked work as well.
+**To verify on the device:** the mouse in a stream, and that it is back to normal in Home after one.
 
 ## Open questions
 

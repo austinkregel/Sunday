@@ -13,8 +13,9 @@
 COMPUTE_AGENT_RELEASE = 0.0.63
 COMPUTE_AGENT_VERSION = $(COMPUTE_AGENT_RELEASE)
 COMPUTE_AGENT_SITE = $(call github,austinkregel,compute-agent,v$(COMPUTE_AGENT_VERSION))
-# The agent has no licence file yet. What it is built with is collected by tools/module-licences.
-COMPUTE_AGENT_LICENSE = no licence stated (by the author of Sunday)
+# What it is built with is collected by tools/module-licences.
+COMPUTE_AGENT_LICENSE = MIT
+COMPUTE_AGENT_LICENSE_FILES = LICENSE
 
 COMPUTE_AGENT_GOMOD = github.com/austinkregel/compute-agent
 COMPUTE_AGENT_BUILD_TARGETS = cmd/agent

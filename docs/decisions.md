@@ -2506,10 +2506,8 @@ turns it off. After **Change server** the device reports to the old one until so
 new one. Home's list of machines leaves out those that only report: there is nothing to open on them.
 
 **The report** (D51) has the agent's state and log, and never `identity.json`, which has the key.
-**A release** has the licences of the Go modules in the agent (`tools/module-licences`).
-
-**Open:** compute-agent's repository has no licence file. PROVEN on 2026-12-28; it needs one before an
-image with the agent is passed on.
+**A release** has the licences of the Go modules in the agent (`tools/module-licences`). The agent
+itself is under the MIT licence, from v0.0.63 on.
 
 **PROVEN (2026-12-28, build host):**
 - The package builds with Buildroot's Go into one static program that says `v0.0.63`, from a local copy

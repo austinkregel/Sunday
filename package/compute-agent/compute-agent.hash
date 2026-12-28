@@ -1,2 +1,3 @@
 # Without a line for compute-agent-0.0.63-go2.tar.gz, building from the release stops here. It is
 # added once v0.0.63 is published (compute-agent.mk says how).
+sha256  2d236a43f0fe979521bfa0962a8e426b337717e260de3e0307c7b738eca8927b  LICENSE

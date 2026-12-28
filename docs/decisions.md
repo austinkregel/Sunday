@@ -2488,6 +2488,36 @@ of every PCI and USB device.
 that the device wakes up, that a sound's start isn't cut off after silence, and that a USB-C screen
 still works.
 
+## D59: A stream keeps its shape (2026-12-28)
+
+**The problem (user report, 2026-12-28):** a game stream filled the width of the screen and was
+stretched in height.
+
+**Why.** PROVEN from moonlight-embedded 2.7.1's `src/sdl.c`: it draws each frame over the whole window,
+whatever the shape of either. The stream is 1920x1080 (16:9, D37) and the Framework's screen is
+2256x1504 (3:2), so the picture was 19% too tall.
+
+**User decision (2026-12-28):** correct proportions on any screen. Streaming in the screen's own shape
+was the other way; the person's computer has a harder time with a 3:2 resolution.
+
+**The change** (`patches/moonlight-embedded/0001`): the picture has the largest size that fits with the
+stream's own shape, in the middle, with black around it. SDL could do this itself
+(`SDL_RenderSetLogicalSize`), but that also scales how far the mouse moves.
+
+**PROVEN (2026-12-28, build host),** with the patched `sdl.c` itself, SDL 2.32.10's software renderer
+and a circle as the picture:
+
+| Screen | Picture |
+|---|---|
+| 2256x1504, before | 2256x1504, the circle 633x751 |
+| 2256x1504 | 2256x1269, the circle 633x634 |
+| 1920x1080 | 1920x1080 |
+| 3440x1440 | 2560x1440 |
+| 1200x1920 | 1200x675 |
+| 1024x768 | 1024x576 |
+
+**To verify on the device:** the same with a real stream, and that the bars stay black.
+
 ## Open questions
 
 - **Rust GUI toolkit:** decided, iced (D7). Still to show: displaying `on_rgba` frames

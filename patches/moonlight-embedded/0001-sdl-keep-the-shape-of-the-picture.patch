@@ -1,0 +1,70 @@
+Subject: [PATCH] sdl: keep the shape of the picture
+
+The picture was stretched over the whole window. On a screen with another shape
+than the stream it came out too tall or too wide. It now has its own shape, in
+the middle, with black around it.
+
+Upstream: not sent.
+---
+--- a/src/sdl.c
++++ b/src/sdl.c
+@@ -30,6 +30,7 @@
+ static SDL_Window *window;
+ static SDL_Renderer *renderer;
+ static SDL_Texture *bmp;
++static int stream_width, stream_height;
+ 
+ SDL_mutex *mutex;
+ 
+@@ -62,6 +63,12 @@
+     exit(1);
+   }
+ 
++  stream_width = width;
++  stream_height = height;
++
++  // The color of what the picture leaves free
++  SDL_SetRenderDrawColor(renderer, 0, 0, 0, SDL_ALPHA_OPAQUE);
++
+   mutex = SDL_CreateMutex();
+   if (!mutex) {
+     fprintf(stderr, "Couldn't create mutex\n");
+@@ -69,6 +76,28 @@
+   }
+ }
+ 
++// The largest place in the middle of the window that has the shape of the stream.
++// Not SDL_RenderSetLogicalSize: that also scales how far the mouse moves.
++static SDL_Rect picture_place() {
++  SDL_Rect place;
++  int width, height;
++  if (SDL_GetRendererOutputSize(renderer, &width, &height)) {
++    fprintf(stderr, "SDL: could not get the size of the window: %s\n", SDL_GetError());
++    exit(1);
++  }
++
++  if ((Sint64) width * stream_height > (Sint64) height * stream_width) {
++    place.h = height;
++    place.w = (Sint64) height * stream_width / stream_height;
++  } else {
++    place.w = width;
++    place.h = (Sint64) width * stream_height / stream_width;
++  }
++  place.x = (width - place.w) / 2;
++  place.y = (height - place.h) / 2;
++  return place;
++}
++
+ void sdl_loop() {
+   SDL_Event event;
+ 
+@@ -104,7 +133,8 @@
+             SDL_UpdateYUVTexture(bmp, NULL, data[0], linesize[0], data[1], linesize[1], data[2], linesize[2]);
+             SDL_UnlockMutex(mutex);
+             SDL_RenderClear(renderer);
+-            SDL_RenderCopy(renderer, bmp, NULL, NULL);
++            SDL_Rect place = picture_place();
++            SDL_RenderCopy(renderer, bmp, NULL, &place);
+             SDL_RenderPresent(renderer);
+           } else
+             fprintf(stderr, "Couldn't lock mutex\n");

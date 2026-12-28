@@ -49,6 +49,16 @@ CONFIG_INTEL_VSEC=y
 CONFIG_INTEL_PMT_TELEMETRY=y
 CONFIG_INTEL_PMC_CORE=y
 
+# Parts that go to sleep when nothing uses them (D58). A device without a driver stays fully on,
+# also in a sleep, and keeps the chipset awake: so USB4 is here for the driver of the Thunderbolt
+# controllers. The kernel lets a port that takes devices while running (hotplug) power down only
+# if it handles that itself. The sound chip switches off after 10 seconds without sound.
+# Thunderbolt devices get no access to memory: nothing in Sunday authorizes them (D58).
+CONFIG_USB4=m
+CONFIG_HOTPLUG_PCI=y
+CONFIG_HOTPLUG_PCI_PCIE=y
+CONFIG_SND_HDA_POWER_SAVE_DEFAULT=10
+
 # No booting another kernel from the running system (docs/decisions.md D15, H6)
 # CONFIG_KEXEC is not set
 

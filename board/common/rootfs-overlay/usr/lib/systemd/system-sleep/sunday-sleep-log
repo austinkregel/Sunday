@@ -1,0 +1,75 @@
+#!/bin/bash
+# sunday-sleep-log pre|post ACTION: systemd runs this before and after each sleep. It logs what
+# the sleep cost: how long it was, how much of it the chipset itself slept, and what the battery
+# lost (docs/decisions.md D58). `journalctl -t sunday-sleep` shows them.
+set -euo pipefail
+
+if [ -z "${SUNDAY_SLEEP_LOGGED:-}" ]; then
+	SUNDAY_SLEEP_LOGGED=1 exec systemd-cat -t sunday-sleep "$0" "$@"
+fi
+
+readonly SUPPLIES=${SUNDAY_POWER_SUPPLY:-/sys/class/power_supply}
+readonly STATS=${SUNDAY_SUSPEND_STATS:-/sys/power/suspend_stats}
+readonly BEFORE=${SUNDAY_SLEEP_BEFORE:-/run/sunday-sleep-before}
+
+# "NAME PERCENT STATUS LEVEL UNIT" for each battery of the computer itself, not of a mouse or a
+# gamepad. LEVEL is in thousandths of what the battery counts in, Wh or Ah. Fails if one can't be read.
+batteries() {
+	local d kind scope percent status level unit
+	for d in "$SUPPLIES"/*; do
+		[ -e "$d" ] || continue
+		kind=$(<"$d/type") || return 1
+		[ "$kind" = Battery ] || continue
+		scope=System
+		if [ -f "$d/scope" ]; then scope=$(<"$d/scope") || return 1; fi
+		[ "$scope" != Device ] || continue
+		if [ -f "$d/energy_now" ]; then level=$(<"$d/energy_now") || return 1; unit=mWh
+		elif [ -f "$d/charge_now" ]; then level=$(<"$d/charge_now") || return 1; unit=mAh
+		else echo "${d##*/} has neither energy_now nor charge_now" >&2; return 1
+		fi
+		percent=$(<"$d/capacity") || return 1
+		status=$(<"$d/status") || return 1
+		echo "${d##*/} $percent ${status// /-} $((level / 1000)) $unit"
+	done
+}
+
+case ${1:-} in
+pre)
+	rm -f "$BEFORE"
+	now=$(date +%s)
+	levels=$(batteries)
+	printf '%s\n%s\n' "$now" "$levels" > "$BEFORE"
+	;;
+post)
+	[ -f "$BEFORE" ] || { echo "Nothing was noted before this sleep." >&2; exit 1; }
+	{ read -r began; mapfile -t before; } < "$BEFORE"
+	rm -f "$BEFORE"
+	slept=$(($(date +%s) - began))
+	# In microseconds. Only there when the firmware can sleep by idling.
+	if [ -f "$STATS/last_hw_sleep" ]; then
+		deep="$(($(<"$STATS/last_hw_sleep") / 1000000)) s of them in the chipset's own sleep"
+	else
+		deep="the chipset doesn't say how long it slept itself"
+	fi
+	echo "Slept ${2:-}: $slept s, $deep."
+	# Right after a sleep the battery may not be ready (D30). Waking up waits for this script, so
+	# it tries for a second at most.
+	tries=5
+	until levels=$(batteries); do
+		tries=$((tries - 1))
+		[ "$tries" -gt 0 ] || { echo "The battery can't be read after this sleep." >&2; exit 1; }
+		sleep 0.2
+	done
+	mapfile -t after <<< "$levels"
+	for a in "${after[@]}"; do
+		read -r name percent status level unit <<< "$a"
+		[ -n "$name" ] || continue # no battery
+		for b in "${before[@]}"; do
+			read -r name0 percent0 status0 level0 unit0 <<< "$b"
+			[ "$name" = "$name0" ] && [ "$unit" = "$unit0" ] || continue
+			echo "Battery $name: $percent0% ($level0 $unit, $status0) before, $percent% ($level $unit, $status) after: $((level - level0)) $unit."
+		done
+	done
+	;;
+*) echo "usage: sunday-sleep-log pre|post ACTION" >&2; exit 1 ;;
+esac

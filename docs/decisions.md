@@ -2521,8 +2521,13 @@ image with the agent is passed on.
 - This found that systemd refuses `reset-failed` for a unit that it doesn't have in memory, which
   kept the agent from starting the first time.
 - The tests of `ui/src/reporting.rs`, which run the real script with stand-ins for the agent and systemd.
+- `sunday-reporting` with the real agent and the real server, both from their branches, on this computer:
+  register, the same check number on both sides, approved, metrics, no terminal, removed and noticed.
+  Full access can't be given to a device that registered for reporting.
+- The Framework image builds with the agent in it, and what `tools/check-release` says of the agent is
+  all right.
 
-**To verify on the device:** the whole way with a real server; that the agent can read battery and
+**To verify on the device:** the whole way from Home; that the agent can read battery and
 temperatures in its sandbox; an update of the agent by itself, which needs a newer release; and that
 it goes on after sleep.
 

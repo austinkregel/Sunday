@@ -39,6 +39,19 @@ else
 	fail "gettys are enabled: ${gettys//$fs/}"
 fi
 
+# It never restarts by itself for an update (D53), and looks for one by itself (D41).
+reboots=$(find "$fs/etc/systemd/system" "$fs/usr/lib/systemd/system" -path '*.wants/systemd-sysupdate-reboot.*')
+if [ -z "$reboots" ]; then
+	pass "it doesn't restart by itself for an update"
+else
+	fail "it would restart by itself for an update: ${reboots//$fs/}"
+fi
+if [ -L "$fs/usr/lib/systemd/system/timers.target.wants/systemd-sysupdate-update.timer" ]; then
+	pass "it looks for updates by itself"
+else
+	fail "the timer that looks for updates isn't enabled"
+fi
+
 # The image names no server, so the device asks (D33).
 if [ -e "$fs/etc/sunday/server.env" ]; then
 	# Not what it says: the log may be public, and the address is somebody's own.

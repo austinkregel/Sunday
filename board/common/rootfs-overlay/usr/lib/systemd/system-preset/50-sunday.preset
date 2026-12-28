@@ -1,0 +1,5 @@
+# Sunday never restarts by itself for an update: the person does, from Settings or the power menu
+# (docs/decisions.md D50, D53). systemd enables whatever no preset names, and this would restart the
+# computer at night as soon as an update waits.
+disable systemd-sysupdate-reboot.timer
+disable systemd-sysupdate-reboot.service

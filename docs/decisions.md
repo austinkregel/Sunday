@@ -1982,7 +1982,7 @@ so that a computer installed now doesn't have to be installed again for updates.
   so each one checks at its own time of day. Upstream's `Persistent=yes` stays: a check missed while
   the computer was off runs once it starts. `systemd-analyze verify` (the build host's, 255)
   accepts the timer with the drop-in; when it fires on the device is still to see
-  (`systemctl list-timers`).
+  (`systemctl list-timers`). **Wrong until D53:** the missed check did not run at the start.
 - **When a new version counts as good:** `boot-complete.target` requires `sunday-ui.service`
   (`boot-complete.target.d/50-sunday.conf`). Then `systemd-bless-boot` drops the entry's tries.
   A kernel or root that never gets that far uses up its 3 tries, and systemd-boot starts the
@@ -2315,6 +2315,32 @@ the pointer is on its own window.
 pixels wide. 5000 pixels of motion from the middle arrived as 639 before the patch, and as 5000 after
 it. Releasing the pointer, confining it, and ending the program while it was locked work as well.
 **To verify on the device:** the mouse in a stream, and that it is back to normal in Home after one.
+
+## D53: The daily check runs, and nothing restarts by itself (2026-12-28)
+
+**The problem (user report, 2026-12-28):** an installed laptop with v0.3.0 didn't update to v0.4.0.
+
+**Why.** D41 gave each computer its own time of day with `RandomizedDelaySec=1d` and
+`FixedRandomDelay=yes`. systemd adds that delay to the time of the start when a check was missed, so
+every start began the wait again. A computer that was never on for that long never looked.
+`systemd.timer(5)` describes just this and names `RandomizedOffsetSec=` (since systemd 258) for it.
+
+**The change:** `RandomizedOffsetSec=1d` instead. The time of day is still each computer's own, and a
+missed check runs at the start, after `network-online.target`, which waits up to 2 minutes for a
+network. If there is none, that check fails, and the next one is a day later or from Settings.
+
+**PROVEN (2026-12-28, build host):** the image's systemd 262 as a user's manager, with a stamp that
+says the last check was 2 days before. With the old settings it started nothing and planned the
+check for later; with the new ones it ran at once and planned the next.
+
+**Also found:** `systemd-sysupdate-reboot.timer` was enabled in every image up to v0.4.0, because
+systemd enables what no preset names. Between 4:10 and 4:40 at night it restarts a computer that is
+on and has an update waiting, without asking about unsaved work, which D41 and D50 rule out.
+`system-preset/50-sunday.preset` disables it, and `tools/check-release` looks for it.
+
+**Computers with v0.3.0 or v0.4.0 keep the old timer until they are updated once:** on v0.4.0 with
+Check now in Settings. v0.3.0 has no such button, and only updates if it stays on without a restart
+for up to a day.
 
 ## Open questions
 

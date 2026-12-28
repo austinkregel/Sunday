@@ -2376,6 +2376,31 @@ Sunday's own report has no such trace.
 **To verify on the device:** that an Xbox controller stays connected, comes back after it was off and
 after a restart, and works in a stream; and that a DualShock 4 pairs as well.
 
+## D55: A check starts an unfinished update again (2026-12-28)
+
+**The problem (user report, 2026-12-28):** Check now failed with "Selected update 'v0.4.1' is already
+acquired and partially installed. Vacuum it to try installing again."
+
+**Why.** PROVEN from systemd 262's source (`context_acquire` in `src/sysupdate/sysupdate.c`): the
+updater can't resume a download, and refuses to go on with a version of which an unfinished copy is on
+the disk. Every later check failed the same way until a newer release came out, and Settings has no way
+to clear the copy. What cut the first download off isn't known.
+
+**The change:** `systemd-sysupdate-update.service` runs `systemd-sysupdate vacuum` before each check
+(`ExecStartPre=`), the timer's and the one from Settings. That removes what is unfinished. It also
+keeps at most the 2 versions that the transfers allow, which an update does anyway, and never removes
+the one that runs. If it fails, the check fails and the row says why.
+
+**PROVEN (2026-12-28, build host),** with v0.4.2's own updater, a disk image and a local web server:
+- A download that was cut off gives the message above at the next check. With `vacuum` first, that
+  check installs the version.
+- When a newer release is out, the next check removes the unfinished copy by itself, as on v0.4.0.
+- When the power goes after the root file system is in place and before the boot entry is, `vacuum`
+  removes the entry that waits, and the check adds it again.
+- An update that is whole and waits for a restart stays.
+
+**To verify on the device:** a check after a download that was cut off.
+
 ## Open questions
 
 - **Rust GUI toolkit:** decided, iced (D7). Still to show: displaying `on_rgba` frames

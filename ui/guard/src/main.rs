@@ -4,7 +4,8 @@
 //! request and the diagnostics report it has systemd run (units.rs).
 //!
 //! STATE_DIRECTORY/lock-after holds the seconds without use after which it locks, once
-//! somebody has chosen (lib.rs, LOCK_CHOICES). What it knows of the lock is in two files, so
+//! somebody has chosen (lib.rs, LOCK_CHOICES). STATE_DIRECTORY/sleep-after likewise holds the
+//! seconds after which it sleeps by itself, or "never" (SLEEP_CHOICES, D56). What it knows of the lock is in two files, so
 //! that ending it never unlocks anything:
 //!   STATE_DIRECTORY/owned      somebody is signed in; kept when the device is off
 //!   RUNTIME/unlocked           since the device was started, that person has shown themselves
@@ -27,8 +28,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use sunday_guard::backlight::{self, Backlight};
-use sunday_guard::battery::{self, Battery};
-use sunday_guard::{LOCK_CHOICES, LOCKS_FIRST, Say, announce_end, say, units};
+use sunday_guard::battery::{self, Battery, Reading};
+use sunday_guard::{LOCK_CHOICES, LOCKS_FIRST, SLEEP_CHOICES, SLEEPS_FIRST, Say, announce_end, say, units};
 
 use console::Consoles;
 use power::Power;
@@ -54,6 +55,8 @@ struct Guard {
     unlocked: PathBuf,
     /// After how many seconds without use it locks, once somebody has chosen.
     lock_after: PathBuf,
+    /// The same for sleeping by itself.
+    sleep_after: PathBuf,
     home: Home,
     /// How what runs on its own is heard.
     heard: Sender<Heard>,
@@ -77,10 +80,12 @@ fn main() {
         owned: Path::new(&state).join("owned"),
         unlocked: Path::new(RUNTIME).join("unlocked"),
         lock_after: Path::new(&state).join("lock-after"),
+        sleep_after: Path::new(&state).join("sleep-after"),
         home: home.clone(),
         heard: heard.clone(),
     };
     let locks_after = locks_after(&guard.lock_after);
+    let sleeps_after = sleeps_after(&guard.sleep_after);
     let owned = guard.owned.exists();
     let locked = owned && !guard.unlocked.exists();
     log::info!("{}", if locked { "locked" } else { "not locked" });
@@ -91,7 +96,7 @@ fn main() {
     work("battery", &heard, |heard| -> io::Result<()> { watch_battery(&heard) });
     work("homes", &heard, move |heard| accept(&listener, &home, &heard));
 
-    let mut watch = Watch::new(owned, locked, locks_after, Instant::now());
+    let mut watch = Watch::new(owned, locked, locks_after, sleeps_after, Instant::now());
     if locked && let Err(e) = guard.consoles.hold_home() {
         panic!("cannot lock: {e}");
     }
@@ -132,6 +137,22 @@ fn locks_after(file: &Path) -> u32 {
     }
 }
 
+/// The time to sleep after that was chosen, or the first one. As for `locks_after`.
+fn sleeps_after(file: &Path) -> Option<u32> {
+    let text = match fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return SLEEPS_FIRST,
+        Err(e) => panic!("cannot read {}: {e}", file.display()),
+    };
+    let chosen = SLEEP_CHOICES.into_iter().find(|choice| written(*choice) == text.trim());
+    chosen.unwrap_or_else(|| panic!("{} holds {text:?}, not one of the times to sleep after", file.display()))
+}
+
+/// How sleep-after holds a choice.
+fn written(sleeps_after: Option<u32>) -> String {
+    sleeps_after.map_or_else(|| "never".to_owned(), |seconds| seconds.to_string())
+}
+
 /// Says that what depends on the lock can start (sd_notify(3)).
 fn ready() -> io::Result<()> {
     let systemd = std::env::var_os("NOTIFY_SOCKET").ok_or_else(|| io::Error::other("NOTIFY_SOCKET must be set"))?;
@@ -164,8 +185,7 @@ fn work<E: Display + 'static>(name: &'static str, heard: &Sender<Heard>, does: i
 fn watch_battery(heard: &Sender<Heard>) -> ! {
     let mut failed = None;
     loop {
-        let reading = Battery::find(Path::new(battery::DIRECTORY)).and_then(|battery| battery.map(|battery| battery.read()).transpose());
-        let why = match reading {
+        let why = match read_battery() {
             Ok(Some(reading)) => {
                 heard.send(Heard::Battery(reading)).expect("the guard listens as long as it runs");
                 None
@@ -179,6 +199,10 @@ fn watch_battery(heard: &Sender<Heard>) -> ! {
         failed = why;
         thread::sleep(LOOK_AT_BATTERY);
     }
+}
+
+fn read_battery() -> io::Result<Option<Reading>> {
+    Battery::find(Path::new(battery::DIRECTORY)).and_then(|battery| battery.map(|battery| battery.read()).transpose())
 }
 
 fn accept(listener: &UnixListener, home: &Home, heard: &Sender<Heard>) -> io::Result<()> {
@@ -212,6 +236,7 @@ impl Guard {
             Act::Restart => Some("restart"),
             Act::PowerOff => Some("power off"),
             Act::LockAfter(_) => Some("keep the time to lock after"),
+            Act::SleepAfter(_) => Some("keep the time to sleep after"),
             _ => None,
         };
         let shown = format!("{act:?}");
@@ -236,6 +261,11 @@ impl Guard {
             Act::Owned(true) => fs::write(&self.owned, "").map_err(reason),
             Act::Owned(false) => gone(&self.owned).map_err(reason),
             Act::LockAfter(seconds) => fs::write(&self.lock_after, seconds.to_string()).map_err(reason),
+            Act::SleepAfter(after) => fs::write(&self.sleep_after, written(after)).map_err(reason),
+            Act::Check => {
+                self.check();
+                Ok(())
+            }
             Act::Lock => {
                 // First, so that a guard that ends here comes back to a locked device.
                 gone(&self.unlocked).map_err(reason)?;
@@ -259,7 +289,7 @@ impl Guard {
                 Some(light) => light.step(up).map_err(reason),
                 None => Ok(()),
             },
-            Act::Sleep => self.power.sleep().map_err(reason),
+            Act::Sleep | Act::SleepByItself => self.power.sleep().map_err(reason),
             Act::LetSleep => {
                 self.power.let_sleep();
                 Ok(())
@@ -272,6 +302,25 @@ impl Guard {
                 Ok(())
             }
         }
+    }
+
+    /// What the watch needs to know before the device sleeps by itself. The battery may have
+    /// been plugged in since it was last read, and systemd's timer starts the updater without
+    /// a word to anybody here, so both are asked now.
+    fn check(&self) {
+        let found = match read_battery() {
+            Ok(Some(reading)) => {
+                self.tell(Heard::Battery(reading));
+                units::running(&Job::ALL.map(Job::unit))
+            }
+            Ok(None) => Err("there is no battery any more".to_owned()),
+            Err(e) => Err(format!("the battery: {e}")),
+        };
+        self.tell(Heard::Checked(found));
+    }
+
+    fn tell(&self, heard: Heard) {
+        self.heard.send(heard).expect("the guard listens as long as it runs");
     }
 
     /// Waits for it beside the rest: a report takes a while.

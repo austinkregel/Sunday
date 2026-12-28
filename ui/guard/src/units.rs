@@ -11,6 +11,8 @@ trait Manager {
     fn subscribe(&self) -> zbus::Result<()>;
     fn start_unit(&self, name: &str, mode: &str) -> zbus::Result<OwnedObjectPath>;
     fn get_unit(&self, name: &str) -> zbus::Result<OwnedObjectPath>;
+    /// The same, and loads it if systemd has forgotten it.
+    fn load_unit(&self, name: &str) -> zbus::Result<OwnedObjectPath>;
     /// Keeps it loaded while this connection is open, also once it has ended.
     fn ref_unit(&self, name: &str) -> zbus::Result<()>;
     #[zbus(signal)]
@@ -23,6 +25,10 @@ trait Unit {
     /// aren't met doesn't run, and its job is still done.
     #[zbus(property)]
     fn condition_result(&self) -> zbus::Result<bool>;
+    #[zbus(property)]
+    fn active_state(&self) -> zbus::Result<String>;
+    #[zbus(property)]
+    fn sub_state(&self) -> zbus::Result<String>;
 }
 
 /// Starts the unit and waits until systemd is done with it. It worked only if it ran and ended
@@ -34,6 +40,33 @@ pub fn run(unit: &str) -> Result<(), String> {
 /// The same with any systemd, such as a person's own.
 pub fn run_on(bus: Connection, unit: &str) -> Result<(), String> {
     async_io::block_on(started(&bus, unit)).map_err(|e| e.to_string())?
+}
+
+/// The first of the units that is running now, whoever started it.
+pub fn running(units: &[&'static str]) -> Result<Option<&'static str>, String> {
+    running_on(async_io::block_on(Connection::system()).map_err(|e| e.to_string())?, units)
+}
+
+/// The same with any systemd.
+pub fn running_on(bus: Connection, units: &[&'static str]) -> Result<Option<&'static str>, String> {
+    async_io::block_on(async {
+        let systemd = ManagerProxy::new(&bus).await?;
+        for &unit in units {
+            let path = systemd.load_unit(unit).await?;
+            let state = UnitProxy::builder(&bus).path(path).cache_properties(CacheProperties::No).build().await?;
+            if runs(&state.active_state().await?, &state.sub_state().await?) {
+                return Ok(Some(unit));
+            }
+        }
+        Ok(None)
+    })
+    .map_err(|e: zbus::Error| format!("systemd doesn't say what runs: {e}"))
+}
+
+/// Whether a unit in these states is at work. Everything counts but the states in which surely
+/// nothing of it runs: ended, and a one-shot that stays "active" after it has ended.
+fn runs(active: &str, sub: &str) -> bool {
+    !matches!((active, sub), ("inactive" | "failed", _) | ("active", "exited"))
 }
 
 async fn started(bus: &Connection, unit: &str) -> zbus::Result<Result<(), String>> {
@@ -57,4 +90,20 @@ async fn started(bus: &Connection, unit: &str) -> zbus::Result<Result<(), String
     let path = systemd.get_unit(unit).await?;
     let ran = UnitProxy::builder(bus).path(path).cache_properties(CacheProperties::No).build().await?.condition_result().await?;
     Ok(if ran { Ok(()) } else { Err(format!("{unit} didn't run, because its conditions aren't met")) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_runs() {
+        // The updater: before its check, during it, and after it, while its state is written.
+        for (active, sub) in [("activating", "start-pre"), ("active", "running"), ("deactivating", "stop-post"), ("activating", "start"), ("reloading", "reload")] {
+            assert!(runs(active, sub), "{active} {sub}");
+        }
+        for (active, sub) in [("inactive", "dead"), ("failed", "failed"), ("active", "exited")] {
+            assert!(!runs(active, sub), "{active} {sub}");
+        }
+    }
 }

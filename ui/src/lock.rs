@@ -55,6 +55,8 @@ pub struct Lock {
     pub menu: Option<Menu>,
     /// After how many seconds without use the device locks, as the guard has said.
     pub after: Option<u32>,
+    /// The same for sleeping by itself. The inner `None` is never.
+    pub sleeps: Option<Option<u32>>,
 }
 
 impl Lock {

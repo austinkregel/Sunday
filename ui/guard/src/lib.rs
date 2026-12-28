@@ -20,6 +20,13 @@ pub const LOCK_CHOICES: [u32; 6] = [5, 15, 30, 60, 15 * 60, 30 * 60];
 /// The choice of a device on which nobody has made one.
 pub const LOCKS_FIRST: u32 = 15;
 
+/// How long a locked device on battery, or one that nobody is signed in on, goes unused before
+/// it sleeps by itself, in seconds: the choices Settings offers (docs/decisions.md D56). `None`
+/// is never. The guard takes no other.
+pub const SLEEP_CHOICES: [Option<u32>; 4] = [Some(5 * 60), Some(10 * 60), Some(30 * 60), None];
+/// The choice of a device on which nobody has made one.
+pub const SLEEPS_FIRST: Option<u32> = Some(10 * 60);
+
 /// While a code waits to be entered somewhere else, the device stays open this long at most.
 /// Sunshine takes a code for as long (docs/decisions.md D42).
 pub const PAIRS_WITHIN: Duration = Duration::from_secs(5 * 60);
@@ -88,6 +95,8 @@ pub enum Ask {
     PowerOff,
     /// Lock after nobody has used the device for this many seconds, one of `LOCK_CHOICES`.
     LockAfter(u32),
+    /// Sleep by itself after this many seconds without use, or never: one of `SLEEP_CHOICES`.
+    SleepAfter(Option<u32>),
     /// Whether the screen shows something that a person has to enter or do somewhere else, such
     /// as a pairing code. The device then doesn't lock itself, for `PAIRS_WITHIN` at most.
     Pairing(bool),
@@ -123,6 +132,8 @@ pub enum Say {
     Locked(bool),
     /// How many seconds without use lock the device. Said with the first, and at each change.
     LocksAfter(u32),
+    /// After how many seconds without use it sleeps by itself, or never. Said like `LocksAfter`.
+    SleepsAfter(Option<u32>),
     /// The power button was pressed, and Home is on the screen.
     PowerButton,
     /// A volume key was pressed, or is held.
@@ -189,10 +200,12 @@ mod tests {
         say(&mut lines, &Ask::Pairing(true)).unwrap();
         say(&mut lines, &Ask::Update).unwrap();
         say(&mut lines, &Say::UpdateFailed("no unit".into())).unwrap();
+        say(&mut lines, &Ask::SleepAfter(Some(300))).unwrap();
+        say(&mut lines, &Say::SleepsAfter(None)).unwrap();
         let lines = String::from_utf8(lines).unwrap();
         assert_eq!(
             lines,
-            "{\"owned\":true}\n\"power_off\"\n{\"lock_after\":15}\n\"save_report\"\n{\"failed\":{\"what\":\"sleep\",\"why\":\"two\\nlines\"}}\n{\"report_failed\":\"full\"}\n\"collect_report\"\n\"report_collected\"\n\"install\"\n\"installed\"\n{\"install_failed\":\"no disk\"}\n{\"pairing\":true}\n\"update\"\n{\"update_failed\":\"no unit\"}\n"
+            "{\"owned\":true}\n\"power_off\"\n{\"lock_after\":15}\n\"save_report\"\n{\"failed\":{\"what\":\"sleep\",\"why\":\"two\\nlines\"}}\n{\"report_failed\":\"full\"}\n\"collect_report\"\n\"report_collected\"\n\"install\"\n\"installed\"\n{\"install_failed\":\"no disk\"}\n{\"pairing\":true}\n\"update\"\n{\"update_failed\":\"no unit\"}\n{\"sleep_after\":300}\n{\"sleeps_after\":null}\n"
         );
         assert_eq!(serde_json::from_str::<Ask>(lines.lines().next().unwrap()).unwrap(), Ask::Owned(true));
     }

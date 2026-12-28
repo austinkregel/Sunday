@@ -12,7 +12,7 @@ use sunday_kit::environment::required;
 use sunday_kit::files;
 
 use crate::cues::Family;
-use sunday_guard::LOCK_CHOICES;
+use sunday_guard::{LOCK_CHOICES, SLEEP_CHOICES};
 
 /// In the state directory.
 const APPEARANCE: &str = "appearance";
@@ -26,7 +26,7 @@ pub enum Page {
     /// Settings › Sound.
     Sound,
     About,
-    /// How soon the device locks.
+    /// How soon the device locks, and how soon it then sleeps.
     Lock,
     Bluetooth,
     /// Settings › Bluetooth › Add a gamepad: it looks for them while this is shown.
@@ -43,6 +43,7 @@ pub enum Group {
     Volume,
     Families,
     LockTimes,
+    SleepTimes,
     Bluetooth,
     /// What is paired, and adding to it.
     Pads,
@@ -50,7 +51,7 @@ pub enum Group {
     Found,
 }
 
-const GROUPS: usize = 10;
+const GROUPS: usize = 11;
 
 /// How much there is now of what comes and goes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -92,6 +93,8 @@ pub enum Item {
     Family(Family),
     /// Lock after this many seconds without use.
     LockAfter(u32),
+    /// Sleep by itself after this many seconds without use, or never.
+    SleepAfter(Option<u32>),
     /// Whether Bluetooth is on.
     BluetoothOn,
     /// A paired gamepad, by its place in the list.
@@ -111,6 +114,7 @@ impl Group {
             Group::Volume => &[Item::Volume],
             Group::Families => &[Item::Family(Family::Attention), Item::Family(Family::Service), Item::Family(Family::Feedback)],
             Group::LockTimes => &LOCK_TIMES,
+            Group::SleepTimes => &SLEEP_TIMES,
             Group::Bluetooth => &[Item::BluetoothOn],
             Group::Pads => return (0..there.paired).map(Item::Pad).chain([Item::AddPad]).collect(),
             Group::Found => return (0..there.found).map(Item::Found).collect(),
@@ -126,7 +130,7 @@ impl Page {
             Page::Main => there.wifi.then_some(Group::Network).into_iter().chain([Group::Appearance, Group::Account, Group::Device]).collect(),
             Page::Sound => vec![Group::Volume, Group::Families],
             Page::About => Vec::new(),
-            Page::Lock => vec![Group::LockTimes],
+            Page::Lock => vec![Group::LockTimes, Group::SleepTimes],
             Page::Bluetooth => there.bluetooth.then_some(Group::Bluetooth).into_iter().chain(there.bluetooth_on.then_some(Group::Pads)).collect(),
             Page::AddPad => (there.bluetooth_on && there.found > 0).then_some(Group::Found).into_iter().collect(),
         }
@@ -151,6 +155,17 @@ const LOCK_TIMES: [Item; LOCK_CHOICES.len()] = {
     let mut at = 0;
     while at < rows.len() {
         rows[at] = Item::LockAfter(LOCK_CHOICES[at]);
+        at += 1;
+    }
+    rows
+};
+
+/// Likewise.
+const SLEEP_TIMES: [Item; SLEEP_CHOICES.len()] = {
+    let mut rows = [Item::Lock; SLEEP_CHOICES.len()];
+    let mut at = 0;
+    while at < rows.len() {
+        rows[at] = Item::SleepAfter(SLEEP_CHOICES[at]);
         at += 1;
     }
     rows
@@ -445,6 +460,16 @@ mod tests {
             other => panic!("{other:?}"),
         }).collect();
         assert_eq!(words, ["5 seconds", "15 seconds", "30 seconds", "1 minute", "15 minutes", "30 minutes"]);
+    }
+
+    #[test]
+    fn the_times_to_sleep_after() {
+        let words: Vec<_> = Group::SleepTimes.items(HERE).iter().map(|item| match item {
+            Item::SleepAfter(after) => after.map_or("Never".to_owned(), duration),
+            other => panic!("{other:?}"),
+        }).collect();
+        assert_eq!(words, ["5 minutes", "10 minutes", "30 minutes", "Never"]);
+        assert_eq!(Page::Lock.groups(HERE), [Group::LockTimes, Group::SleepTimes]);
     }
 
     #[test]

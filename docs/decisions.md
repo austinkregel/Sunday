@@ -1450,7 +1450,7 @@ somebody walks away from the device.
 |---|---|
 | Locks | Lock in the power menu, Super+L anywhere, a time without use that Settings chooses (D36; 10 minutes until then), every sleep, and every start of a device that somebody is signed in on |
 | Unlocks | a touch of a key that has signed in on this device, or signing in again |
-| Sleeps | Sleep in the power menu, and closing the lid, also on the charger. With another screen connected, the lid does nothing |
+| Sleeps | Sleep in the power menu, and closing the lid, also on the charger. With another screen connected, the lid does nothing. By itself on battery, when locked or with nobody signed in (D56) |
 | The power button | opens the power menu on Home, from any session: Lock, Sleep, Restart, Power off. Pressed again, it closes it. Held, the firmware switches the device off |
 | The screen goes dark | after 1 minute on the lock screen, or 10 with nobody signed in. Any key brings it back |
 | An empty battery | switches the device off at 3% without the charger, after a countdown of 60 seconds (D21) |
@@ -2400,6 +2400,58 @@ the one that runs. If it fails, the check fails and the row says why.
 - An update that is whole and waits for a restart stays.
 
 **To verify on the device:** a check after a download that was cut off.
+
+## D56: It sleeps by itself on battery (2026-12-28)
+
+**The problem:** a device that nobody closed the lid of stays awake on its battery. It locks and
+goes dark, and nothing puts it to sleep.
+
+**User decision (2026-12-28):** on battery, a locked device sleeps by itself after 10 minutes without
+use, and Settings has the time. It stays awake on the charger, during an update and while pairing.
+
+**Chosen while building it, not by the user:** it also sleeps with nobody signed in. An installation,
+a report and a powerwash keep it awake too. The choices are 5, 10 and 30 minutes, and Never. The time
+counts from the last use or from when it was unplugged, whichever is later, and waking is use. A sleep
+that fails isn't tried again until the whole time has passed, and is logged. The lid and Sleep are as
+before.
+
+**How it works:**
+- The guard decides (`ui/guard/src/watch.rs`). The choice is kept in `sleep-after` in its state
+  directory (seconds, or `never`; without the file, 10 minutes), and said to Home like the time to
+  lock after. A powerwash forgets it.
+- **Use** is what the guard reads from the keyboard, touchpad and gamepads, a key that unlocks, and
+  signing in or out. A lock that nobody asked for is not. So a device whose lock time is longer than
+  its sleep time sleeps as soon as it has locked.
+- **On battery** means that the battery last said it discharges. One that is "full" or "not charging"
+  is on the charger. A device without a battery never sleeps by itself.
+- **A pairing screen** holds it for as long as it holds off the lock, 5 minutes at most (D42), also
+  behind the lock screen.
+- **Before it sleeps** the guard reads the battery again, because the charger may have been plugged
+  in, and asks systemd whether the unit of any of its jobs is at work (`ui/guard/src/units.rs`).
+  Updates are also started by a timer, of which the guard hears nothing; the unit's state is the same
+  whoever started it. It counts as at work in every state but `inactive`, `failed` and "active
+  (exited)", which is how the powerwash request stays once it is made. While one is, the guard looks
+  again after a minute. If systemd or the battery can't be asked, it stays awake, logs why, and
+  tries after the whole time.
+- A sleep inhibitor held by the updater was the other way. It would mean replacing systemd's
+  `ExecStart=` to wrap it, it would cover the updater only, and the other jobs would still need this.
+- Nothing is shown on Home when such a sleep fails; nobody asked for it.
+- Between logind's word that it is about to sleep and that it is awake, the guard starts no sleep of
+  its own. The clock that it counts with stands still while the device sleeps, so the time can run
+  out on waking before the guard has heard that it woke.
+
+**PROVEN (2026-12-28, build host, systemd 255):** a unit started by a timer, shaped like the
+updater's (`ExecStartPre=`, the program, `ExecStopPost=`), was reported as running from the first of
+these to the end of the last, and as not running before and after. A one-shot that stays "active
+(exited)", and a unit that doesn't exist, were reported as not running. The guard's decisions have
+tests.
+
+**INFERRED:** the same on the device's systemd 262.2; and that the updater can't start between the
+look and the sleep in practice, a gap of well under a second that nothing closes.
+
+**To verify on the device:** that it sleeps after the time, locked and at the sign-in screen, and
+wakes again; that it doesn't on the charger, nor during a check for updates that the timer started;
+that unplugging starts the time; a touch of the security key on the lock screen after waking.
 
 ## D58: Parts that nothing uses power down, also in a sleep (2026-12-28)
 

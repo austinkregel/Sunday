@@ -2453,6 +2453,79 @@ look and the sleep in practice, a gap of well under a second that nothing closes
 wakes again; that it doesn't on the charger, nor during a check for updates that the timer started;
 that unplugging starts the time; a touch of the security key on the lock screen after waking.
 
+## D57: Reporting to the person's server (2026-12-28)
+
+**User decision (2026-12-28):** Sunday runs a compute-agent that only reports: battery, temperatures
+and use. It is on by default once somebody has signed in, it needs no typing, and it updates itself.
+Each device has a key of its own (`docs/DEVICE-IDENTITY.md` in compute-agent).
+
+**The agent** (`package/compute-agent/`) is built from the source of a release, without cgo.
+- **Seed:** the image's copy is in `/usr/lib/compute-agent/`. What runs is a copy of it in
+  `/var/lib/compute-agent/`, because the agent replaces its own file with newer releases. Before each
+  start `sunday-reporting prepare` puts the image's copy there if there is none, if the one there
+  can't say its version, or if the image's is newer. It never puts an older one there.
+- **The version linked in has to be the release's tag**, or the agent would take an older release for
+  a newer one. `tools/check-release` looks at it.
+- **Configuration:** Sunday writes it before each start: only reporting, every 60 s on the charger and
+  every 300 s on battery, a look for updates once a day.
+- **It can do little:** a user of its own (number 900, so that the numbers of users with files on
+  `/var` don't move), no capabilities, and a file system it can only read, but for its own folder and
+  a private `/tmp`, where it unpacks updates. The unit starts only when reporting is on and the
+  device is registered.
+
+**Registering it.** After sign-in, and at a start with a session, Home (`ui/src/reporting.rs`) asks how
+things stand. If the device isn't registered with this server, Home gets a pairing code with its
+session (`POST /api/devices/codes`, scope `reporting`) and hands server and code over.
+- **The hand-over** is a socket, `/run/sunday-reporting/home`, that only the user `sunday-ui` can open.
+  systemd answers each connection with `sunday-reporting answer`, which runs as `compute-agent`, not
+  as root. Home can say `status`, `on`, `off` and `pair`, and nothing else. The code is on no command
+  line, in no file and in no log.
+- **Root's part** is one line after that: if the answer ended with status 10, restart
+  `compute-agent.service`. Nothing that Home says reaches it.
+- **Why not the guard,** which does root's work for Home (D30): it would have to carry a secret, and this
+  needs no root. **Why not a file in a folder** that a path unit watches: the code would be on the
+  disk, and something with more rights would open files in a folder that Home can change.
+- **A name and a key are new each time:** `sunday-` and 8 random digits. The server doesn't give a name
+  out twice, so after a powerwash the old one would be refused. The old machine stays in the server's
+  list until an administrator removes it.
+- **Registered again by itself:** after a powerwash, on another server, and when the server doesn't know
+  the device any more (it was removed there). Not when an administrator has **revoked** it: that is a
+  no, and the row says so. Until a new server has said yes, the old registration stays.
+
+**Settings › This device › Reporting** has the switch and says how it stands: off, setting up, waiting
+for approval with the check number, on, or why not. The state is what the server last told the agent
+(its `state.json`), so "on" means approved, not connected at this moment. Home looks every 5 seconds
+while Settings show. Off stops the agent, also after a restart; Home keeps the choice in `reporting`.
+A server that doesn't know pairing codes answers 404. Then the row says that the server has to be newer,
+and Home tries again at the next start or sign-in, and sign-in goes on as always. After any other
+failure too it waits for one of those, or for the switch.
+
+**Signing out leaves it registered and reporting.** The key is the device's, not the person's, and
+approving the device again at each sign-in would be a nuisance. The dialog says so, and that Settings
+turns it off. After **Change server** the device reports to the old one until somebody signs in on the
+new one. Home's list of machines leaves out those that only report: there is nothing to open on them.
+
+**The report** (D51) has the agent's state and log, and never `identity.json`, which has the key.
+**A release** has the licences of the Go modules in the agent (`tools/module-licences`).
+
+**Open:** compute-agent's repository has no licence file. PROVEN on 2026-12-28; it needs one before an
+image with the agent is passed on.
+
+**PROVEN (2026-12-28, build host):**
+- The package builds with Buildroot's Go into one static program that says `v0.0.63`, from a local copy
+  of the agent's unfinished branch, and both boards' configurations take it.
+- The units and the script as a user's units, with that agent and a stand-in server on this
+  computer: register, wait, approved, off, on, revoked, removed and registered again; a used code;
+  a damaged agent replaced. The code was in no file and no log. The user, the private `/tmp` and
+  hiding the home folders could not be tried that way.
+- This found that systemd refuses `reset-failed` for a unit that it doesn't have in memory, which
+  kept the agent from starting the first time.
+- The tests of `ui/src/reporting.rs`, which run the real script with stand-ins for the agent and systemd.
+
+**To verify on the device:** the whole way with a real server; that the agent can read battery and
+temperatures in its sandbox; an update of the agent by itself, which needs a newer release; and that
+it goes on after sleep.
+
 ## D58: Parts that nothing uses power down, also in a sleep (2026-12-28)
 
 **The problem (user report, 2026-12-28):** the battery empties at much the same rate whatever the

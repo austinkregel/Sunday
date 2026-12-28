@@ -2342,6 +2342,40 @@ on and has an update waiting, without asking about unsaved work, which D41 and D
 Check now in Settings. v0.3.0 has no such button, and only updates if it stays on without a restart
 for up to a day.
 
+## D54: An Xbox controller keeps its pairing (2026-12-28)
+
+**The problem (user report, 2026-12-25; diagnostics report, 2026-12-28, v0.4.0):** an Xbox controller
+paired, and then connected and dropped again and again. In the report `bluetoothd` and the adapter
+kept running. Every 2 seconds BlueZ logged `HID Information read failed` and `Read Report Reference
+descriptor failed`, each with "unlikely error", and the kernel never got a gamepad.
+
+**What that says.** PROVEN from BlueZ 5.87's source: "unlikely error" is also what BlueZ gives its
+own requests when the link goes while they wait (`disconnect_cb` in `src/shared/att.c`,
+`attrib/gattrib.c`). INFERRED: the link dropped before the gamepad had been read.
+
+**Why (INFERRED):** the controller had thrown its half of the pairing away. Newer Xbox controllers use
+Bluetooth Low Energy, and take a pairing for unfinished if the computer doesn't hand over its identity
+key. PROVEN from the kernel's source: `build_pairing_cmd` in `net/bluetooth/smp.c` offers that key only
+with privacy on, which BlueZ leaves off. The rest comes from others: a report with the same BlueZ, the
+same log lines and the same 2 seconds, whose trace shows the controller answering "PIN or Key Missing"
+(omacom/omarchy issue 21255), and the guide of the Xbox driver xpadneo, which gives the same cause.
+Sunday's own report has no such trace.
+
+**The change,** in `/etc/bluetooth/main.conf`:
+- `Privacy = device`. A gamepad paired before has to be forgotten in Settings and paired again. The
+  computer also uses changing addresses over Low Energy from now on. xpadneo's guide warns that some
+  other devices may not pair with it. A DualShock 4 uses classic Bluetooth, which this isn't about.
+- The guide's timing for these controllers: an interval of 8.75 to 11.25 ms instead of the kernel's 30
+  to 50 ms, which makes them lag, and 2 s until a link counts as lost instead of 0.42 s. This applies to
+  every Low Energy device, and Sunday only pairs gamepads (D43).
+
+`JustWorksRepairing` stays `never`: a gamepad can't pair again without somebody choosing it.
+
+`sunday-report` now has `bluetoothctl info` for each device, which says whether it is bonded.
+
+**To verify on the device:** that an Xbox controller stays connected, comes back after it was off and
+after a restart, and works in a stream; and that a DualShock 4 pairs as well.
+
 ## Open questions
 
 - **Rust GUI toolkit:** decided, iced (D7). Still to show: displaying `on_rgba` frames

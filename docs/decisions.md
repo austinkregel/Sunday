@@ -1508,7 +1508,7 @@ unlocks once by signing in.
 that is what is used. The arch default config has neither `INTEL_IDLE` nor `INTEL_PMC_CORE`,
 which the deep states of this processor and chipset need; both are in the fragment now.
 `sunday-report` shows how long the chipset itself slept. If that stays at 0, the battery empties
-quickly in a sleep.
+quickly in a sleep. D58 has what kept it awake.
 
 **The battery (the design's BatteryNotice and TopBar).** Home has it in the top bar and in a
 banner. Over a session there is a notice at 20%, at 10%, and while the device is about to switch
@@ -2400,6 +2400,41 @@ the one that runs. If it fails, the check fails and the row says why.
 - An update that is whole and waits for a restart stays.
 
 **To verify on the device:** a check after a download that was cut off.
+
+## D58: Parts that nothing uses power down, also in a sleep (2026-12-28)
+
+**The problem (user report, 2026-12-28):** the battery empties at much the same rate whatever the
+device does, and in a sleep too.
+
+**What was wrong.** PROVEN from linux 7.3.7's source, both boards' kernel options and a report from a
+Framework:
+
+| | |
+|---|---|
+| No driver for the Thunderbolt controllers (`USB4`) | When the computer sleeps by idling, the kernel leaves a PCI device without a driver fully on (`pci_pm_suspend_noirq`). Both controllers were in D0 |
+| `HOTPLUG_PCI_PCIE` off | The kernel then never lets a port that takes devices while running power down (`pci_bridge_d3_possible`). Those are the four Thunderbolt ports |
+| `SND_HDA_POWER_SAVE_DEFAULT` was 0 | The sound chip never switched off |
+
+INFERRED: this keeps the processor and the chipset from their deepest sleep. How much of the battery
+it costs hasn't been measured.
+
+**The change,** for every board (`board/common/linux.fragment`): the driver, the ports' own hotplug
+handling, and a sound chip that switches off after 10 seconds without sound.
+
+**Thunderbolt devices get no access to memory.** PROVEN from `drivers/thunderbolt/tb.c`: when the
+kernel manages the connections, a device's PCIe link is made only after somebody authorizes the device
+(security level "user"), or never ("nopcie"). Only root can authorize, and nothing in Sunday does. On
+older computers the controller's own firmware manages them, with the level that the computer's setup
+chooses. The report shows the level. Screens and USB behind a Thunderbolt dock need no authorization.
+
+**Measuring it.** `sunday-sleep-log`, which systemd runs before and after each sleep, writes to the
+journal how long the sleep was, how much of it the chipset itself slept, and what the battery lost:
+`journalctl -t sunday-sleep`. The report has that, what holds the chipset back, and the power state
+of every PCI and USB device.
+
+**To verify on the device:** that the chipset's own sleep is now most of a sleep, what a night costs,
+that the device wakes up, that a sound's start isn't cut off after silence, and that a USB-C screen
+still works.
 
 ## Open questions
 

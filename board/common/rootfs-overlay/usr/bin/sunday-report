@@ -205,6 +205,13 @@ export SYSTEMD_PAGER=cat SYSTEMD_COLORS=0
 	run timeout 10 bluetoothctl show
 	run timeout 10 bluetoothctl devices
 	run timeout 10 bluetoothctl devices Connected
+	# Whether each is paired and bonded, and what it is. It has no keys.
+	mapfile -t devices < <(timeout 10 bluetoothctl devices)
+	for line in "${devices[@]}"; do
+		if [[ $line =~ ^Device\ ([0-9A-F:]{17})\  ]]; then
+			run timeout 10 bluetoothctl info "${BASH_REMATCH[1]}"
+		fi
+	done
 	run journalctl -b -k --grep 'Bluetooth|playstation|microsoft|xpad|nintendo|input:' --no-pager
 	run journalctl -b -u bluetooth --no-pager
 

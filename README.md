@@ -23,12 +23,12 @@ and why, and it overrides anything else in the repo.
 | `board/framework13/` | What only the Framework 13 (12th-gen Intel) needs: its part of the kernel's configuration, and which firmware is kept |
 | `board/pc/` | The same for PCs in general, with Intel or AMD graphics (decisions D49) |
 | `tools/configure` | Sets up a build folder for a board (decisions D46) |
-| `package/` | Buildroot packages of our own: `sunday-ui` with its guard, Rebase (an editor for your machines), the mouse pointers they use, and moonlight-embedded for game streaming |
+| `package/` | Buildroot packages of our own: `sunday-ui` with its guard, Rebase (an editor for your machines), the mouse pointers they use, moonlight-embedded for game streaming, and compute-agent, which reports to your server |
 | `patches/` | Our patches to Buildroot's packages, and hashes of files they use, by package name |
 | `ui/` | `sunday-ui`, Sunday's own screens in Rust and iced, and `sunday-guard`, which locks the device and switches it off (see [ui/README.md](ui/README.md)) |
 | `tools/import-design-system` | Copies the design system's tokens and icons into `ui/kit/design/` |
 | `tools/dev-display` | A headless Wayland display, viewed over VNC, for running `sunday-ui` on a build host |
-| `tools/check-release`, `tools/check-not-shipped`, `tools/crate-licences`, `tools/update-files` | What the release workflow checks, collects and publishes (decisions D35, D40) |
+| `tools/check-release`, `tools/check-not-shipped`, `tools/crate-licences`, `tools/module-licences`, `tools/update-files` | What the release workflow checks, collects and publishes (decisions D35, D40) |
 | `local/server.env` | The address of your compute-agent-server, if the image names one (gitignored; you create it) |
 | `local/rebase` | A link to the source of Rebase's port (gitignored; you create it) |
 | `docs/decisions.md` | Decisions and research findings |
@@ -73,6 +73,10 @@ The disk image is `output/images/sunday.img`. After changing only the address, r
 its editor, run `make -C output rebase-dirclean all`; after one to `ui/`,
 `make -C output sunday-ui-dirclean rebase-dirclean all`. Not `-rebuild`: that keeps files in the
 build folder that are gone from the source, and they get in the way.
+
+To build with a compute-agent that isn't released yet, put its folder into `local.mk` in the build
+folder: `COMPUTE_AGENT_OVERRIDE_SRCDIR = /path/to/compute-agent`. Taking another release of it:
+`package/compute-agent/compute-agent.mk` says how.
 
 ### A release image
 
@@ -186,6 +190,10 @@ stick's has, so computers should mount it by themselves (not yet tried).
 
 **Send report**, beside it, sends one to the compute-agent-server you are signed in to instead (D51).
 The server must have `POST /api/device-reports`. Its admins read them under Reports on its dashboard.
+
+**Reporting** (decisions D57): once you have signed in, the device sends its battery, temperatures and
+use to your compute-agent-server. An administrator of the server approves it first: Settings › This
+device › Reporting shows the check number to compare, and turns it off. It goes on after you sign out.
 
 ## Licence
 

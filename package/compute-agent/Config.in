@@ -1,0 +1,12 @@
+config BR2_PACKAGE_COMPUTE_AGENT
+	bool "compute-agent"
+	depends on BR2_PACKAGE_HOST_GO_TARGET_ARCH_SUPPORTS
+	depends on BR2_PACKAGE_SYSTEMD # its units
+	select BR2_PACKAGE_HOST_GO
+	select BR2_PACKAGE_CA_CERTIFICATES # for HTTPS, read at run time
+	help
+	  The agent that sends this device's battery, temperatures and use
+	  to the person's compute-agent-server (docs/decisions.md D57). It
+	  only reports. Home sets it up, and Settings turns it off.
+
+	  https://github.com/austinkregel/compute-agent

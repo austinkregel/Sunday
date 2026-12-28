@@ -1,0 +1,3 @@
+# compute-agent.mk says how to take another release.
+sha256  563d23edefe4a58ce9004c0c75407e92910271bd3db14d5f7c27401a6151e360  compute-agent-0.0.63-go2.tar.gz
+sha256  2d236a43f0fe979521bfa0962a8e426b337717e260de3e0307c7b738eca8927b  LICENSE

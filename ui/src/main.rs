@@ -54,6 +54,7 @@ mod pads;
 mod panel;
 mod power;
 mod report;
+mod reporting;
 mod screen;
 mod session;
 mod sessions;
@@ -110,6 +111,7 @@ pub enum Message {
     Worker(worker::Event),
     Wifi(wifi::Event),
     Bluetooth(bluetooth::Event),
+    Reporting(reporting::Event),
     /// How things stand with updates, or why that can't be known.
     Updates(Result<updates::State, String>),
     Sessions(sessions::Event),
@@ -191,6 +193,7 @@ impl State {
         let mut model = Model::new(Zones::new(zones::load()), volume, appearance, Families::remembered(&state_directory));
         model.install.target = install::target();
         model.pads = pads::Pads::new(settings::bluetooth_remembered(&state_directory));
+        model.reporting = reporting::Reporting::new(settings::reporting_remembered(&state_directory));
         let setup = match environment::server(&state_directory) {
             Ok(Some((server, source))) => {
                 log::info!("server {} ({source:?})", server.origin());
@@ -216,6 +219,7 @@ impl State {
         let focus = (self.model.focus, self.model.field());
         let volume = self.model.volume;
         let (appearance, families, bluetooth) = (self.model.appearance, self.model.families, self.model.pads.on);
+        let reports = self.model.reporting.on;
         // The keys that can move to a row out of view. A click is on one in view.
         // Laying a question over Settings loses where the page was scrolled to.
         let asked = self.model.shown_settings().is_some_and(|open| open.asking.is_some());
@@ -240,6 +244,7 @@ impl State {
             Message::Worker(event) => self.model.hear(event, self.now),
             Message::Wifi(event) => self.model.hear_wifi(event, self.now),
             Message::Bluetooth(event) => self.model.hear_bluetooth(event, self.now),
+            Message::Reporting(event) => self.model.reporting.hear(event),
             Message::Updates(state) => self.model.updates.hear(state),
             Message::Sessions(event) => self.model.hear_sessions(event, self.now),
             Message::Games(event) => self.model.hear_games(event, self.now),
@@ -309,6 +314,11 @@ impl State {
             && let Err(e) = settings::remember_bluetooth(&self.state_directory, self.model.pads.on)
         {
             log::error!("whether Bluetooth is on can't be saved: {e}");
+        }
+        if self.model.reporting.on != reports
+            && let Err(e) = settings::remember_reporting(&self.state_directory, self.model.reporting.on)
+        {
+            log::error!("whether the device reports can't be saved: {e}");
         }
         self.play();
         let scroll = |list, y| operation::snap_to(list, RelativeOffset { x: 0.0, y });
@@ -427,6 +437,10 @@ impl State {
             time::every(Duration::from_secs(1)).map(|_| Message::Tick),
             match &self.setup {
                 Some(setup) => Subscription::run_with(setup.clone(), worker::start).map(Message::Worker),
+                None => Subscription::none(),
+            },
+            match &self.setup {
+                Some(setup) => Subscription::run_with(setup.clone(), reporting::start).map(Message::Reporting),
                 None => Subscription::none(),
             },
             Subscription::run(wifi::start).map(Message::Wifi),

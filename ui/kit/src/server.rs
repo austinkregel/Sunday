@@ -40,6 +40,8 @@ pub struct Machine {
     pub round_trip: Option<u32>,
     #[serde(default)]
     capabilities: Capabilities,
+    /// What the server may ask of it, for a machine with a key of its own.
+    device_scope: Option<String>,
 }
 
 /// What a machine's agent says it can do. It says nothing for a moment after it connects.
@@ -108,6 +110,11 @@ impl Machine {
         !self.capabilities.login.as_ref().is_some_and(|login| login.meta.passwordless.iter().any(|a| a == account))
     }
 
+    /// It only reports, as a Sunday device does (docs/decisions.md D57): nothing can be opened on it.
+    fn only_reports(&self) -> bool {
+        self.device_scope.as_deref() == Some("reporting")
+    }
+
     pub fn name(&self) -> &str {
         if self.hostname.is_empty() { &self.client_id } else { &self.hostname }
     }
@@ -121,6 +128,29 @@ impl Machine {
 pub enum ListError {
     /// The session has ended.
     SignedOut,
+    Failed(String),
+}
+
+/// A code that registers one device, once. Whoever has it can use it, so it can't be printed.
+pub struct PairingCode(String);
+
+impl PairingCode {
+    pub fn reveal(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for PairingCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PairingCode(…)")
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum CodeError {
+    SignedOut,
+    /// It is from before there were codes.
+    OldServer,
     Failed(String),
 }
 
@@ -211,6 +241,7 @@ impl Server {
         self.url.join(path).expect("a path on the server")
     }
 
+    /// The machines that something can be opened on, or could be.
     pub fn machines(&self, session: &str) -> Result<Vec<Machine>, ListError> {
         #[derive(Deserialize)]
         struct Status {
@@ -223,9 +254,38 @@ impl Server {
             .call()
             .map_err(failed)?;
         match response.status().as_u16() {
-            200 => Ok(response.body_mut().read_json::<Status>().map_err(failed)?.clients),
+            200 => {
+                let mut machines = response.body_mut().read_json::<Status>().map_err(failed)?.clients;
+                machines.retain(|machine| !machine.only_reports());
+                Ok(machines)
+            }
             401 => Err(ListError::SignedOut),
             code => Err(ListError::Failed(format!("the server answered {code}"))),
+        }
+    }
+
+    /// A code with which this device can be registered, only to report.
+    pub fn pairing_code(&self, session: &str) -> Result<PairingCode, CodeError> {
+        #[derive(Serialize)]
+        struct Request {
+            scope: &'static str,
+        }
+        #[derive(Deserialize)]
+        struct Made {
+            code: String,
+        }
+        let failed = |e: ureq::Error| CodeError::Failed(e.to_string());
+        let mut response = agent(TIMEOUT)
+            .post(self.at("/api/devices/codes").as_str())
+            .header("Cookie", format!("{SESSION_COOKIE}={session}"))
+            .send_json(Request { scope: "reporting" })
+            .map_err(failed)?;
+        match response.status().as_u16() {
+            201 => Ok(PairingCode(response.body_mut().read_json::<Made>().map_err(failed)?.code)),
+            401 => Err(CodeError::SignedOut),
+            404 => Err(CodeError::OldServer),
+            429 => Err(CodeError::Failed("the server has given out too many codes; try again in 10 minutes".to_owned())),
+            code => Err(CodeError::Failed(format!("the server answered {code}"))),
         }
     }
 
@@ -311,6 +371,19 @@ mod tests {
         let machine: Machine = serde_json::from_str(json).unwrap();
         assert_eq!([machine.asks_password("root"), machine.asks_password("ada")], [false, true]);
         assert_eq!(machine.sunshine(), None);
+    }
+
+    #[test]
+    fn a_device_that_only_reports_is_none_to_open() {
+        let with = |more: &str| serde_json::from_str::<Machine>(&format!(r#"{{"clientId":"a1","lastPong":0,"connected":true{more}}}"#)).unwrap();
+        assert!(with(r#","deviceState":"approved","deviceScope":"reporting""#).only_reports());
+        assert!(!with(r#","deviceState":"approved","deviceScope":"full""#).only_reports());
+        assert!(!with("").only_reports(), "one from before machines had keys");
+    }
+
+    #[test]
+    fn a_code_isnt_printed() {
+        assert_eq!(format!("{:?}", PairingCode("ABCDE-FGHJK".into())), "PairingCode(…)");
     }
 
     /// As compute-agent 0.0.60 reports it (internal/app/sunshine.go).

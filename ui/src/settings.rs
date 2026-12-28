@@ -18,6 +18,7 @@ use sunday_guard::{LOCK_CHOICES, SLEEP_CHOICES};
 const APPEARANCE: &str = "appearance";
 const SOUNDS: &str = "sounds";
 const BLUETOOTH: &str = "bluetooth";
+const REPORTING: &str = "reporting";
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Page {
@@ -82,6 +83,8 @@ pub enum Item {
     TimeZone,
     /// Sunday's own updates (D50).
     Update,
+    /// Whether the device reports to the server (D57).
+    Reporting,
     /// Saving a diagnostics report, and beside it, sending one.
     Report,
     /// Installing Sunday onto this computer's disk (D39).
@@ -110,7 +113,7 @@ impl Group {
             Group::Network => &[Item::Wifi],
             Group::Appearance => &[Item::ShowDate, Item::Hours24],
             Group::Account => &[Item::Account, Item::Server],
-            Group::Device => &[Item::Sound, Item::Bluetooth, Item::Lock, Item::TimeZone, Item::Update, Item::Report, Item::Install, Item::Powerwash, Item::About],
+            Group::Device => &[Item::Sound, Item::Bluetooth, Item::Lock, Item::TimeZone, Item::Update, Item::Reporting, Item::Report, Item::Install, Item::Powerwash, Item::About],
             Group::Volume => &[Item::Volume],
             Group::Families => &[Item::Family(Family::Attention), Item::Family(Family::Service), Item::Family(Family::Feedback)],
             Group::LockTimes => &LOCK_TIMES,
@@ -366,11 +369,25 @@ impl Families {
 
 /// Whether Bluetooth is on. Off, until somebody turns it on.
 pub fn bluetooth_remembered(state: &Path) -> bool {
-    let mut on = false;
-    for (name, value) in read(state, BLUETOOTH) {
+    switch_remembered(state, BLUETOOTH, false)
+}
+
+/// Whether the device reports to the server. On, until somebody turns it off.
+pub fn reporting_remembered(state: &Path) -> bool {
+    switch_remembered(state, REPORTING, true)
+}
+
+pub fn remember_reporting(state: &Path, on: bool) -> std::io::Result<()> {
+    write(state, REPORTING, &[("on", on)])
+}
+
+/// A file with one switch, which is as `first` until somebody changes it.
+fn switch_remembered(state: &Path, file: &str, first: bool) -> bool {
+    let mut on = first;
+    for (name, value) in read(state, file) {
         match name.as_str() {
             "on" => on = value,
-            _ => panic!("{} names {name:?}, which isn't a setting", state.join(BLUETOOTH).display()),
+            _ => panic!("{} names {name:?}, which isn't a setting", state.join(file).display()),
         }
     }
     on
@@ -502,6 +519,9 @@ mod tests {
         assert!(!bluetooth_remembered(&state), "off on a new device");
         remember_bluetooth(&state, true).unwrap();
         assert!(bluetooth_remembered(&state));
+        assert!(reporting_remembered(&state), "on on a new device");
+        remember_reporting(&state, false).unwrap();
+        assert!(!reporting_remembered(&state));
         let look = Appearance { date: false, hours24: true };
         look.remember(&state).unwrap();
         assert_eq!(Appearance::remembered(&state), look);

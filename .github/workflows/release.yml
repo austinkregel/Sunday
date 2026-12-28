@@ -82,6 +82,7 @@ jobs:
         run: |
           make -C output-release legal-info > legal-info.log 2>&1 || { tail -40 legal-info.log; exit 1; }
           tools/crate-licences crate-licences output-release/build/sunday-ui-*/ output-release/build/rebase-*/
+          tools/module-licences module-licences output-release/build/compute-agent-*/
           mkdir -p crate-licences/iced-code-editor
           cp "$GITHUB_WORKSPACE/iced-code-editor/LICENSE" crate-licences/iced-code-editor/LICENSE
           # Buildroot doesn't save itself or this tree (legal-info's own warning), so a release
@@ -97,7 +98,7 @@ jobs:
         working-directory: buildroot/sunday
         # Buildroot's own lzip and zstd open sources packed with them (mtools is a .tar.lz). At the
         # end of the PATH, so that its python3 and git aren't taken for the system's.
-        run: PATH="$PATH:$PWD/output-release/host/bin" tools/check-not-shipped "$GITHUB_WORKSPACE/iced-code-editor" output-release/legal-info crate-licences sunday.tar.gz
+        run: PATH="$PATH:$PWD/output-release/host/bin" tools/check-not-shipped "$GITHUB_WORKSPACE/iced-code-editor" output-release/legal-info crate-licences module-licences sunday.tar.gz
 
       - name: Put the release together
         working-directory: buildroot/sunday
@@ -117,7 +118,7 @@ jobs:
           if [ ${{ matrix.board }} = framework13 ]; then mv sunday.tar.gz "release/$name-source.tar.gz"; fi
           tar -cf "release/$name-sources.tar" -C output-release/legal-info sources
           tar -cf "release/$name-host-sources.tar" -C output-release/legal-info host-sources
-          tar -czf "release/$name-licences.tar.gz" versions.txt crate-licences \
+          tar -czf "release/$name-licences.tar.gz" versions.txt crate-licences module-licences \
             -C output-release/legal-info --exclude=./sources --exclude=./host-sources .
           # GitHub takes files of less than 2 GiB in a release.
           for f in release/*; do

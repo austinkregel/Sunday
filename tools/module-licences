@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""module-licences OUT BUILD_DIR...: the licences of the Go modules in an image.
+
+Buildroot vendors a Go package's modules into vendor/ in its build folder, and its legal-info
+doesn't look there, so a release collects them with this, as tools/crate-licences does for Rust
+(decisions D35, D57). For each module that something is built from, it copies the licence files it
+comes with into OUT/<module>@<version>/, and OUT/manifest.csv lists them all with the packages that
+use them. Go's own library is under Go's licence, which legal-info saves with the compiler.
+
+A module without a licence file stops this: its terms are unknown.
+"""
+
+import csv
+import re
+import shutil
+import sys
+from pathlib import Path
+
+# As in tools/crate-licences
+LICENCE_FILE = re.compile(r"^(LICEN[CS]E|COPYING|COPYRIGHT|NOTICE|AUTHORS|PATENTS|UNLICENSE)([-._].*)?$", re.IGNORECASE)
+# "# module v1.2.3", or with a replacement: "# module v1.2.3 => other v1.2.4"
+MODULE = re.compile(r"^# (\S+)(?: (v\S+))?(?: => (\S+)(?: (v\S+))?)?$")
+
+
+def modules(vendor: Path) -> list[tuple[str, str]]:
+    """The modules that vendor/ has packages of, and their versions."""
+    found: list[tuple[str, str]] = []
+    module = None
+    for line in (vendor / "modules.txt").read_text().splitlines():
+        if line.startswith("## "):
+            continue
+        if line.startswith("# "):
+            match = MODULE.match(line)
+            if not match:
+                sys.exit(f"module-licences: {vendor}/modules.txt has a line this doesn't know: {line}")
+            name, version, other, others_version = match.groups()
+            module = (name, others_version or version or f"replaced by {other}")
+        elif module and module not in found:
+            found.append(module)
+    return found
+
+
+def main(out: Path, builds: list[Path]) -> None:
+    entries: dict[tuple[str, str], dict[str, set[str]]] = {}
+    problems = []
+    for build in builds:
+        vendor = build / "vendor"
+        if not (vendor / "modules.txt").is_file():
+            sys.exit(f"module-licences: {vendor}/modules.txt isn't there; was {build.name} built?")
+        for name, version in modules(vendor):
+            # Not only at the top: a folder copied from another project has that one's licence.
+            files = sorted(p for p in (vendor / name).rglob("*") if p.is_file() and LICENCE_FILE.match(p.name) and p.suffix != ".go")
+            if not any(p.parent == vendor / name for p in files):
+                problems.append(f"{vendor / name}: no licence file")
+                continue
+            entry = entries.setdefault((name, version), {"files": set(), "used by": set()})
+            entry["used by"].add(build.name)
+            for file in files:
+                inside = file.relative_to(vendor / name)
+                target = out / f"{name}@{version}" / inside
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(file, target)
+                entry["files"].add(str(inside))
+    if problems:
+        sys.exit("module-licences:\n  " + "\n  ".join(problems))
+    with open(out / "manifest.csv", "w", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(["module", "version", "files", "used by"])
+        for (name, version), entry in sorted(entries.items()):
+            writer.writerow([name, version, " ".join(sorted(entry["files"])), " ".join(sorted(entry["used by"]))])
+    print(f"module-licences: {len(entries)} modules from {', '.join(b.name for b in builds)} in {out}")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 3:
+        sys.exit(__doc__)
+    out = Path(sys.argv[1])
+    if out.exists():
+        sys.exit(f"module-licences: {out} is there already")
+    out.mkdir(parents=True)
+    main(out, [Path(a) for a in sys.argv[2:]])

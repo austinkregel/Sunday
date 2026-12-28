@@ -44,7 +44,7 @@ D29). Rebase is built with it too, so it looks the same and needs no sign-in of 
 
 ## How it fits together
 
-Five threads do everything that waits. They send events to `src/model.rs`, which decides
+Six threads do everything that waits. They send events to `src/model.rs`, which decides
 what the screen shows. The screens only draw the model.
 
 | Thread | What it does |
@@ -54,6 +54,7 @@ what the screen shows. The screens only draw the model.
 | `src/sessions.rs` | Starts sessions and hears from them |
 | `src/games.rs` | Pairs with Sunshine and asks what a machine offers to stream, with moonlight (`src/moonlight.rs`, decisions D38) |
 | `src/guard.rs` | Talks to the guard (below) |
+| `src/reporting.rs` | Registers the device with the server and turns reporting on and off, over `SUNDAY_RUN/sunday-reporting/home` (decisions D57) |
 
 `src/join.rs` is the part of the model behind the Wi-Fi screens, `src/desk.rs` the part
 behind sessions and the list of machines, and `src/lock.rs` the part behind the lock screen and
@@ -217,6 +218,10 @@ one for it takes a word for each thing that happens, listed at the top of `examp
 ```bash
 SUNDAY_RUN=$PWD/target/run cargo run --features software --example fake-updater -- unix:path=/path/to/bus
 ```
+
+The Reporting row needs `SUNDAY_RUN/sunday-reporting/home`, which there is no stand-in for: on a build
+host it says that it doesn't work. The tests run the script behind it,
+`package/compute-agent/sunday-reporting`, with a stand-in for the agent.
 
 ## Tests
 

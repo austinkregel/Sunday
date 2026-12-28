@@ -17,6 +17,7 @@ use crate::install::{self, Install, Installing};
 use crate::join::{Row, Screen, Step as RowStep, Wifi};
 use crate::lock::{Lock, Menu, Way};
 use crate::pads::Pads;
+use crate::reporting::Reporting;
 use crate::server::{Machine, Server};
 use crate::sessions;
 use crate::signin::Step;
@@ -202,6 +203,7 @@ pub struct Model {
     /// Installing Sunday onto the internal disk.
     pub install: Install,
     pub updates: Updates,
+    pub reporting: Reporting,
     /// What Play buttons asked to hear, whichever families are on, until it is taken from here.
     pub samples: Vec<Cue>,
     battery: cues::Battery,
@@ -259,6 +261,7 @@ impl Model {
             report: Report::None,
             install: Install::default(),
             updates: Updates::default(),
+            reporting: Reporting::new(true),
             samples: Vec::new(),
             battery: cues::Battery::default(),
             sounded: Sounded::default(),
@@ -510,6 +513,9 @@ impl Model {
         }
         self.wifi.tick(now.steady, OUTAGE_AFTER, !matches!(self.phase, Phase::Home { .. }));
         self.volume_until = self.volume_until.filter(|until| now.steady < *until);
+        if self.shown_settings().is_some_and(|open| open.page == Page::Main) {
+            self.reporting.look(now.steady);
+        }
         self.settle();
         self.sound();
     }
@@ -723,11 +729,14 @@ impl Model {
                     self.lock.owned(false);
                 }
             }
-            Event::SigningIn { email } => match &self.phase {
-                // The same wait for a key, with a fresh challenge.
-                Phase::Key(key) if key.email == email && key.stopped.is_none() => {}
-                _ => self.phase = Phase::Key(KeyPhase { email, ..KeyPhase::default() }),
-            },
+            Event::SigningIn { email } => {
+                self.reporting.signed_out();
+                match &self.phase {
+                    // The same wait for a key, with a fresh challenge.
+                    Phase::Key(key) if key.email == email && key.stopped.is_none() => {}
+                    _ => self.phase = Phase::Key(KeyPhase { email, ..KeyPhase::default() }),
+                }
+            }
             Event::Unlocking { email } => {
                 // The same person as before it was locked.
                 self.email = Some(email.clone());
@@ -783,6 +792,7 @@ impl Model {
                 let shown: Vec<&str> = self.machines().iter().map(Machine::id).collect();
                 machines.sort_by_cached_key(|m| shown.iter().position(|id| *id == m.id()).unwrap_or(shown.len()));
                 self.phase = Phase::Home { list: Some(List { machines, at: now.calendar }) };
+                self.reporting.begin();
             }
             Event::Trying => {
                 self.trying = true;
@@ -1191,6 +1201,7 @@ impl Model {
                     }
                 },
             },
+            Item::Reporting => self.reporting.flip(),
             Item::Powerwash => open.asking = Some(Question::Powerwash),
             // Sunday is on the disk: it starts from there.
             Item::Install if self.install.now == Installing::Done => self.leave(Way::Restart),
@@ -1226,6 +1237,7 @@ impl Model {
         self.send(Command::Stop);
         // What it says from now on is about a server that is going.
         (self.worker, self.unheard, self.leave_server) = (None, 0, true);
+        self.reporting.server_gone();
         if self.report == Report::Sending {
             self.report = Report::None;
         }
@@ -2610,8 +2622,8 @@ mod tests {
         m.back();
         let open = m.settings.as_ref().unwrap();
         assert_eq!((open.page, open.item(Device, m.there()), m.focus), (Page::Main, Item::Sound, Some(Control::Rows(Device))));
-        // Appearance's two rows, Account's two, then Device's first: the fifth of thirteen.
-        assert_eq!(m.settings_position(), 4.0 / 12.0);
+        // Appearance's two rows, Account's two, then Device's first: the fifth of fourteen.
+        assert_eq!(m.settings_position(), 4.0 / 13.0);
 
         // Esc on the page closes Settings, and the keyboard is on the item that opened them.
         m.back();
@@ -2797,6 +2809,41 @@ mod tests {
         unsaved(&mut m, &[]);
         m.press_row(Item::Update);
         assert_eq!(asked.try_recv(), Ok(Ask::Restart));
+    }
+
+    #[test]
+    fn reporting_begins_by_itself_and_settings_turn_it_off() {
+        use crate::reporting::{self, tests::waiting};
+        let (mut m, commands) = model();
+        let (handle, asked) = reporting::test_handle();
+        m.reporting.hear(reporting::Event::Ready(handle));
+        let machines = || Event::Machines(vec![desk::tests::machine("studio")]);
+        m.hear(Event::SignedIn { email: "sam@example.com".into() }, now());
+        assert!(asked.try_recv().is_err(), "the server hasn't answered yet");
+        m.hear(machines(), now());
+        m.hear(machines(), now());
+        assert_eq!(asked.try_iter().collect::<Vec<_>>(), [reporting::Command::Set(true)]);
+        m.reporting.hear(reporting::Event::Seen { on: true, now: waiting() });
+        m.tick(later(now(), 60));
+        assert!(asked.try_recv().is_err(), "nobody looks at it");
+        m.press(Control::Settings);
+        m.tick(now());
+        assert_eq!(asked.try_recv(), Ok(reporting::Command::Look));
+        m.press_row(Item::Reporting);
+        assert_eq!((asked.try_recv(), m.reporting.on), (Ok(reporting::Command::Set(false)), false));
+        // Signed out, it goes on as it was, and is looked after at the next sign-in.
+        m.press_row(Item::Reporting);
+        while asked.try_recv().is_ok() {}
+        m.press_row(Item::Account);
+        m.press(Control::Confirm);
+        assert!(asked.try_recv().is_err());
+        while commands.try_recv().is_ok() {
+            m.hear(Event::Heard, now());
+        }
+        m.hear(signing_in(), now());
+        m.hear(Event::SignedIn { email: "sam@example.com".into() }, now());
+        m.hear(machines(), now());
+        assert_eq!(asked.try_recv(), Ok(reporting::Command::Set(true)));
     }
 
     #[test]

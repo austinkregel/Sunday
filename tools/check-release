@@ -1,6 +1,6 @@
 #!/bin/bash
 # check-release OUTPUT TAG: whether the image built in the Buildroot folder OUTPUT is fit to be
-# the release TAG (decisions D33, D34, D35). It reads the root filesystem out of
+# the release TAG (decisions D33, D34, D35, D57). It reads the root filesystem out of
 # OUTPUT/images/rootfs.erofs with Buildroot's own erofs tools, so it sees what the device gets,
 # with the units that the image has enabled. It names every check that fails, and fails if any
 # does.
@@ -95,6 +95,36 @@ if [ -e "$fs/etc/systemd/import-pubring.pgp" ] || [ -e "$fs/etc/systemd/import-p
 	fail "/etc/systemd has a keyring of its own, which updates would also trust"
 else
 	pass "/etc/systemd has no keyring of its own"
+fi
+
+# The agent that reports to the person's server (D57): it is there, a release, and started by
+# itself, and it isn't anybody's yet. The agent takes its own version for the one to update from.
+agent=$fs/usr/lib/compute-agent/compute-agent
+if [ ! -x "$agent" ]; then
+	fail "the agent, ${agent#"$fs"}, isn't in the image"
+elif ! said=$(timeout 10 "$agent" --version </dev/null); then
+	fail "the agent can't say its version"
+elif [[ $said =~ ^compute-agent\ (v[0-9]+\.[0-9]+\.[0-9]+)(\ |$) ]]; then
+	pass "the agent is the release ${BASH_REMATCH[1]}"
+else
+	fail "the agent isn't a release: it says '${said}'"
+fi
+for unit in multi-user.target.wants/compute-agent.service sockets.target.wants/sunday-reporting.socket; do
+	if [ -L "$fs/usr/lib/systemd/system/$unit" ] || [ -L "$fs/etc/systemd/system/$unit" ]; then
+		pass "${unit#*/} is enabled"
+	else
+		fail "${unit#*/} isn't enabled"
+	fi
+done
+for unit in compute-agent.service sunday-reporting.socket sunday-reporting@.service; do
+	[ -f "$fs/usr/lib/systemd/system/$unit" ] || fail "$unit isn't in the image"
+done
+[ -x "$fs/usr/libexec/sunday-reporting" ] || fail "/usr/libexec/sunday-reporting isn't in the image"
+theirs=$(find "$fs" \( -name identity.json -o -name agent-config.json -o -path '*/var/lib/compute-agent' \))
+if [ -z "$theirs" ]; then
+	pass "the agent has no identity and no configuration"
+else
+	fail "the image has an agent's identity or configuration: ${theirs//$fs/}"
 fi
 
 exit $failed

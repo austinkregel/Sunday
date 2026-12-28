@@ -1,6 +1,6 @@
 //! The Settings pages (canvas components Settings, AppearanceSetting and SoundSetting): one
 //! column of groups of rows under the top bar, and the PowerwashDialog. The design has no Time
-//! zone, Bluetooth, Lock, Updates or Diagnostics report row and no About page; they are made like the rest.
+//! zone, Bluetooth, Lock, Updates, Reporting or Diagnostics report row and no About page; they are made like the rest.
 //!
 //! Left out until something backs it: Theme (Sunday is drawn dark only).
 
@@ -16,6 +16,7 @@ use crate::home;
 use crate::icons::{Icon, icon};
 use crate::model::{Control, Model};
 use crate::panel::TITLE;
+use crate::reporting;
 use crate::install::{self, Installing};
 use crate::settings::{self, About, Group, Item, Open, Page, Question, Report};
 use sunday_kit::environment::Source;
@@ -95,7 +96,13 @@ fn ask<'a>(v: &View<'a>, question: Question) -> Element<'a, Message> {
         ),
         Question::Powerwash | Question::Install => unreachable!("asked above"),
     };
-    let body = sessions.into_iter().chain(unsaved).chain([last.to_owned()]).collect();
+    // It is the device that is registered, and not the person.
+    let reports = match question {
+        Question::SignOut if model.reporting.on => Some("This device goes on reporting to your server. Settings turns that off, before you sign out.".to_owned()),
+        Question::ChangeServer if model.reporting.on => Some("This device reports to the new server once you have signed in there, and to this one until then.".to_owned()),
+        _ => None,
+    };
+    let body = sessions.into_iter().chain(unsaved).chain([last.to_owned()]).chain(reports).collect();
     widgets::dialog(title.to_owned(), body, vec![press("Cancel", Kind::Secondary, Control::Cancel), press(main, Kind::Primary, Control::Confirm)])
 }
 
@@ -185,6 +192,7 @@ fn hints<'a>(v: &View<'a>) -> Vec<Element<'a, Message>> {
             vec![up_down(), widgets::hint("Enter", does), widgets::hint("→", "Forget"), tab, back]
         }
         Item::Found(_) => vec![up_down(), widgets::hint("Enter", "Pair"), back],
+        Item::Reporting => vec![up_down(), widgets::hint("Space", "Switch"), tab, back],
         Item::BluetoothOn => vec![widgets::hint("Space", "Switch"), tab, back],
         Item::ShowDate | Item::Hours24 => vec![up_down(), widgets::hint("Space", "Switch"), tab, back],
         Item::LockAfter(_) | Item::SleepAfter(_) => vec![up_down(), widgets::hint("Enter", "Choose"), tab, back],
@@ -292,6 +300,7 @@ fn main<'a>(v: &View<'a>) -> Vec<Element<'a, Message>> {
             })),
             setting(v, Group::Device, Item::TimeZone, None, words("Time zone".to_owned(), None), opens(v.clock.place())),
             update(v),
+            reporting(v),
             report(v),
             install_row(v),
             setting(
@@ -331,6 +340,26 @@ fn update<'a>(v: &View<'a>) -> Element<'a, Message> {
     };
     let words = column![styled("Updates", ts::BODY_STRONG), about].width(Length::Fill);
     setting(v, Group::Device, Item::Update, None, words.into(), trail)
+}
+
+/// Whether the device reports to the server, and how far that has got.
+fn reporting<'a>(v: &View<'a>) -> Element<'a, Message> {
+    use reporting::Now;
+    let (server, _) = v.model.server.as_ref().expect("somebody who has signed in did so on a server");
+    let host = server.host();
+    let about = match v.model.reporting.now() {
+        Now::Off => muted_line("Sends battery, temperatures and use to your server.".to_owned()),
+        Now::SettingUp => muted_line(format!("Setting it up with {host}…")),
+        Now::Waiting { name, check } => {
+            muted_line(format!("Waiting for approval. An administrator of {host} approves {name}, if its check number there is {check} too."))
+        }
+        Now::On { name } => muted_line(format!("Sends battery, temperatures and use to your server, as {name}.")),
+        Now::Revoked { name } => widgets::alert(format!("An administrator of {host} has revoked {name}. Only they can approve it again."), ts::CAPTION),
+        Now::OldServer => muted_line("Your server needs a newer compute-agent-server for this. Sunday tries again when it starts, and when you sign in.".to_owned()),
+        Now::Failed(why) => widgets::alert(format!("Reporting doesn't work: {why}."), ts::CAPTION),
+    };
+    let words = column![styled("Reporting", ts::BODY_STRONG), about].width(Length::Fill);
+    setting(v, Group::Device, Item::Reporting, None, words.into(), widgets::switch(v.model.reporting.on))
 }
 
 /// Saving a diagnostics report onto the SUNDAY partition or sending it to the server, and how the

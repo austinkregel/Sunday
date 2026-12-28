@@ -36,6 +36,7 @@ fn main() {
         };
         tell(Say::Locked(*locked.lock().unwrap()));
         tell(Say::LocksAfter(sunday_guard::LOCKS_FIRST));
+        tell(Say::SleepsAfter(sunday_guard::SLEEPS_FIRST));
         let tell = Arc::new(tell);
         let (also, now, run) = (tell.clone(), locked.clone(), run.clone());
         thread::spawn(move || {
@@ -68,6 +69,10 @@ fn main() {
             let locks = match ask {
                 Ask::LockAfter(seconds) => {
                     tell(Say::LocksAfter(seconds));
+                    continue;
+                }
+                Ask::SleepAfter(after) => {
+                    tell(Say::SleepsAfter(after));
                     continue;
                 }
                 Ask::Lock => true,

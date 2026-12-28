@@ -187,7 +187,7 @@ fn hints<'a>(v: &View<'a>) -> Vec<Element<'a, Message>> {
         Item::Found(_) => vec![up_down(), widgets::hint("Enter", "Pair"), back],
         Item::BluetoothOn => vec![widgets::hint("Space", "Switch"), tab, back],
         Item::ShowDate | Item::Hours24 => vec![up_down(), widgets::hint("Space", "Switch"), tab, back],
-        Item::LockAfter(_) => vec![up_down(), widgets::hint("Enter", "Choose"), back],
+        Item::LockAfter(_) | Item::SleepAfter(_) => vec![up_down(), widgets::hint("Enter", "Choose"), tab, back],
         Item::Report if v.model.report.is_going_on() => vec![up_down(), tab, back],
         Item::Report if v.open.beside => vec![widgets::hint("Enter", "Send a report"), widgets::hint("←", "Save"), tab, back],
         Item::Report => vec![up_down(), widgets::hint("Enter", "Save a report"), widgets::hint("→", "Send"), tab, back],
@@ -239,7 +239,7 @@ fn setting<'a>(v: &View<'a>, group: Group, item: Item, lead: Option<Svg<'a>>, wo
     let rows = group.items(there);
     let at = rows.iter().position(|i| *i == item).expect("the row is in its group");
     let here = v.model.focus == Some(Control::Rows(group)) && v.open.item(group, there) == item;
-    let tall = !matches!(item, Item::Wifi | Item::Sound | Item::Bluetooth | Item::AddPad | Item::Lock | Item::TimeZone | Item::About | Item::LockAfter(_));
+    let tall = !matches!(item, Item::Wifi | Item::Sound | Item::Bluetooth | Item::AddPad | Item::Lock | Item::TimeZone | Item::About | Item::LockAfter(_) | Item::SleepAfter(_));
     let content = row![].push(lead).push(words).push(trail).spacing(sp::S4).align_y(Alignment::Center);
     let height = if tall { size::ROW_HEIGHT_TALL } else { size::ROW_HEIGHT };
     // The keyboard is on the second button in the row, not on the row.
@@ -514,7 +514,8 @@ fn add_pad<'a>(v: &View<'a>) -> Vec<Element<'a, Message>> {
     [how].into_iter().chain(problem(v)).chain([nearby]).collect()
 }
 
-/// How soon the device locks: one row for each of the guard's choices, the one chosen ticked.
+/// How soon the device locks, and how soon it sleeps by itself: one row for each of the guard's
+/// choices, the one chosen ticked.
 fn lock<'a>(v: &View<'a>) -> Vec<Element<'a, Message>> {
     let rows = Group::LockTimes.items(v.model.there()).into_iter().map(|item| {
         let Item::LockAfter(seconds) = item else { unreachable!("the group has only times") };
@@ -522,11 +523,24 @@ fn lock<'a>(v: &View<'a>) -> Vec<Element<'a, Message>> {
         let trail = row![].push(tick);
         setting(v, Group::LockTimes, item, None, words(settings::duration(seconds), None), trail.into())
     });
-    vec![group(
+    let locks = group(
         "Lock after nobody has used it for",
         rows.collect(),
         Some("The screen locks itself when nobody has used the keyboard or the touchpad for this long. A key that has signed in here unlocks it.".to_owned()),
-    )]
+    );
+    let rows = Group::SleepTimes.items(v.model.there()).into_iter().map(|item| {
+        let Item::SleepAfter(after) = item else { unreachable!("the group has only times") };
+        let tick = (v.model.lock.sleeps == Some(after)).then(|| icon(Icon::Check, SMALL_ICON, PALETTE.accent));
+        let trail = row![].push(tick);
+        let title = after.map_or_else(|| "Never".to_owned(), settings::duration);
+        setting(v, Group::SleepTimes, item, None, words(title, None), trail.into())
+    });
+    let sleeps = group(
+        "Sleep on battery after",
+        rows.collect(),
+        Some("Locked or with nobody signed in, this device goes to sleep when nobody has used it for this long. It stays awake on the charger, and while it updates, installs, writes a report or pairs.".to_owned()),
+    );
+    vec![locks, sleeps]
 }
 
 /// A row that only says something.

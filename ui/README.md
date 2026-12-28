@@ -66,7 +66,8 @@ device locked, puts it to sleep and switches it off, and it reads the power butt
 for brightness and volume. The volume itself is Home's. Home tells it what the person wants, over `SUNDAY_RUN/sunday-guard/home`: `Ask`s
 one way and `Say`s the other (`guard/src/lib.rs`), each a line of JSON. `guard/src/watch.rs`
 decides, and its tests say how. Besides whether somebody is signed in, it keeps how soon the
-device locks (`lock-after` in its state directory), which Settings chooses. For a powerwash
+device locks (`lock-after` in its state directory) and how soon it then sleeps by itself on battery
+(`sleep-after`, decisions D56), which Settings chooses on the same page. For a powerwash
 request, the diagnostics report and installing on the internal disk it has systemd start a unit and waits
 for how it ends (`guard/src/units.rs`), because they need more than the guard may do. A report to
 send ends up in Home's own directory, `SUNDAY_RUN/sunday-ui`, and Home sends it (`src/report.rs`).

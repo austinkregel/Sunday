@@ -858,6 +858,7 @@ impl Model {
                 self.open_menu(Some(format!("Sunday can't {what}: {why}.")));
             }
             guard::Event::Said(Say::LocksAfter(seconds)) => self.lock.after = Some(seconds),
+            guard::Event::Said(Say::SleepsAfter(after)) => self.lock.sleeps = Some(after),
             guard::Event::Said(Say::ReportSaved) => self.report = Report::Saved(now.calendar),
             guard::Event::Said(Say::ReportCollected) if self.report == Report::Collecting => {
                 // Whoever asked may have signed out since.
@@ -1154,14 +1155,16 @@ impl Model {
             }
             // Until the guard has said, there is nothing to change.
             Item::Lock => {
-                if let Some(seconds) = self.lock.after {
+                if let (Some(seconds), Some(sleeps)) = (self.lock.after, self.lock.sleeps) {
                     open.go(Page::Lock);
+                    open.at(Group::SleepTimes, Item::SleepAfter(sleeps), there);
                     open.at(Group::LockTimes, Item::LockAfter(seconds), there);
                     self.focus = Some(Control::Rows(Group::LockTimes));
                 }
             }
             // It is chosen once the guard says so.
             Item::LockAfter(seconds) => self.lock.ask(Ask::LockAfter(seconds)),
+            Item::SleepAfter(after) => self.lock.ask(Ask::SleepAfter(after)),
             Item::TimeZone => {
                 self.zones.open();
                 self.lay_over(Control::Field);
@@ -2684,6 +2687,7 @@ mod tests {
         m.press_row(Item::Lock);
         assert_eq!(m.settings.as_ref().unwrap().page, Page::Main, "the guard hasn't said yet");
         said(&mut m, Say::LocksAfter(15));
+        said(&mut m, Say::SleepsAfter(Some(600)));
         m.press_row(Item::Lock);
         let open = m.settings.as_ref().unwrap();
         assert_eq!((open.page, open.item(Group::LockTimes, m.there()), m.focus), (Page::Lock, Item::LockAfter(15), Some(Control::Rows(Group::LockTimes))));
@@ -2694,6 +2698,12 @@ mod tests {
         assert_eq!(m.lock.after, Some(15), "until the guard says so");
         said(&mut m, Say::LocksAfter(30));
         assert_eq!(m.lock.after, Some(30));
+        m.press(Control::Rows(Group::SleepTimes));
+        m.press_row(Item::SleepAfter(None));
+        assert_eq!(asked.try_iter().last(), Some(Ask::SleepAfter(None)));
+        assert_eq!(m.lock.sleeps, Some(Some(600)), "until the guard says so");
+        said(&mut m, Say::SleepsAfter(None));
+        assert_eq!(m.lock.sleeps, Some(None));
         m.back();
         let open = m.settings.as_ref().unwrap();
         assert_eq!((open.page, open.item(Group::Device, m.there())), (Page::Main, Item::Lock));

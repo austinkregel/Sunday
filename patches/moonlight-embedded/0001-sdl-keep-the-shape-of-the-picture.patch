@@ -4,6 +4,10 @@ The picture was stretched over the whole window. On a screen with another shape
 than the stream it came out too tall or too wide. It now has its own shape, in
 the middle, with black around it.
 
+Full screen now means the screen's own size (SDL_WINDOW_FULLSCREEN_DESKTOP).
+With SDL_WINDOW_FULLSCREEN on Wayland, SDL pretends that the screen has the size
+of the stream, and stretches the result over the real one.
+
 Upstream: not sent.
 ---
 --- a/src/sdl.c
@@ -16,7 +20,18 @@ Upstream: not sent.
  
  SDL_mutex *mutex;
  
-@@ -62,6 +63,12 @@
+@@ -43,7 +44,9 @@
+     exit(1);
+   }
+ 
+-  fullscreen_flags = fullscreen?SDL_WINDOW_FULLSCREEN:0;
++  // The screen's own size. With SDL_WINDOW_FULLSCREEN, SDL draws in the size of the stream and
++  // stretches that over the screen, so the picture's shape can't be kept (see picture_place).
++  fullscreen_flags = fullscreen?SDL_WINDOW_FULLSCREEN_DESKTOP:0;
+   window = SDL_CreateWindow("Moonlight", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, width, height, SDL_WINDOW_OPENGL | fullscreen_flags);
+   if(!window) {
+     fprintf(stderr, "SDL: could not create window - exiting\n");
+@@ -62,11 +65,39 @@
      exit(1);
    }
  
@@ -29,10 +44,10 @@ Upstream: not sent.
    mutex = SDL_CreateMutex();
    if (!mutex) {
      fprintf(stderr, "Couldn't create mutex\n");
-@@ -69,6 +76,28 @@
+     exit(1);
    }
- }
- 
++}
++
 +// The largest place in the middle of the window that has the shape of the stream.
 +// Not SDL_RenderSetLogicalSize: that also scales how far the mouse moves.
 +static SDL_Rect picture_place() {
@@ -53,12 +68,19 @@ Upstream: not sent.
 +  place.x = (width - place.w) / 2;
 +  place.y = (height - place.h) / 2;
 +  return place;
-+}
-+
- void sdl_loop() {
-   SDL_Event event;
+ }
  
-@@ -104,7 +133,8 @@
+ void sdl_loop() {
+@@ -80,7 +111,7 @@
+       done = true;
+       break;
+     case SDL_TOGGLE_FULLSCREEN:
+-      fullscreen_flags ^= SDL_WINDOW_FULLSCREEN;
++      fullscreen_flags ^= SDL_WINDOW_FULLSCREEN_DESKTOP;
+       SDL_SetWindowFullscreen(window, fullscreen_flags);
+       break;
+     case SDL_MOUSE_GRAB:
+@@ -104,7 +135,8 @@
              SDL_UpdateYUVTexture(bmp, NULL, data[0], linesize[0], data[1], linesize[1], data[2], linesize[2]);
              SDL_UnlockMutex(mutex);
              SDL_RenderClear(renderer);

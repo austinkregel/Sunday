@@ -1,0 +1,213 @@
+#!/bin/bash -p
+# sunday-reporting: the part of reporting that isn't Home's screen and isn't the agent
+# (docs/decisions.md D57). It runs as compute-agent, but for `apply`.
+#
+#   sunday-reporting prepare   before the agent starts (compute-agent.service): puts the image's
+#                              agent in place if it has to, and writes the configuration
+#   sunday-reporting answer    one request from Home, on stdin, answered on stdout
+#                              (sunday-reporting@.service). Exit status 10: something changed
+#   sunday-reporting apply     as root, after an answer: has systemd start the agent again. The
+#                              unit's conditions decide whether it then runs
+#
+# A request is a word on a line, and for `pair` two more lines:
+#   status                     how things stand
+#   on, off                    whether the agent runs, also after a restart of the device
+#   pair, SERVER, CODE         registers the device with this server, instead of any before it
+# The answer is lines of "name=value" (ui/src/reporting.rs reads them):
+#   server, name, check        where it is registered, as what, and its check number
+#   state                      what the server said of it last: pending, approved, revoked, unknown
+#   on                         yes or no
+#   agent                      why the agent doesn't run, although it should
+#   failed                     why the request didn't work; then there is nothing else
+#
+# In STATE_DIRECTORY:
+#   compute-agent              the agent that runs. It replaces this with newer releases of itself
+#   on                         reporting is on
+#   device/                    server, name and check, and the agent's own files: its configuration,
+#                              identity.json with the device's key, and state.json
+set -euo pipefail
+
+readonly SEED=${SUNDAY_REPORTING_SEED:-/usr/lib/compute-agent/compute-agent}
+readonly CHANGED=10
+
+log() { echo "sunday-reporting: $*" >&2; }
+refuse() { log "$*"; printf 'failed=%s\n' "$*"; exit 0; }
+
+# The version of this copy of the agent as numbers, "0 0 63". Fails for one that can't say it.
+version_of() {
+	local said
+	[ -x "$1" ] || return 1
+	said=$(timeout 10 "$1" --version </dev/null 2>/dev/null) || return 1
+	[[ $said =~ ^compute-agent\ v([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})([ -]|$) ]] || return 1
+	echo "$((10#${BASH_REMATCH[1]})) $((10#${BASH_REMATCH[2]})) $((10#${BASH_REMATCH[3]}))"
+}
+
+# Whether the version $1 is newer than $2.
+newer() {
+	local -a a b
+	local i
+	read -r -a a <<<"$1"
+	read -r -a b <<<"$2"
+	for i in 0 1 2; do
+		[ "${a[i]}" -eq "${b[i]}" ] || { [ "${a[i]}" -gt "${b[i]}" ]; return; }
+	done
+	return 1
+}
+
+# The agent updates itself, so the one that is there may be newer than the image's: that stays.
+seed() {
+	local ours theirs why
+	ours=$(version_of "$SEED") || { log "the image's agent, $SEED, can't say its version"; return 1; }
+	if ! [ -e "$AGENT" ]; then
+		why="there was none"
+	elif ! theirs=$(version_of "$AGENT"); then
+		why="the one there can't say its version"
+	elif newer "$ours" "$theirs"; then
+		why="the one there was v${theirs// /.}"
+	else
+		return 0
+	fi
+	log "taking the image's agent, v${ours// /.}: $why"
+	install -m 0755 "$SEED" "$AGENT.seed"
+	sync "$AGENT.seed"
+	mv -T "$AGENT.seed" "$AGENT"
+}
+
+# Written anew each time, so that a newer Sunday's settings hold without registering again. Both
+# values were checked when they came.
+configure() { # DIRECTORY SERVER NAME
+	cat > "$1/agent-config.json.new" <<EOF
+{
+  "clientId": "$3",
+  "serverUrl": "$2",
+  "mode": "reporting",
+  "statsIntervalSec": 60,
+  "statsIntervalBatterySec": 300,
+  "updateCheckIntervalHours": 24,
+  "logging": {"file": "", "level": "info"},
+  "admin": {"enableShell": false},
+  "shell": {"login": false},
+  "docker": {"enabled": false},
+  "alerts": {"enabled": false}
+}
+EOF
+	mv -T "$1/agent-config.json.new" "$1/agent-config.json"
+}
+
+# The value of a string in the agent's JSON. Only for words that need no escapes.
+json() { # NAME TEXT
+	[[ $2 =~ \"$1\"[[:space:]]*:[[:space:]]*\"([A-Za-z0-9._-]+)\" ]] && printf '%s' "${BASH_REMATCH[1]}"
+}
+
+is_registered() { [ -s "$DEVICE/identity.json" ] && [ -s "$DEVICE/server" ] && [ -s "$DEVICE/name" ]; }
+
+status() {
+	local text state result
+	if is_registered; then
+		printf 'server=%s\nname=%s\ncheck=%s\n' "$(<"$DEVICE/server")" "$(<"$DEVICE/name")" "$(<"$DEVICE/check")"
+		text=$(<"$DEVICE/state.json") && state=$(json state "$text") || refuse "the agent's state can't be read"
+		printf 'state=%s\n' "$state"
+	fi
+	if [ -e "$ON" ]; then
+		printf 'on=yes\n'
+		result=$(systemctl show --value -p Result compute-agent.service) || refuse "systemd doesn't say how the agent is"
+		[ "$result" = success ] || printf 'agent=the agent ended with "%s"\n' "$result"
+	else
+		printf 'on=no\n'
+	fi
+}
+
+# Everything is made in a folder of its own, which takes the place of the old one at the end: until
+# the server has said yes, the device stays registered where it was.
+pair() { # SERVER CODE
+	local server=$1 code=$2 name said status=0 word
+	[[ $server =~ ^https://[]A-Za-z0-9.:[-]+$|^http://([a-z0-9-]+\.)*localhost(:[0-9]+)?$ ]] || refuse "that isn't the address of a server"
+	[[ $code =~ ^[A-Za-z0-9-]{1,64}$ ]] || refuse "that isn't a pairing code"
+	seed || refuse "the agent in this image doesn't work"
+	name=sunday-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
+	rm -rf "$DEVICE.new"
+	mkdir "$DEVICE.new"
+	configure "$DEVICE.new" "$server" "$name"
+	# The code goes in on stdin: anybody could read it in the list of processes.
+	said=$(timeout 90 "$AGENT" pair "$server" --code-file - --name "$name" --config "$DEVICE.new/agent-config.json" --json <<<"$code") || status=$?
+	if [ "$status" -ne 0 ]; then
+		rm -rf "$DEVICE.new"
+		word=$(json error "$said") || word="exit status $status"
+		log "the agent couldn't register: $word"
+		case $status in
+		3)
+			case $word in
+			bad_code) refuse "the server didn't take the code" ;;
+			rate_limited) refuse "the server has had too many tries; try again later" ;;
+			*) refuse "the server refused this device ($word)" ;;
+			esac ;;
+		4 | 124) refuse "the agent couldn't reach the server" ;;
+		*) refuse "the agent couldn't register this device ($word)" ;;
+		esac
+	fi
+	word=$(json checkNumber "$said") || refuse "the agent didn't say its check number"
+	printf '%s' "$server" > "$DEVICE.new/server"
+	printf '%s' "$name" > "$DEVICE.new/name"
+	printf '%s' "$word" > "$DEVICE.new/check"
+	rm -rf "$DEVICE"
+	mv -T "$DEVICE.new" "$DEVICE"
+	: > "$ON"
+	sync "$DEVICE"/* "$DEVICE" "$STATE_DIRECTORY"
+	log "registered as $name; waiting for approval"
+}
+
+# Home is there and says it all at once; whatever isn't Home doesn't get to wait.
+ask() { IFS= read -r -t 10 "$1" || refuse "the request isn't whole"; }
+
+answer() {
+	local word server code changed=
+	ask word
+	case $word in
+	status) ;;
+	on) [ -e "$ON" ] || { is_registered || refuse "this device isn't registered"; : > "$ON"; changed=yes; } ;;
+	off) [ ! -e "$ON" ] || { rm "$ON"; changed=yes; } ;;
+	pair)
+		ask server
+		ask code
+		pair "$server" "$code"
+		changed=yes
+		;;
+	*) refuse "that isn't a request" ;;
+	esac
+	if [ -n "$changed" ]; then
+		# How the agent ended before says nothing about the one that starts now.
+		if is_registered; then printf 'server=%s\nname=%s\ncheck=%s\nstate=%s\n' "$(<"$DEVICE/server")" "$(<"$DEVICE/name")" "$(<"$DEVICE/check")" "$(json state "$(<"$DEVICE/state.json")")"; fi
+		if [ -e "$ON" ]; then echo on=yes; else echo on=no; fi
+		exit "$CHANGED"
+	fi
+	status
+}
+
+case ${1:-} in
+apply)
+	# systemd sets it for what runs after a service (systemd.exec(5)).
+	[ "${EXIT_STATUS:-}" = "$CHANGED" ] || exit 0
+	# One that ended too often may start again now. systemd only takes this for a unit it has in
+	# memory, and one that it hasn't was never started too often.
+	known=$(systemctl list-units --all --plain --no-legend compute-agent.service)
+	[ -z "$known" ] || systemctl reset-failed compute-agent.service
+	exec systemctl --no-block restart compute-agent.service
+	;;
+prepare | answer)
+	readonly AGENT=${STATE_DIRECTORY:?sunday-reporting is started by systemd}/compute-agent
+	readonly DEVICE=$STATE_DIRECTORY/device ON=$STATE_DIRECTORY/on
+	if [ "$1" = answer ]; then
+		# Two requests at once would register twice.
+		exec 9>"$STATE_DIRECTORY/lock"
+		flock -w 100 9 || refuse "another request is taking too long"
+		answer
+	else
+		seed
+		configure "$DEVICE" "$(<"$DEVICE/server")" "$(<"$DEVICE/name")"
+	fi
+	;;
+*)
+	echo "usage: sunday-reporting prepare|answer|apply" >&2
+	exit 2
+	;;
+esac

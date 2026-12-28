@@ -100,7 +100,7 @@ export SYSTEMD_PAGER=cat SYSTEMD_COLORS=0
 	echo "sunday-report $(date -Is), $to"
 	echo "Sections: summary, identity, hardware, storage, power, display and console,"
 	echo "graphics, audio, network, bluetooth, services, powerwash and boot,"
-	echo "install and updates, logs (this boot, previous boot)."
+	echo "install and updates, reporting, logs (this boot, previous boot)."
 
 	section "summary"
 	run uname -a
@@ -258,6 +258,18 @@ export SYSTEMD_PAGER=cat SYSTEMD_COLORS=0
 	run journalctl -b -u sunday-install -u systemd-sysupdate-update -u systemd-bless-boot --no-pager
 	run journalctl -b -1 -u sunday-install -u systemd-sysupdate-update -u systemd-bless-boot --no-pager
 	run /usr/lib/systemd/systemd-sysupdate list --offline
+
+	# The agent that reports to the person's server (D57). Never identity.json: it has the key.
+	section "reporting"
+	run ls -l /var/lib/compute-agent /var/lib/compute-agent/device
+	# The image's, and the one that runs: as its own user, who can change it.
+	run timeout 10 /usr/lib/compute-agent/compute-agent --version
+	run timeout 10 systemd-run --quiet --wait --pipe --uid=compute-agent /var/lib/compute-agent/compute-agent --version
+	files /var/lib/compute-agent/device/name /var/lib/compute-agent/device/check \
+		/var/lib/compute-agent/device/state.json
+	run systemctl status --no-pager --full compute-agent.service sunday-reporting.socket
+	run journalctl -b -t compute-agent -t sunday-reporting --no-pager
+	run journalctl -b -1 -t compute-agent -t sunday-reporting --no-pager
 
 	section "logs: this boot"
 	run journalctl -b -o short-monotonic --no-pager

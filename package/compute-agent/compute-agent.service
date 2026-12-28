@@ -1,0 +1,60 @@
+[Unit]
+Description=Reports battery, temperatures and use to the person's server
+# docs/decisions.md D57
+Documentation=https://github.com/austinkregel/compute-agent
+After=network.target nss-lookup.target
+# Reporting is on, and the device is registered (sunday-reporting).
+ConditionPathExists=/var/lib/compute-agent/on
+ConditionPathExists=/var/lib/compute-agent/device/identity.json
+# One that keeps ending is left alone until the next start, or until Settings turns it on again.
+StartLimitIntervalSec=10min
+StartLimitBurst=5
+
+[Service]
+Type=exec
+User=compute-agent
+Group=compute-agent
+# Puts the image's agent in place if there is none, a broken one or an older one, and writes the
+# configuration.
+ExecStartPre=/usr/libexec/sunday-reporting prepare
+# It replaces this file with a newer release of itself, and goes on in the same process.
+ExecStart=/var/lib/compute-agent/compute-agent --config /var/lib/compute-agent/device/agent-config.json
+Restart=on-failure
+RestartSec=30s
+SyslogIdentifier=compute-agent
+# The agent, its key and its configuration; on the data partition, so a powerwash forgets them
+StateDirectory=compute-agent
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/compute-agent
+Environment=HOME=/var/lib/compute-agent
+UMask=0077
+
+# It reads /proc and /sys and talks to the server and to GitHub. It writes only its own directory
+# and a temporary folder of its own, where it unpacks an update.
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+KeyringMode=private
+
+[Install]
+WantedBy=multi-user.target

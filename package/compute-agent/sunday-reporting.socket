@@ -1,0 +1,20 @@
+[Unit]
+Description=Where Home sets up reporting
+
+[Socket]
+# ui/src/reporting.rs: SOCKET
+ListenStream=/run/sunday-reporting/home
+# Home runs as this user; nobody else may register the device or turn reporting on or off.
+SocketUser=sunday-ui
+SocketGroup=sunday-ui
+SocketMode=0600
+DirectoryMode=0755
+# One request to a connection
+Accept=yes
+MaxConnections=4
+# Home asks how it stands while Settings are open; never refuse it.
+TriggerLimitIntervalSec=0
+PollLimitIntervalSec=0
+
+[Install]
+WantedBy=sockets.target

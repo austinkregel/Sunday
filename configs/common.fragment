@@ -126,6 +126,11 @@ BR2_PACKAGE_FFMPEG_FILTERS=""
 # Moonlight links only libavcodec and libavutil.
 BR2_PACKAGE_FFMPEG_EXTRACONF="--disable-avdevice --disable-avformat --disable-avfilter --disable-swresample"
 
+# Reports battery, temperatures and use to the person's server (D57). It is written in Go; the
+# compiler comes built from Go's own site, as building it takes five older ones first.
+BR2_PACKAGE_COMPUTE_AGENT=y
+BR2_PACKAGE_HOST_GO_BIN=y
+
 # Images: erofs root mounted directly by the kernel (no initramfs), GPT disk via genimage (D11, D12)
 # BR2_TARGET_ROOTFS_TAR is not set
 BR2_TARGET_ROOTFS_EROFS=y

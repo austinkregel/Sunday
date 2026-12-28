@@ -1,0 +1,4 @@
+# Reporting to the person's server (docs/decisions.md D57). The agent itself starts only on a device
+# that is registered and has reporting on (its conditions).
+enable compute-agent.service
+enable sunday-reporting.socket

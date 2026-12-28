@@ -1,0 +1,54 @@
+[Unit]
+Description=Answers Home about reporting
+# docs/decisions.md D57
+CollectMode=inactive-or-failed
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=compute-agent
+Group=compute-agent
+ExecStart=/usr/libexec/sunday-reporting answer
+# 10: something changed, so the agent has to start again, or to stop. Starting units takes root, and
+# this line is all that root does here; nothing that Home said reaches it.
+SuccessExitStatus=10
+ExecStopPost=+/usr/libexec/sunday-reporting apply
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+SyslogIdentifier=sunday-reporting
+# Home asks every few seconds while Settings are open: systemd's lines about each would fill the log.
+SyslogLevel=notice
+LogLevelMax=notice
+# Registering asks the server, which may be slow.
+RuntimeMaxSec=2min
+StateDirectory=compute-agent
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/compute-agent
+Environment=HOME=/var/lib/compute-agent
+UMask=0077
+
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+KeyringMode=private

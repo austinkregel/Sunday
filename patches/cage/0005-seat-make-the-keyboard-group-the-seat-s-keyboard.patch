@@ -1,0 +1,77 @@
+Subject: [PATCH] seat: make the keyboard group the seat's keyboard
+
+Cage made each new keyboard device the seat's keyboard, until a key was
+pressed and the group that the device is in took its place. A device goes away
+while another VT is shown, and the seat then had no keyboard at all. When its
+VT was shown again, the seat said that it had one (the group is still there),
+but the device came back only with the next input event. A client that asked
+for the keyboard before that was never told that it has the focus, and didn't
+take any key until the next change of VT.
+
+This took a VT that was left without any key pressed in it, so with a click.
+The group stays for as long as Cage runs.
+
+Upstream: not sent.
+---
+--- a/seat.c
++++ b/seat.c
+@@ -373,7 +373,7 @@
+ 	handle_modifier_event(&group->wlr_group->keyboard, group->seat);
+ }
+ 
+-static void
++static struct cg_keyboard_group *
+ cg_keyboard_group_add(struct wlr_keyboard *keyboard, struct cg_seat *seat, bool virtual)
+ {
+ 	/* We apparently should not group virtual keyboards,
+@@ -387,7 +387,7 @@
+ 			struct wlr_keyboard_group *wlr_group = group->wlr_group;
+ 			if (wlr_keyboard_group_add_keyboard(wlr_group, keyboard)) {
+ 				wlr_log(WLR_DEBUG, "Added new keyboard to existing group");
+-				return;
++				return group;
+ 			}
+ 		}
+ 	}
+@@ -397,7 +397,7 @@
+ 	struct cg_keyboard_group *cg_group = calloc(1, sizeof(struct cg_keyboard_group));
+ 	if (cg_group == NULL) {
+ 		wlr_log(WLR_ERROR, "Failed to allocate keyboard group.");
+-		return;
++		return NULL;
+ 	}
+ 	cg_group->seat = seat;
+ 	cg_group->is_virtual = virtual;
+@@ -423,13 +423,14 @@
+ 	wl_signal_add(&cg_group->wlr_group->keyboard.events.modifiers, &cg_group->modifiers);
+ 	cg_group->modifiers.notify = handle_keyboard_group_modifiers;
+ 
+-	return;
++	return cg_group;
+ 
+ cleanup:
+ 	if (cg_group && cg_group->wlr_group) {
+ 		wlr_keyboard_group_destroy(cg_group->wlr_group);
+ 	}
+ 	free(cg_group);
++	return NULL;
+ }
+ 
+ static void
+@@ -464,9 +465,13 @@
+ 	xkb_context_unref(context);
+ 	wlr_keyboard_set_repeat_info(keyboard, 25, 600);
+ 
+-	cg_keyboard_group_add(keyboard, seat, virtual);
+-
+-	wlr_seat_set_keyboard(seat->seat, keyboard);
++	/* The seat's keyboard is the group and not the device, which goes away
++	 * while another VT is shown. A client that asks for the keyboard when the
++	 * seat has none is never told that it has the focus. */
++	struct cg_keyboard_group *group = cg_keyboard_group_add(keyboard, seat, virtual);
++	if (group) {
++		wlr_seat_set_keyboard(seat->seat, &group->wlr_group->keyboard);
++	}
+ }
+ 
+ static void

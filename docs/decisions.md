@@ -2112,6 +2112,21 @@ every session, not only for games.
 the device:** that a game behind the lock screen hears nothing, that it hears the gamepad again
 afterwards, and that the keyboard works in every kind of session after switching consoles.
 
+**Corrected 2026-12-29: the keyboard could stay away.** On a device with v0.4.x nothing could be typed
+into the password field of a second Wi-Fi network. The likely cause is this patch: somebody who left
+Home's console without pressing a key there, by opening a session with the touchpad, came back to a
+Home that took no key at all, until the next change of console. Cage's seat had no keyboard when Home
+asked for it: Cage had made a single device the seat's keyboard, which libinput removes while another
+console is shown, and wlroots 0.20.2 adds it again only with the next input event (`session_signal`,
+`backend/libinput/backend.c`). wlroots then never tells the program that it has the focus
+(`seat_client_create_keyboard`). `patches/cage/0005-…` makes the keyboard group the seat's keyboard,
+which stays.
+
+PROVEN on the build host, with the image's Cage without a screen, a signal in place of the change of
+console, virtual keyboards, Home and a stand-in for iwd: without the patch the field took nothing, and
+neither a click, Tab nor Esc brought the keyboard back; with it, the password could be typed in each of
+the 8 ways tried. **To verify on the device:** the same with real consoles, and what D44 already asks.
+
 ## D45: Settings › Bluetooth (2026-12-24)
 
 **What it does:**

@@ -2558,8 +2558,8 @@ Framework:
 | `HOTPLUG_PCI_PCIE` off | The kernel then never lets a port that takes devices while running power down (`pci_bridge_d3_possible`). Those are the four Thunderbolt ports |
 | `SND_HDA_POWER_SAVE_DEFAULT` was 0 | The sound chip never switched off |
 
-INFERRED: this keeps the processor and the chipset from their deepest sleep. How much of the battery
-it costs hasn't been measured.
+INFERRED: this kept the processor and the chipset from their deepest sleep. What it cost was never
+measured, because no sleep was logged before the change.
 
 **The change,** for every board (`board/common/linux.fragment`): the driver, the ports' own hotplug
 handling, and a sound chip that switches off after 10 seconds without sound.
@@ -2575,9 +2575,19 @@ journal how long the sleep was, how much of it the chipset itself slept, and wha
 `journalctl -t sunday-sleep`. The report has that, what holds the chipset back, and the power state
 of every PCI and USB device.
 
-**To verify on the device:** that the chipset's own sleep is now most of a sleep, what a night costs,
-that the device wakes up, that a sound's start isn't cut off after silence, and that a USB-C screen
-still works.
+**Corrected 2026-12-29:** the log said far too little for sleeps over 72 minutes. It read
+`last_hw_sleep`, and Intel's driver cuts that to 32 bits of microseconds (`pmc_core_is_s0ix_failed` in
+linux 7.3.7), which start over every 4295 s. It now takes the difference of the chipset's own count,
+`low_power_idle_system_residency_us`, from before to after. When that count is lower afterwards it has
+started over, and the log says so. Without that count, which is Intel's, it still reads
+`last_hw_sleep`: AMD's driver reports it in full, and for an Intel chipset the log gives no number for
+a sleep of 4294 s or more.
+
+**Measured on a Framework (v0.4.4, 2026-12-29):** in a sleep of 12,088 s without a charger, the
+chipset itself slept 12,068 s (99.8%), and the battery lost 103 mAh, about 1% an hour.
+
+**To verify on the device:** that the corrected log agrees with the chipset's count, that a sound's
+start isn't cut off after silence, and that a USB-C screen still works.
 
 ## D59: A stream keeps its shape (2026-12-28)
 

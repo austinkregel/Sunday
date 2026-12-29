@@ -10,6 +10,8 @@ fi
 
 readonly SUPPLIES=${SUNDAY_POWER_SUPPLY:-/sys/class/power_supply}
 readonly STATS=${SUNDAY_SUSPEND_STATS:-/sys/power/suspend_stats}
+# How long the chipset has slept by itself since the computer started, in microseconds. Intel only.
+readonly COUNTER=${SUNDAY_SLEEP_COUNTER:-/sys/devices/system/cpu/cpuidle/low_power_idle_system_residency_us}
 readonly BEFORE=${SUNDAY_SLEEP_BEFORE:-/run/sunday-sleep-before}
 
 # "NAME PERCENT STATUS LEVEL UNIT" for each battery of the computer itself, not of a mouse or a
@@ -33,24 +35,48 @@ batteries() {
 	done
 }
 
+# chipset_slept SECONDS COUNTED: how much of a sleep of SECONDS the chipset itself slept. COUNTED is
+# what $COUNTER said before it, or "none".
+chipset_slept() {
+	local slept=$1 counted=$2 now last most
+	if [ "$counted" != none ]; then
+		now=$(<"$COUNTER") || return 1
+		if [ "$now" -lt "$counted" ]; then
+			echo "the chipset's count of its own sleep started over, so that part isn't known"
+			return
+		fi
+		echo "$(((now - counted) / 1000000)) s of them in the chipset's own sleep"
+	# Only there when the firmware can sleep by idling.
+	elif [ -f "$STATS/last_hw_sleep" ]; then
+		last=$(<"$STATS/last_hw_sleep") || return 1
+		most=$(<"$STATS/max_hw_sleep") || return 1
+		# Intel's driver keeps 32 bits of this, which start over every 4294 s. AMD's keeps all, and
+		# gives the largest number there is as the most it can report.
+		if [ "$most" != 18446744073709551615 ] && [ "$slept" -ge 4294 ]; then
+			echo "too long for the kernel to say how much of them the chipset itself slept"
+			return
+		fi
+		echo "$((last / 1000000)) s of them in the chipset's own sleep"
+	else
+		echo "the chipset doesn't say how long it slept itself"
+	fi
+}
+
 case ${1:-} in
 pre)
 	rm -f "$BEFORE"
 	now=$(date +%s)
+	counted=none
+	if [ -f "$COUNTER" ]; then counted=$(<"$COUNTER"); fi
 	levels=$(batteries)
-	printf '%s\n%s\n' "$now" "$levels" > "$BEFORE"
+	printf '%s\n%s\n%s\n' "$now" "$counted" "$levels" > "$BEFORE"
 	;;
 post)
 	[ -f "$BEFORE" ] || { echo "Nothing was noted before this sleep." >&2; exit 1; }
-	{ read -r began; mapfile -t before; } < "$BEFORE"
+	{ read -r began; read -r counted; mapfile -t before; } < "$BEFORE"
 	rm -f "$BEFORE"
 	slept=$(($(date +%s) - began))
-	# In microseconds. Only there when the firmware can sleep by idling.
-	if [ -f "$STATS/last_hw_sleep" ]; then
-		deep="$(($(<"$STATS/last_hw_sleep") / 1000000)) s of them in the chipset's own sleep"
-	else
-		deep="the chipset doesn't say how long it slept itself"
-	fi
+	deep=$(chipset_slept "$slept" "$counted")
 	echo "Slept ${2:-}: $slept s, $deep."
 	# Right after a sleep the battery may not be ready (D30). Waking up waits for this script, so
 	# it tries for a second at most.

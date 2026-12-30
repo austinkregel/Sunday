@@ -1129,6 +1129,12 @@ the seatd daemon and over libseat's builtin backend (which would run the UI as r
   (2026-12-14, not the user's choice yet). The zone is kept in the file `time-zone` of
   sunday-ui's state directory, so a powerwash forgets it. Sunday asks no service on the network
   where the device is. The log stays in UTC.
+  **Correction (2026-12-30):** on the device no zone but UTC could be chosen: "failed to find time
+  zone" (user report). Buildroot makes `/usr/share/zoneinfo/America` and the other folders links into
+  `posix/`. jiff takes a link for a file and skips `posix`, so its search (`TimeZone::get`) found none
+  of the 418 zones, PROVEN with the released image's data. The test used the build computer's data,
+  which has no such links. The clock now reads the zone's file itself, from where the list of zones
+  comes from (`zones::data`).
 
 ## D24: Sign-in is a touch on a security key, through aut.hair (2026-12-12)
 

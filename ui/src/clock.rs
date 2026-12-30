@@ -5,6 +5,7 @@ use jiff::Timestamp;
 use jiff::tz::TimeZone;
 
 use crate::settings::Appearance;
+use crate::zones;
 
 /// The design's clock has no seconds: "Tue 8 Dec · 14:05", or as Settings has it.
 const DATE: &str = "%a %-d %b · ";
@@ -28,8 +29,10 @@ impl Clock {
         }
     }
 
+    /// Not `TimeZone::get`: that doesn't follow the links to folders that Buildroot's time zone
+    /// data is made of, and so finds no zone in the image.
     pub fn of(zone: &str) -> Result<Clock, String> {
-        let tz = TimeZone::get(zone).map_err(|e| e.to_string())?;
+        let tz = TimeZone::tzif(zone, &zones::data(zone)?).map_err(|e| format!("The time zone {zone} can't be used: {e}."))?;
         Ok(Clock { tz, names_zone: false, look: Appearance::default() })
     }
 

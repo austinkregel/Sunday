@@ -137,6 +137,12 @@ fn list(zones: &str, countries: &str) -> Vec<Zone> {
     all
 }
 
+/// What the time zone data says about a zone.
+pub fn data(name: &str) -> Result<Vec<u8>, String> {
+    let path = Path::new(DATA).join(name);
+    fs::read(&path).map_err(|e| format!("The time zone {name} can't be read from {}: {e}.", path.display()))
+}
+
 /// The zone that was chosen on this device.
 pub fn remembered(state: &Path) -> Option<String> {
     let path = state.join(FILE);
@@ -154,6 +160,7 @@ pub fn remember(state: &Path, name: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock::Clock;
     use crate::testing::temporary_directory;
 
     const ZONES: &str = "# comment\nDE\t+5230+01322\tEurope/Berlin\tmost of Germany\nUS\t+404251-0740023\tAmerica/New_York\tEastern (most areas)\nUS\t+411745-0863730\tAmerica/Indiana/Knox\tCentral - IN (Starke)\nJP\t+353916+1394441\tAsia/Tokyo\n";
@@ -204,7 +211,7 @@ mod tests {
         let all = load();
         assert!(all.len() > 300, "{}", all.len());
         for zone in all {
-            jiff::tz::TimeZone::get(&zone.name).unwrap_or_else(|e| panic!("{}: {e}", zone.name));
+            Clock::of(&zone.name).unwrap_or_else(|e| panic!("{e}"));
         }
     }
 

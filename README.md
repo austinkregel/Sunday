@@ -1,18 +1,154 @@
 # Sunday
 
-A home thin-client OS. It connects to your network (with a Wi-Fi screen before
-sign-in), lists your machines from
-[compute-agent-server](https://github.com/austinkregel/compute-agent-server), and
-opens a fullscreen terminal, desktop or game-streaming session to the one you pick. Rebase,
-an editor for the files on them, comes with it.
+A thin-client OS for your home. It turns a laptop or PC into a way in to the machines you already
+have: sign in with a touch of a security key, pick a machine, and you are in a fullscreen terminal
+on it, or playing a game that it streams.
 
-This repo is a Buildroot external tree (`BR2_EXTERNAL`, name `SUNDAY`). Buildroot
-itself is the `buildroot/` submodule, pinned to a release tag and never modified.
+![Home: the open sessions, each with its key, and below them the machines with buttons for a terminal or a game](docs/images/home.png)
 
-Read [docs/decisions.md](docs/decisions.md) first. It records what has been decided
-and why, and it overrides anything else in the repo.
+- **Terminals** on your machines, each on a key of its own. They go on when the network drops or the
+  laptop sleeps.
+- **Game streaming** from machines that run Sunshine, with PlayStation and Xbox controllers over
+  Bluetooth.
+- **Rebase**, an editor for the files on your machines, comes with it.
+- **A security key instead of a password** signs you in, and unlocks the device.
+- **It keeps itself up to date** with signed releases, and goes back to the version before if a new
+  one doesn't start.
 
-## Layout
+Your machines are the ones in your
+[compute-agent-server](https://github.com/austinkregel/compute-agent-server), and you sign in with
+[aut.hair](https://github.com/austinkregel/aut.hair). Sunday needs both.
+
+| | |
+|---|---|
+| ![A terminal on a machine, over the whole screen](docs/images/terminal.png) A terminal, over the whole screen | ![Signing in: insert the security key, and touch it when it blinks](docs/images/signin.png) Signing in with a security key |
+| ![Settings, Bluetooth: a paired gamepad, and Add a gamepad](docs/images/gamepads.png) Gamepads for streamed games | ![The list of Wi-Fi networks, with their signal](docs/images/wifi.png) Wi-Fi, before the first sign-in |
+
+The pictures are of Sunday's own screens as they are in v0.4.7, some of them cropped, with made-up
+machines and networks.
+
+**Not there yet:** remote desktops, NVIDIA graphics, and starting with Secure Boot on.
+
+## Installing
+
+### What you need
+
+- A computer that Sunday has an image for:
+
+  | Computer | Image |
+  |---|---|
+  | Framework Laptop 13 with a 12th-gen Intel processor | `sunday-v….img.gz` |
+  | Another PC with Intel graphics (2013 or later) or AMD graphics (processor from 2015 or later). This image hasn't been tried on a PC yet | `sunday-pc-v….img.gz` |
+
+- A USB stick of 8 GB or more.
+- A USB security key (FIDO2 or U2F), such as a YubiKey. One that is set to ask for its PIN every time
+  doesn't work.
+- A compute-agent-server, and aut.hair v1.9.0 or later. There, before the first sign-in:
+  1. Add your key under Profile → Security Keys.
+  2. As an administrator, trust compute-agent-server under Trusted Apps.
+
+### Start it from a USB stick
+
+1. Download the image from the [newest release](https://github.com/austinkregel/Sunday/releases/latest),
+   and write it to the stick. **This erases the stick.**
+   - **balenaEtcher** (Mac, Windows, Linux) takes the `.img.gz` as it is.
+   - **On a Mac,** from the terminal:
+     ```bash
+     diskutil list                      # find the stick, e.g. /dev/disk4
+     diskutil unmountDisk /dev/disk4
+     gunzip -c sunday-v….img.gz | sudo dd of=/dev/rdisk4 bs=4m
+     ```
+   - **On Linux,** with the stick in place of `/dev/sdX`:
+     ```bash
+     gunzip -c sunday-v….img.gz | sudo dd of=/dev/sdX bs=4M conv=fsync status=progress
+     ```
+2. Turn off Secure Boot in the computer's firmware setup: Sunday's boot loader isn't signed.
+3. Start the computer from the stick. Sunday asks for a network, then for your server, then for your
+   email and a touch of your key.
+
+### Install it on the computer
+
+Settings › This device › Install on this computer copies Sunday from the stick to the internal disk,
+NVMe or SATA. **It erases that whole disk:** type `install` to confirm. Then take out the stick and
+restart (decisions D39).
+
+## Using it
+
+Every screen works with the keyboard alone, with Tab, the arrow keys, Enter and Esc, and with the
+touchpad or a mouse.
+
+| Keys | |
+|---|---|
+| Ctrl+Alt+F1 | Home |
+| Ctrl+Alt+F2 to F11 | the open sessions |
+| Super+L | lock |
+| Ctrl+Shift+C, Ctrl+Shift+V | copy and paste in a terminal |
+| Shift+Page Up, or the wheel | scroll back in a terminal |
+| Ctrl+Alt+Shift+Q | end a game stream |
+
+**Terminals.** Home asks which account to use on the machine, and the machine then asks for its
+password. The machine's agent must offer login terminals (decisions D28). In a program that uses the
+mouse itself, hold Shift to select text.
+
+**Games.** A machine that runs Sunshine has a Game button. The first time, Sunday shows a PIN to enter in
+Sunshine (decisions D38). Windows machines have games only, no terminals. Turn on Bluetooth and pair a
+controller in Settings › This device › Bluetooth (D43, D45).
+
+**Rebase** has a tile on Home. It has the files of your machines and terminals on them, in tabs. The
+Home button at the right end of its bottom line leads back, and it stays as you left it. On Home,
+Del on its tile closes it, and asks first if something isn't saved (decisions D29).
+
+**Signing in** takes your email, asked once, and a touch of a security key, once a day (decisions D24).
+
+**Locking and sleeping.** The button at the right end of the top bar, and the power button, open a menu
+with Lock, Sleep, Restart and Power off. Sunday also locks after 15 seconds without use, before every
+sleep, and when it starts. A touch of your key unlocks it, also without a network. On battery it
+sleeps after 10 minutes without use. Settings › This device › Lock has both times (decisions D30, D36,
+D56).
+
+**The clock** shows UTC at first. Press it to choose your time zone by city or country.
+
+### Settings
+
+![Settings: network, appearance, account, and this device, with sound, Bluetooth, lock, time zone and updates](docs/images/settings.png)
+
+**Updates.** Sunday looks for a newer release once a day, checks its signature, and writes it beside
+the version that is running. It starts at the next restart. If it doesn't start three times, the
+version before starts again. Settings › This device › Updates looks for one now, shows how far it is,
+and restarts into it (decisions D41, D50).
+
+**Reporting.** Once you have signed in, the device sends its battery, temperatures and use to your
+compute-agent-server. An administrator of the server approves it first: the Reporting row shows the
+check number to compare. The same row turns it off. It goes on after you sign out (decisions D57).
+
+**Powerwash** erases everything stored on the device. Request it in Settings, or pick "Sunday:
+Powerwash" in the boot menu. Early in the next start Sunday asks on the screen: type `powerwash` and
+press Enter within 60 seconds. Anything else cancels it, so it can't be done without somebody at the
+keyboard (decisions D15).
+
+### If something is wrong
+
+**A diagnostics report** has the device's logs and hardware. **Anyone who has it can read them.** In
+Settings › This device › Diagnostics report:
+- **Send report** sends it to your compute-agent-server, where admins read it under Reports (D51).
+- **Save report** is for a Sunday that runs from a stick: it writes `sunday-report-<date>-<time>.txt` to
+  the stick's `SUNDAY` partition (D19). Plug the stick into another computer to read it. If that
+  computer says that the stick's other partitions can't be read, choose Ignore, never Initialize or
+  Format.
+
+**If Sunday's screen stops**, it says "SUNDAY STOPPED" with the end of its log. Press Enter to start it
+again (decisions D27).
+
+## Developing
+
+This repo is a Buildroot external tree (`BR2_EXTERNAL`, name `SUNDAY`). Buildroot itself is the
+`buildroot/` submodule, pinned to a release tag and never modified.
+
+Read [docs/decisions.md](docs/decisions.md) first. It records what has been decided and why, and it
+overrides anything else in the repo. [ui/README.md](ui/README.md) is about Sunday's own screens, and
+how to run them on a build host.
+
+### Layout
 
 | Path | What |
 |---|---|
@@ -32,10 +168,11 @@ and why, and it overrides anything else in the repo.
 | `local/server.env` | The address of your compute-agent-server, if the image names one (gitignored; you create it) |
 | `local/rebase` | A link to the source of Rebase's port (gitignored; you create it) |
 | `docs/decisions.md` | Decisions and research findings |
+| `docs/images/` | The pictures on this page |
 | `dl/` | Source downloads for this project only (gitignored) |
 | `output/` | Build output (gitignored) |
 
-## Building
+### Building
 
 An image can name the server it signs in to. Without that, the device asks for the server the
 first time it starts, and keeps the answer (decisions D33). The address is kept out of git:
@@ -78,6 +215,15 @@ To build with a compute-agent that isn't released yet, put its folder into `loca
 folder: `COMPUTE_AGENT_OVERRIDE_SRCDIR = /path/to/compute-agent`. Taking another release of it:
 `package/compute-agent/compute-agent.mk` says how.
 
+### A development image
+
+What `tools/configure` sets up without `release` has a console for maintenance: press Ctrl+Alt+F12
+and log in as `root`, with no password (decisions D16). Ctrl+Alt+F1 goes back to Sunday. There,
+`sunday-report` saves a report, `iwctl station wlan0 connect <SSID>` joins a network, and
+`systemctl start factory-reset.target` requests a powerwash and restarts.
+
+Write `output/images/sunday.img.gz` to a stick as [above](#start-it-from-a-usb-stick).
+
 ### A release image
 
 A release has no login on F12 and a locked root (decisions D34), and names no server, so the
@@ -102,99 +248,6 @@ backup its keeper holds; the image carries the public half,
 `board/common/rootfs-overlay/usr/lib/systemd/import-pubring.pgp`. Publishing a release makes
 it the update: installed computers take the newest published one.
 
-## Flashing and booting (Framework 13)
-
-1. Write the image to a USB stick of 8 GB or more. This erases the stick.
-   - **On a Mac:** copy `output/images/sunday.img.gz` (about 110 MB) over. Flash it
-     with balenaEtcher, which reads `.img.gz` directly, or from the terminal:
-     ```bash
-     diskutil list                      # find the stick, e.g. /dev/disk4
-     diskutil unmountDisk /dev/disk4
-     gunzip -c sunday.img.gz | sudo dd of=/dev/rdisk4 bs=4m
-     ```
-   - **On Linux:** replace `/dev/sdX` with the stick:
-     ```bash
-     sudo dd if=output/images/sunday.img of=/dev/sdX bs=4M conv=fsync status=progress
-     ```
-2. Turn off Secure Boot in the Framework's firmware setup. The systemd-boot binary is
-   not signed.
-3. Boot from the USB stick. On the first boot, Sunday creates its data partition in the
-   rest of the stick's free space.
-
-On boot, tty1 shows Sunday's sign-in screen (`sunday-ui`, decisions D23). The Phase 0
-image is a development image: press Ctrl+Alt+F12 for the console and log in as `root`
-with no password (see decisions D16). Ctrl+Alt+F1 goes back to Sunday.
-
-**A terminal** on one of your machines opens from Home, with the account to use there; the
-machine then asks for its password. Each has a key of its own, Ctrl+Alt+F2 to F11
-(decisions D28). Your server and the machine's agent must offer login terminals. Copy
-with Ctrl+Shift+C, paste with Ctrl+Shift+V, and scroll back with the wheel or
-Shift+Page Up. Shift and the mouse select text where a program uses the mouse itself.
-
-**Rebase** has a tile on Home, next to Home's own. Opening it gives it the next free key, and
-the Home button at the right end of its bottom line leads back, as Ctrl+Alt+F1 does; it stays
-as you left it. It has the files of your machines and terminals on them, in tabs. On Home, Del
-on its tile closes it, and asks first if something isn't saved (decisions D29).
-
-**The clock** shows UTC at first. Press it to choose your time zone by city or country.
-
-**Locking.** The button at the right end of the top bar, and the laptop's power button, open a
-menu with Lock, Sleep, Restart and Power off. Super+L locks at once. Sunday also locks after 10
-minutes without use, before every sleep, and when it starts. A touch on your security key
-unlocks it, also without a network. While it is locked, no other console can be shown, the
-maintenance login included (decisions D30).
-
-**Signing in** takes your email, asked once, and a touch on a security key, once a day
-(decisions D24). Before the first time, in [aut.hair](https://github.com/austinkregel/aut.hair)
-v1.9.0 or later:
-1. Add your key under Profile → Security Keys.
-2. As an administrator, trust compute-agent-server under Trusted Apps.
-
-**Powerwash** erases the data partition and re-creates it empty. Request it by picking
-"Sunday: Powerwash" in the boot menu, or by running `systemctl start factory-reset.target`
-(which reboots). Early in the next boot, Sunday asks on the screen: type `powerwash` and
-press Enter within 60 seconds to erase. Anything else cancels the request. A powerwash
-cannot run without someone at the keyboard (decisions D15).
-
-**Installing on the computer:** Settings › This device › Install on this computer copies Sunday
-from the USB stick onto the computer's internal disk, NVMe or SATA. It erases the whole disk first: type `install`
-to confirm. Then take out the stick and restart (decisions D39).
-
-**Updates** come from the newest published release on GitHub. Sunday looks once a day,
-checks the release's signature, and writes the new version beside the one running. It starts at
-the next restart. If it doesn't start three times, the version before starts again (decisions D41).
-Settings › This device › Updates looks for one now, shows how far it is, and restarts into it
-(decisions D50).
-
-**Wi-Fi:** with no network to use, Sunday asks for one before sign-in. Later, choose the
-network item in the top bar (decisions D26). On the console, the same is
-`iwctl station wlan0 connect <SSID>`. networkd then picks up an address over DHCP.
-
-**If Sunday's screen stops**, it says "SUNDAY STOPPED" with the end of its log. Press Enter
-to start it again (decisions D27).
-
-**Pointer:** tap or press the touchpad to click (decisions D25). Every screen also works
-with Tab, the arrow keys, Enter and Esc.
-
-**Gamepads:** Settings › This device › Bluetooth turns Bluetooth on and pairs PlayStation and Xbox
-controllers, for games streamed with Moonlight (D43, D45).
-
-**Getting diagnostics off the device:** Settings › This device › Diagnostics report ›
-Save report (or `sunday-report` as root, on a development image). It writes
-`sunday-report-<date>-<time>.txt` to the stick's `SUNDAY` partition (see decisions D19).
-Plug the stick into another computer. `SUNDAY` is FAT32 with the partition type a USB
-stick's has, so computers should mount it by themselves (not yet tried).
-- Some computers say that the stick's other partitions can't be read. Choose Ignore,
-  never Initialize or Format.
-- Anyone who has the stick can read the reports. They hold the device's logs.
-
-**Send report**, beside it, sends one to the compute-agent-server you are signed in to instead (D51).
-The server must have `POST /api/device-reports`. Its admins read them under Reports on its dashboard.
-
-**Reporting** (decisions D57): once you have signed in, the device sends its battery, temperatures and
-use to your compute-agent-server. An administrator of the server approves it first: Settings › This
-device › Reporting shows the check number to compare, and turns it off. It goes on after you sign out.
-
 ## Licence
 
 Sunday's own files are under the MIT licence ([LICENSE](LICENSE)), and so are the sounds in
@@ -203,7 +256,7 @@ Sunday's own files are under the MIT licence ([LICENSE](LICENSE)), and so are th
 | Files | Licence |
 |---|---|
 | `buildroot/` | GPL 2 or later, and nothing of it is in this repository |
-| `patches/` | Our patches to Buildroot's packages, and hashes of files they use, by package name |
+| `patches/` | That of the program each patch is for (Cage: MIT, moonlight-embedded: GPL 3 or later) |
 | `ui/kit/fonts/` | SIL Open Font License 1.1 and Bitstream Vera, beside the fonts |
 
 An image also has many programs of others in it, such as the kernel, under licences of their own.
